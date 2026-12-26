@@ -33,13 +33,15 @@ fn of_choices(choices: &[larp_game::settings::Choice], value: f64) -> Option<usi
     })
 }
 
-/// What the launcher says of an option that has no variable of its own in Tequila.
+/// What the launcher says of an option that has no variable of its own in Tequila: motion blur, and what a preset sets of the engine's own (its
+/// shadows most of all), each as `HUATWENI_GAME_` with its name.
 fn ours(of: &larp_game::settings::Setting) -> Option<f64> {
-    let name = match of.key {
-        "motion_blur" => "HUATWENI_MOTION_BLUR",
-        _ => return None,
+    let of_game = || std::env::var(format!("HUATWENI_GAME_{}", of.key.to_ascii_uppercase())).ok();
+    let text = match of.key {
+        "motion_blur" => std::env::var("HUATWENI_MOTION_BLUR").ok().or_else(of_game)?,
+        _ => of_game()?,
     };
-    named(of, &std::env::var(name).ok()?)
+    named(of, &text)
 }
 
 /// The value of a choice by its name. (`meant` takes only numbers for the title's own fields.)
@@ -62,6 +64,14 @@ pub(super) fn take_over(path: &Path, opts: &mut [Opt]) {
             (o.pick, o.running) = (Some(pick), Some(pick));
         }
         o.env = None;
+    }
+    // What another preset set of the engine's own and this one does not: the engine's again, unless the player chose something else meanwhile.
+    for o in opts.iter_mut().filter(|o| o.def.env.is_none() && !now.contains_key(o.def.key)) {
+        let still = o.pick.is_some_and(|n| last.get(o.def.key).is_some_and(|before| before == o.def.choices[n].text));
+        if still {
+            news.push((o.def, "default"));
+            (o.pick, o.running) = (None, None);
+        }
     }
     if news.is_empty() && now == last {
         return;
@@ -107,6 +117,28 @@ mod tests {
         let def = SETTINGS.iter().find(|s| s.key == "motion_blur").unwrap();
         assert_eq!(["off", "On ", "default", ""].map(|t| named(def, t)), [Some(0.0), Some(1.0), None, None]);
         assert!([0.0, 1.0].iter().all(|&v| of_choices(def.choices, v).is_some()) && !def.at_launch());
+    }
+
+    #[test]
+    fn what_a_preset_set_goes_when_the_next_one_does_not_say_it() {
+        let folder = std::env::temp_dir().join(format!("huatweni-seed-preset-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.ini");
+        let shadows = SETTINGS.iter().find(|s| s.key == "directional_shadow_quality").unwrap();
+        assert!(shadows.env.is_none());
+        let start = |said: Option<f64>| {
+            let text = read(&path).unwrap().unwrap_or_else(file::default_text);
+            let mut opts = super::super::options(&path, &file::File::parse(&text));
+            opts.iter_mut().for_each(|o| o.env = said.filter(|_| o.def.key == shadows.key));
+            take_over(&path, &mut opts);
+            opts.iter().find(|o| o.def.key == shadows.key).unwrap().value()
+        };
+        assert_eq!(start(Some(2.0)), Some(2.0));
+        assert_eq!(start(None), None);
+        assert_eq!(start(Some(2.0)), Some(2.0));
+        super::super::keep(&path, shadows, "low").unwrap();
+        assert_eq!(start(None), Some(0.0), "the player's own stays");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

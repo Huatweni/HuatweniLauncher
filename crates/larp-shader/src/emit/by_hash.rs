@@ -182,7 +182,29 @@ pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     code_rules_with(len, fnv, sun_tile_pack)
         .chain(water_tap_rules(len, fnv, water_taps_enabled))
+        // digest:scoped-begin (see `without_scoped` in lib.rs)
+        .chain(lamp_contact_rules(len, fnv))
+        // digest:scoped-end
 }
+// digest:scoped-begin (see `without_scoped` in lib.rs)
+
+/// The contact shadows of lamps left out ([`lamp_contact_left_out`]): the branch past the march
+/// through the screen's depth of each `CS_GenerateShadowMasks*` program, taken always.
+const LAMP_CONTACT: &[Code] = include!("by_hash/lamp_contact.rs");
+
+/// The march moves at random with every frame, and only the title's own upscaler averages that away: it is out unless `LARP_LAMP_CONTACT_SHADOWS=1`.
+/// (The classic version goes by the upscaler; a pack of programs stays when that is changed.)
+fn lamp_contact_left_out() -> bool {
+    static OUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OUT.get_or_init(|| !super::lower::env_opt_in("LARP_LAMP_CONTACT_SHADOWS"))
+}
+
+/// The rules of [`LAMP_CONTACT`] for the program of this key, while the march is left out.
+fn lamp_contact_rules(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
+    let rules: &'static [Code] = if lamp_contact_left_out() { LAMP_CONTACT } else { &[] };
+    rules.iter().filter(move |r| r.len == len && r.fnv == fnv)
+}
+// digest:scoped-end
 
 fn code_rules_with(
     len: usize,
@@ -1554,6 +1576,76 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     rules_for_tune(&c, h, tune_for(h))
 }
 
+// digest:scoped-begin (see `without_scoped` in lib.rs)
+/// The road material, unless `LARP_ROAD_NORMALS=0` or its gradients are made the other way ([`road_gradients_of`]).
+pub(super) fn road_normals(hash: u64) -> Option<u8> {
+    static LEVELS: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    // (The tests of the other way compare with the program as the title made it.)
+    #[cfg(test)]
+    if TEST_ROAD_GRADIENTS.get().is_some() {
+        return None;
+    }
+    if hash != ROAD_MATERIAL || road_gradients_of(hash) {
+        return None;
+    }
+    *LEVELS.get_or_init(|| match std::env::var("LARP_ROAD_NORMALS").as_deref().map(str::trim) {
+        Ok("0") => None,
+        Ok(v) => Some(v.parse().ok().filter(|n| (1..=3).contains(n)).unwrap_or(ROAD_NORMAL_LEVELS)),
+        Err(_) => Some(ROAD_NORMAL_LEVELS),
+    })
+}
+
+/// How many levels softer the road's normals are read than the title's sharpened read.
+const ROAD_NORMAL_LEVELS: u8 = 3;
+
+/// [`rules_for`]'s tag of the programs with softer normals or more looks around a pixel.
+const TAPS_TAG: u64 = u64::from_le_bytes(*b"moretaps");
+
+/// The programs that come out otherwise than the sources of [`crate::sources`] say, and a digest of how: what a pack of programs keeps beside
+/// those sources, so that a change here makes these few again and no other.
+pub(crate) fn scoped_programs() -> Vec<(u64, [u8; 32])> {
+    let of = |hash: u64, what: &str, much: Option<u8>, source: &str| {
+        let much = much?;
+        let mut f = blake3::Hasher::new();
+        for part in [what.as_bytes(), &[much], source.as_bytes()] {
+            f.update(&(part.len() as u64).to_le_bytes()).update(part);
+        }
+        Some((hash, *f.finalize().as_bytes()))
+    };
+    let road = of(ROAD_MATERIAL, "road normals", road_normals(ROAD_MATERIAL), include_str!("bitcode/opt/road_normals.rs"));
+    let lamps = LAMP_MASKS.iter().filter_map(|&h| of(h, "lamp taps", lamp_taps(h), include_str!("bitcode/opt/lamp_taps.rs")));
+    let marches = LAMP_MASKS.iter().filter_map(|&h| of(h, "lamp contact", lamp_contact_left_out().then_some(1), include_str!("by_hash/lamp_contact.rs")));
+    road.into_iter().chain(lamps).chain(marches).collect()
+}
+
+/// The programs that draw the shadows of lamps and headlights into the screen's masks
+/// (`CS_GenerateShadowMasks*`, in the order of [`LAMP_CONTACT`]).
+pub(super) const LAMP_MASKS: [u64; 6] = [
+    0x0a5e_cfee_6b79_e13b,
+    0x12b0_005a_30bc_18a9,
+    0x208e_39fa_fbdf_639d,
+    0x5cf0_0dc3_9042_edaf,
+    0xb53d_d5ba_ea7a_c7da,
+    0xbc76_c37f_9fa3_672b,
+];
+
+/// In how many directions a program of [`LAMP_MASKS`] looks around each pixel: `LARP_LAMP_SHADOW_TAPS`
+/// of 2 to 8, the title's one with `0`, `1` or `off`.
+pub(super) fn lamp_taps(hash: u64) -> Option<u8> {
+    static SPOKES: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    if !LAMP_MASKS.contains(&hash) {
+        return None;
+    }
+    *SPOKES.get_or_init(|| match std::env::var("LARP_LAMP_SHADOW_TAPS").as_deref().map(str::trim) {
+        Ok("0" | "1" | "off") => None,
+        Ok(v) => Some(v.parse().ok().filter(|n| (2..=8).contains(n)).unwrap_or(LAMP_SHADOW_SPOKES)),
+        Err(_) => Some(LAMP_SHADOW_SPOKES),
+    })
+}
+
+const LAMP_SHADOW_SPOKES: u8 = 3;
+
+// digest:scoped-end
 fn rules_for_tune(c: &Container, h: u64, tune: Option<tune_table::ShaderTuneVec>) -> [u8; 32] {
     let mut f = Feed(blake3::Hasher::new());
     // Hash the stored code once for both the replacements and their LDS allocation.
@@ -1567,6 +1659,13 @@ fn rules_for_tune(c: &Container, h: u64, tune: Option<tune_table::ShaderTuneVec>
         f.u64(ROAD_GRADIENTS_TAG);
         any = true;
     }
+    // digest:scoped-begin (see `without_scoped` in lib.rs)
+    for taps in [road_normals(h), lamp_taps(h)].into_iter().flatten() {
+        f.u64(TAPS_TAG);
+        f.u64(taps.into());
+        any = true;
+    }
+    // digest:scoped-end
     if whole_places_of(h) {
         f.u64(WHOLE_PLACES_TAG);
         any = true;

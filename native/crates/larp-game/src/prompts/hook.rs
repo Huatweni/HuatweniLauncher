@@ -475,6 +475,7 @@ fn combined(
     base_movie: &'static [u8],
     looks: &[(Option<Style>, &[u8])],
     driving: &OnceCell<Option<Vec<u8>>>,
+    keys: &OnceCell<super::KeyMovies>,
     fonts: &OnceCell<Fonts>,
 ) -> &'static [u8] {
     let made_before = |kept: &Kept| {
@@ -504,7 +505,18 @@ fn combined(
             super::labels_for(Some(bound), controls)
         }).ok()
     });
-    let (movie, exported) = match with_alternates(base_movie, looks, driving.as_deref()) {
+    // A cap of every key, likewise once.
+    let keys = keys.get_or_init(|| {
+        if !super::EVERY_KEY.load(Ordering::Relaxed) || !looks.iter().any(|(style, _)| *style == Some(Style::KeyCaps)) {
+            return Vec::new();
+        }
+        super::every_key(original, &|character| fonts.get_or_init(Fonts::open).glyph(character))
+    });
+    // (Should a movie with all of them not be to be had, one without is.)
+    let made = with_alternates(base_movie, looks, driving.as_deref(), keys)
+        .map(|made| (made, true))
+        .or_else(|_| with_alternates(base_movie, looks, driving.as_deref(), &Vec::new()).map(|made| (made, false)));
+    let ((movie, exported), with_keys) = match made {
         Ok(made) => made,
         Err(_) => {
             warn_once(Warning::NoAlternates);
@@ -523,8 +535,14 @@ fn combined(
     });
     drop(kept);
     note_exported(&exported);
+    let mut count = 0;
+    for &(_, key) in keys.iter().filter(|_| with_keys).flat_map(|(_, keys)| keys) {
+        super::KEYS_DRAWN[usize::from(key / 64)].fetch_or(1 << (key % 64), Ordering::Relaxed);
+        count += 1;
+    }
     tracing::info!(
         bytes = movie.len(),
+        keys = count,
         "prompts: the icon movie carries every look, for the prompts to follow the last device used"
     );
     movie
@@ -557,8 +575,9 @@ unsafe fn keep(memory: &InMemory) {
             let mut looks: Vec<(Option<Style>, &'static [u8])> = vec![(None, own)];
             looks.extend(redrawn.iter().map(|&(style, movie)| (Some(style), movie)));
             let driving = OnceCell::new();
+            let keys = OnceCell::new();
             for &(base, base_movie) in &looks {
-                served.push((base, combined(original, base, base_movie, &looks, &driving, &fonts)));
+                served.push((base, combined(original, base, base_movie, &looks, &driving, &keys, &fonts)));
             }
         }
     }
@@ -696,6 +715,12 @@ fn live_names() -> &'static [Box<[u8]>] {
     })
 }
 
+/// The class name of each key's cap, made once.
+fn key_names() -> &'static [Box<[u8]>] {
+    static NAMES: OnceLock<Vec<Box<[u8]>>> = OnceLock::new();
+    NAMES.get_or_init(|| (0..=u8::MAX).map(|key| super::key_class(key).into_boxed_slice()).collect())
+}
+
 /// The class to look up in place of `name`: an icon class of the title's
 /// becomes that icon's live class, which shows every look, when every icon
 /// movie served exports it; the live icons' probe becomes the marker of the
@@ -705,6 +730,9 @@ fn redirected(name: &[u8]) -> Option<&'static [u8]> {
         return Some(LOOK_MARKERS[look_index(pick())]);
     }
     if let Some(number) = super::cap_number(name) {
+        if pick() == Some(Style::KeyCaps) && let Some(key) = super::shown_key(number) {
+            return Some(&key_names()[usize::from(key)]);
+        }
         let marker = match pick() {
             Some(Style::KeyCaps) => super::KeyCapLayout(super::KEY_CAPS.load(Ordering::Relaxed)).marker(number),
             controller => look_index(controller),

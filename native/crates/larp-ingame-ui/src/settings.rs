@@ -1146,6 +1146,24 @@ pub const NATIVE: &[(Tab, &[Section])] = &[
         ("On foot", &[X("keys_sprint")]),
         ("Driving and camera", &[X("keys_driving"), X("keys_center"), X("first_person"), X("first_person_fov")]),
         ("Controller", &[X("keys_prompts"), X("pad_triggers"), X("pad_light"), X("pad_other_light"), X("pad_speaker")]),
+        ("Keys on foot and in fights", &[
+            X("keys_ruled"), X("bind_tk_move"), X("bind_tk_sprint"), X("bind_tk_jump"), X("bind_tk_crouch"),
+            X("bind_tk_cover"), X("bind_tk_enter"), X("bind_tk_use"), X("bind_tk_pickup"), X("bind_tk_reload"),
+            X("bind_tk_hit"), X("bind_tk_wheel"), X("bind_tk_slots"), X("bind_tk_next"), X("bind_tk_throw"),
+            X("bind_tk_detonate"), X("bind_tk_yes"), X("bind_tk_no"), X("bind_tk_focus"), X("bind_tk_behind"),
+            X("bind_tk_view"), X("bind_tk_aim"), X("bind_tk_shoot"), X("bind_tk_shoulder"), X("bind_tk_sight"),
+            X("bind_tk_zoom"),
+        ]),
+        ("Keys in cars and aircraft", &[
+            X("bind_tk_drive"), X("bind_tk_handbrake"), X("bind_tk_horn"), X("bind_tk_lights"), X("bind_tk_boost"),
+            X("bind_tk_duck"), X("bind_tk_exit"), X("bind_tk_veh_aim"), X("bind_tk_veh_shoot"), X("bind_tk_radio"),
+            X("bind_tk_station"), X("bind_tk_lean"), X("bind_tk_power"), X("bind_tk_pitch"), X("bind_tk_roll"),
+            X("bind_tk_yaw"),
+        ]),
+        ("Keys for phone, map and pages", &[
+            X("bind_tk_phone"), X("bind_tk_map"), X("bind_tk_radar"), X("bind_tk_pause"), X("bind_tk_accept"),
+            X("bind_tk_back"), X("bind_tk_tabs"), X("bind_tk_option"),
+        ]),
         ("Keys on foot", &[
             X("bind_MoveUp"), X("bind_MoveDown"), X("bind_MoveLeft"), X("bind_MoveRight"), X("bind_Walk"),
             X("bind_Sprint"), X("bind_A"), X("bind_X"), X("bind_Y"), X("bind_B"),
@@ -1154,7 +1172,8 @@ pub const NATIVE: &[(Tab, &[Section])] = &[
         ]),
         ("Keys for driving and flying", &[
             X("bind_Handbrake"), X("bind_Horn"), X("bind_Headlights"), X("bind_VehicleAim"), X("bind_AircraftYawLeft"),
-            X("bind_AircraftYawRight"), X("bind_AircraftPitchForward"), X("bind_AircraftPitchBack"), X("bind_AircraftGear"),
+            X("bind_AircraftYawRight"), X("bind_AircraftPitchForward"), X("bind_AircraftPitchBack"),
+            X("bind_AircraftRollLeft"), X("bind_AircraftRollRight"), X("bind_AircraftGear"),
         ]),
         ("Keys for phone, map and menus", &[
             X("bind_Menu"), X("bind_View"), X("bind_DpadUp"), X("bind_DpadDown"), X("bind_DpadLeft"),

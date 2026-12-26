@@ -188,12 +188,22 @@ pub fn recipe(card: Card) -> String {
     let mut part = |b: &[u8]| {
         all.update(&(b.len() as u64).to_le_bytes()).update(b);
     };
+    // digest:scoped-begin (see `without_scoped` in larp-shader)
+    // (What changes a few programs only is told of those below, not of all.)
+    let mut part = |b: &[u8]| match std::str::from_utf8(b) {
+        Ok(text) if text.contains("// digest:scoped-begin") => part(larp_shader::without_scoped(text).as_bytes()),
+        _ => part(b),
+    };
+    // digest:scoped-end
     part(card.to_string().as_bytes());
     larp_shader::sources().iter().for_each(|s| part(s.as_bytes()));
     part(&emit::settings_hash(&emit::effective_settings()));
     [include_str!("lib.rs"), include_str!("bindings.rs"), include_str!("handed.rs"), include_str!("ours.rs")].iter().for_each(|s| part(s.as_bytes()));
     let of = |digest: &[u8; 32]| u64::from_be_bytes(*digest.first_chunk().expect("thirty-two are more"));
     let ours = ours::digests().iter().map(|(hash, digest)| format!("\n{hash:016x} {:016x}", of(digest))).collect::<String>();
+    // digest:scoped-begin (see `without_scoped` in larp-shader)
+    let ours = ours + &larp_shader::scoped_programs().iter().map(|(hash, digest)| format!("\n{hash:016x} {:016x}", of(digest))).collect::<String>();
+    // digest:scoped-end
     format!("all {}{ours}", all.finalize().to_hex())
 }
 

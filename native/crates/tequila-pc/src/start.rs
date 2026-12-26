@@ -208,7 +208,7 @@ fn set_up() -> Result<Option<usize>, String> {
     crashes(&at, base);
     let game = game(&at)?;
     session::begins(&game, &at.data);
-    let host = tequila_input::Host { image: image.clone(), frame: render::frames::now, world_drawn: render::frames::world_drawn, held_out: panels::open, first_look: achievements::pause::first_look, ask: panels::asked, tell: panels::brief, controls_ready: trainer::controls_ready, hold: trainer::hold_controls };
+    let host = tequila_input::Host { image: image.clone(), frame: render::frames::now, world_drawn: render::frames::world_drawn, held_out: panels::open, first_look: achievements::pause::first_look, ask: panels::asked, tell: panels::brief, controls_ready: trainer::controls_ready, hold: trainer::hold_controls, weapon: trainer::take_weapon };
     // Only the recording setup touches the title image here. All later hooks must see the moved arrays.
     let began = Instant::now();
     let recording = || {

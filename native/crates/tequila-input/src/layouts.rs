@@ -40,7 +40,7 @@ const CLASSIC: Rows = &[
     ("focus", "CapsLock"), ("confirm", "Enter"), ("cancel", "Backspace"), ("view", "V, M"), ("menu", "Esc"), ("pause", "P"), ("map", "none"),
     ("dpad_up", "Up, T"), ("dpad_down", "Down"), ("dpad_left", "Left"), ("dpad_right", "Right"),
     ("aim_key", "Z"), ("shoot_key", "X"), ("handbrake", "Space"), ("right_stick_mouse", "Alt"), ("horn", "G"), ("headlights", "H"),
-    ("flight_yaw_left", "A, Num7"), ("flight_yaw_right", "D, Num9"), ("flight_pitch_down", "Num8, I"), ("flight_pitch_up", "Num5, K"),
+    ("flight_yaw_left", "A, Num7"), ("flight_yaw_right", "D, Num9"), ("flight_pitch_down", "Num8"), ("flight_pitch_up", "Num5"),
     ("flight_gear", "G"),
 ];
 
@@ -136,8 +136,7 @@ fn composed(said: &Said, rows: Rows) -> Vec<(&'static str, String)> {
     let mut lines = Vec::new();
     for (line, on) in &all {
         let one = ONE_KEY.contains(line);
-        // A steers a plane here, which Darner has as a yaw key too: the other key of such a row is the one for it.
-        let mut on = on.iter().filter(|name| !line.starts_with("AircraftYaw") || !is_on(&["MoveLeft", "MoveRight"], name)).copied();
+        let mut on = on.iter().copied();
         let text = if one { on.next().unwrap_or("none").to_owned() } else { on.collect::<Vec<_>>().join(", ") };
         lines.push((*line, if text.is_empty() { "none".into() } else { text }));
     }
@@ -274,7 +273,7 @@ mod tests {
         assert_eq!(["A", "B", "X", "Y"].map(is), ["Shift, Enter", "Backspace", "Space, B", "F, E"]);
         assert_eq!(["LT", "RT", "Menu", "View", "RB"].map(is), ["Mouse2, Z", "Mouse1, X", "Esc, P", "V, M", "Q, Mouse3"]);
         assert_eq!(["Horn", "Walk", "QuickThrow", "SwitchShoulder", "AutoPadLayout"].map(is), ["G", "G", "none", "none", "0"]);
-        assert_eq!(["AircraftYawLeft", "AircraftYawRight", "AircraftPitchForward", "Dive"].map(is), ["Num7", "Num9", "Num8, I", "Ctrl"]);
+        assert_eq!(["AircraftYawLeft", "AircraftYawRight", "AircraftPitchForward", "Dive"].map(is), ["A", "D", "Num8", "Ctrl"]);
     }
 
     #[test]

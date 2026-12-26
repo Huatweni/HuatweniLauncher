@@ -10,6 +10,7 @@
 
 pub mod actions;
 mod launcher_keys;
+mod truekeys_map;
 pub mod aim;
 mod band;
 mod chord_gate;
@@ -64,6 +65,8 @@ pub use controls_ini::{keep as keep_in_controls_ini, kept as kept_in_controls_in
 pub use haptics::{DUALSENSE_MOD, defer_to_mod as defer_haptics_to_mod, set_gain_db as set_haptics_gain_db, set_speaker_gain_db};
 pub use playstation::{TriggerRow, set_lightbar, set_trigger_strength};
 pub use xbox_led::set_other_light;
+/// Which key does what when the launcher's `truekeys.ini` rules: for a panel, and for the pictures of the keys.
+pub use launcher_keys::{truekeys_active, truekeys_key};
 pub use vehicle::{AutoCenterMode, auto_center_hook_active};
 
 /// The one build of the game that this is made for (BLAKE3).
@@ -105,6 +108,8 @@ pub struct Host {
     /// empty one.
     pub controls_ready: fn() -> bool,
     pub hold: fn(&[u32]),
+    /// The player asks for a weapon of a slot (1 none, 2 for hitting, 3 handguns, 4 tools, 5 long guns, 6 the others); again: the slot's next one; 10, 11: the next, the previous of all.
+    pub weapon: fn(u8),
 }
 
 /// Whose a frame's input is.
@@ -139,6 +144,12 @@ fn controls_ready() -> bool {
 fn hold(controls: &[u32]) {
     if let Some(host) = HOST.get() {
         (host.hold)(controls);
+    }
+}
+
+fn weapon(slot: u8) {
+    if let Some(host) = HOST.get() {
+        (host.weapon)(slot);
     }
 }
 

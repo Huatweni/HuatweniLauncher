@@ -8,11 +8,14 @@ use std::sync::atomic::AtomicUsize;
 use larp_game::hooks::{Function, Hooks};
 
 pub mod budget;
+mod card_room;
 mod crashguard;
 pub mod crowds;
 pub mod cutscene_bars;
 pub mod draw_distance;
 pub mod effects;
+mod empty_buffer;
+mod far_objects;
 pub mod first_person;
 mod futex;
 mod guards;
@@ -25,8 +28,11 @@ mod lock_retry;
 mod node_lock;
 mod node_wait;
 pub(crate) mod jobs;
+mod live;
 pub(crate) mod order;
 pub mod placement;
+mod plant_models;
+mod plants;
 mod poolfull;
 #[cfg(test)]
 pub(crate) mod program_tests;
@@ -42,6 +48,7 @@ pub mod shapes;
 mod small;
 mod spins;
 mod split;
+mod sun_shadows;
 mod tables;
 mod textures;
 pub mod threads;
@@ -133,6 +140,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
             order::install(base, hooks)?;
         }
         effects::install(base)?;
+        empty_buffer::install(base)?;
         first_person::install(base, hooks)?;
         view_angle::install(base)?;
         crowds::install(base, hooks)?;
@@ -142,8 +150,14 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     cutscene_bars::install(base);
     ultra::install(base);
     hair::install(base, image::BYTES);
-    // SAFETY: by contract.
-    unsafe { tree_quality::install(crate::title::BUILD, base) }?;
+    sun_shadows::install(crate::title::BUILD, base);
+    far_objects::install(crate::title::BUILD, base);
+    // (Both ways to have finer trees change the same calls: ours, or the one that goes by `tree_quality` alone.)
+    plants::install(crate::title::BUILD, base);
+    if !plant_models::install(crate::title::BUILD, base) && !plants::reaches() {
+        // SAFETY: by contract.
+        unsafe { tree_quality::install(crate::title::BUILD, base) }?;
+    }
     // (Two ends of the game Darner's players met, kept from happening.)
     record_guard::install(crate::title::BUILD, base);
     record_room::install(crate::title::BUILD, base);

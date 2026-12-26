@@ -215,7 +215,9 @@ impl Made {
     /// first set, and not to guard that.
     pub fn set(&self, list: &ID3D12GraphicsCommandList) -> bool {
         let Some(State { state, used, sets, .. }) = self.there() else { return false };
-        let began = slow::begins();
+        // First use can finish driver compilation even on a disk cache hit.
+        // Include concurrent callers waiting on the same initial bind.
+        let began = slow::begins().or_else(|| used.get().is_none().then(Instant::now));
         // SAFETY: a live list. (It does not hold on to the state: that stays until the card is through with every list that may have it.)
         let set = || unsafe { list.SetPipelineState(state) };
         let mut first = false;
@@ -903,6 +905,7 @@ impl Shared {
         match &result {
             Ok((_, false)) => slow::spent(On::Compiled, began.elapsed()),
             Ok(_) if began.elapsed() >= LONG && at_work.share() < 50.0 => slow::spent(On::Stood, began.elapsed()),
+            Ok(_) if began.elapsed() >= LONG => slow::spent(On::Driver, began.elapsed()),
             _ => {}
         }
         let result = result.map(|(state, from_disk)| {

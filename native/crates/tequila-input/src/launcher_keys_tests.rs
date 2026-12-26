@@ -1,0 +1,243 @@
+use super::*;
+use crate::pad::{A, B, DOWN, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP, X, Y};
+use crate::truekeys_map::tests::FILE;
+
+// The pad's inputs by their places in the game's list.
+const S_RIGHT: u16 = 1 << 1;
+const S_DOWN: u16 = 1 << 2;
+const S_Y: u16 = 1 << 4;
+const S_B: u16 = 1 << 5;
+const S_A: u16 = 1 << 6;
+const S_X: u16 = 1 << 7;
+const S_LB: u16 = 1 << 8;
+const S_LT: u16 = 1 << 9;
+const S_LS: u16 = 1 << 10;
+const S_RB: u16 = 1 << 11;
+const S_RT: u16 = 1 << 12;
+const S_RS: u16 = 1 << 13;
+
+fn id(name: &str) -> u32 {
+    joaat(&format!("INPUT_{name}"))
+}
+
+fn foot() -> Active {
+    Active::of(&[
+        ("JUMP", S_A, 0), ("DUCK", S_B, 0), ("RELOAD", S_X, 0), ("MELEE_ATTACK", S_X, 0), ("ENTER", S_Y, 0), ("LOOT", S_Y, 0), ("CONTEXT", S_RIGHT, 0),
+        ("SPRINT", S_LS, 0), ("COVER", S_RB, 0), ("OPEN_WHEEL_MENU", S_LB, 0), ("TOGGLE_HOLSTER", S_LB, 0), ("PICKUP", S_LB, 0), ("AIM", S_LT, 0), ("ATTACK", S_RT, 0),
+        ("LOOK_BEHIND", S_RS, 0), ("SPECIAL_ABILITY", S_LS | S_RS, 0), ("SELECT_RADAR_MODE", S_DOWN, 0), ("DROP_WEAPON", S_DOWN, 0),
+    ])
+}
+
+fn drive() -> Active {
+    Active::of(&[
+        ("VEH_CAR_ACCELERATE", S_RT, 0), ("VEH_CAR_BRAKE", S_LT, 0), ("VEH_HORN", S_LS, 0), ("VEH_CAR_BOOST", S_LS, 0), ("VEH_EXIT", S_Y, 0), ("VEH_DUCK", S_B, 0),
+        ("VEH_HEADLIGHT_NEXT", S_B, 0), ("VEH_CAR_ATTACK", S_RB, 0), ("NEXT_CAMERA", S_RS, 0), ("MAP", 1 << 14, 0),
+    ])
+}
+
+fn of(slots: &[usize]) -> Slots {
+    let mut all = Slots::NONE;
+    slots.iter().for_each(|slot| all.add(*slot));
+    all
+}
+
+/// What keys do that were just pressed: the pad's buttons, the actions held by name, and the slots.
+fn press(held: &[u8], place: Place, active: &Active, slots: &[usize]) -> (Done, Vec<u32>, Slots) {
+    let map = Map::read(FILE);
+    let mut hand = Hand::default();
+    let at = Now { place, ..Now::default() };
+    hand.player.step(&map, 0, |_| false, at);
+    let wants = hand.player.step(&map, 10, |vk| held.contains(&vk), at);
+    hand.world(&map, &wants, place, active, true, &of(slots))
+}
+
+#[test]
+fn a_button_is_pressed_only_if_it_does_nothing_of_another_keys() {
+    let foot = foot();
+    let on_foot = |held: &[u8]| {
+        let (done, names, _) = press(held, Place::Foot, &foot, &[]);
+        (done.buttons, names)
+    };
+    assert_eq!(on_foot(&[0x20]), (A, vec![]));
+    assert_eq!(on_foot(&[0xA2]), (B, vec![]));
+    assert_eq!(on_foot(b"R"), (X, vec![]), "the button reloads and hits, as R does");
+    assert_eq!(on_foot(b"Q"), (RIGHT_SHOULDER, vec![]));
+    assert_eq!(on_foot(&[9]), (LEFT_SHOULDER, vec![]), "the wheel");
+    // On the pad F and E are one button, and the radar and dropping a weapon another.
+    assert_eq!(on_foot(b"F"), (0, vec![id("ENTER")]));
+    assert_eq!(on_foot(b"E"), (RIGHT, vec![id("LOOT")]));
+    assert_eq!(on_foot(b"U"), (0, vec![id("PICKUP")]));
+    assert_eq!(on_foot(b"Z"), (0, vec![id("SELECT_RADAR_MODE")]));
+    assert_eq!(on_foot(&[40]), (0, vec![id("DROP_WEAPON")]));
+    assert_eq!(on_foot(&[0x14]), (LEFT_STICK | RIGHT_STICK, vec![]));
+    // The keys that were wrong: these pressed buttons of the pad.
+    assert_eq!(on_foot(b"J"), (0, vec![]));
+    assert_eq!(on_foot(b"I"), (0, vec![]));
+    // The mouse shoots and aims by its triggers alone.
+    assert_eq!(on_foot(&[1, 2]), (0, vec![]));
+    assert_eq!(on_foot(b"E").0 & (UP | DOWN | Y), 0);
+}
+
+#[test]
+fn a_drivers_keys_do_one_thing_each() {
+    let active = drive();
+    let driving = |held: &[u8]| {
+        let (done, names, _) = press(held, Place::Car, &active, &[]);
+        (done.buttons, names, done.nitrous)
+    };
+    assert_eq!(driving(b"E"), (0, vec![], false), "the horn is mnk's");
+    assert_eq!(driving(b"B"), (0, vec![id("VEH_CAR_BOOST")], true));
+    assert_eq!(driving(b"X"), (0, vec![id("VEH_DUCK")], false));
+    assert_eq!(driving(b"H"), (0, vec![id("VEH_HEADLIGHT_NEXT")], false));
+    assert_eq!(driving(b"F"), (Y, vec![], false));
+    assert_eq!(driving(b"V"), (RIGHT_STICK, vec![], false));
+    assert_eq!(driving(b"M"), (crate::pad::VIEW, vec![], false));
+    assert_eq!(driving(b"C"), (0, vec![], false), "nothing here has it");
+    // Num8 leans forward, and steering and gas are not done twice.
+    let (done, names, _) = press(&[0x68, b'W', b'A'], Place::Car, &active, &[]);
+    assert_eq!((done.left_stick, done.buttons, names), ([0.0, 1.0], 0, vec![]));
+}
+
+#[test]
+fn patched_actions_go_through_their_slots() {
+    let slot = native_actions::slot_for_hash(id("VEH_HEADLIGHT_NEXT")).unwrap();
+    let (done, names, fed) = press(b"H", Place::Car, &drive(), &[slot]);
+    assert_eq!((done.buttons, names, fed), (0, vec![], of(&[slot])));
+}
+
+#[test]
+fn a_notch_of_the_wheel_takes_one_weapon() {
+    use crate::truekeys_map::{WHEEL_DOWN, WHEEL_UP};
+    let map = Map::read(FILE);
+    let mut hand = Hand::default();
+    let now = Now::default();
+    let mut at = 0;
+    let mut frame = |key: Option<u8>| {
+        at += 10;
+        let wants = hand.player.step(&map, at, |vk| Some(vk) == key, now);
+        hand.world(&map, &wants, Place::Foot, &foot(), true, &Slots::NONE).0.weapon
+    };
+    assert_eq!([None, Some(WHEEL_DOWN), Some(WHEEL_DOWN), None, Some(WHEEL_DOWN), None, Some(WHEEL_UP), Some(WHEEL_UP)].map(&mut frame), [None, Some(10), None, None, Some(10), None, Some(11), None]);
+}
+
+#[test]
+fn a_way_stays_as_long_as_the_key() {
+    let map = Map::read(FILE);
+    let mut hand = Hand::default();
+    let now = Now::default();
+    hand.player.step(&map, 0, |_| false, now);
+    let wants = hand.player.step(&map, 10, |vk| vk == 9, now);
+    assert_eq!(hand.world(&map, &wants, Place::Foot, &foot(), true, &Slots::NONE).0.buttons, LEFT_SHOULDER);
+    // The wheel is up, and the game no longer has the action that opened it.
+    let wants = hand.player.step(&map, 100, |vk| vk == 9, Now { wheel: true, ..now });
+    assert_eq!(hand.world(&map, &wants, Place::Foot, &Active::default(), true, &Slots::NONE).0.buttons, LEFT_SHOULDER);
+    let wants = hand.player.step(&map, 200, |_| false, now);
+    assert_eq!(hand.world(&map, &wants, Place::Foot, &foot(), true, &Slots::NONE).0.buttons, 0);
+}
+
+#[test]
+fn a_button_shows_the_key_of_what_it_does_now() {
+    let map = Map::read(FILE);
+    let keys = |active: &Active, place| pictures(&map, &Wants::default(), place, active);
+    let on_foot = keys(&foot(), Place::Foot);
+    assert_eq!([6, 5, 7, 11, 1].map(|i| on_foot[i]), [0x20, 0xA2, b'R', b'Q', b'E']);
+    assert_eq!((on_foot[4], on_foot[8]), (b'E', b'U'), "what a prompt asks for before the rest");
+    // Somebody is looked at: A and X are yes and no now.
+    let talk = Active::of(&[("JUMP", S_A, 0), ("INTERACT_LOCKON_POS", S_A, 0), ("RELOAD", S_X, 0), ("INTERACT_LOCKON_NEG", S_X, 0)]);
+    assert_eq!([6, 7].map(|i| keys(&talk, Place::Foot)[i]), [b'G', b'H']);
+    let car = keys(&drive(), Place::Car);
+    assert_eq!([4, 10, 12, 9].map(|i| car[i]), [b'F', b'E', b'W', b'S']);
+}
+
+#[test]
+fn what_is_pressed_goes_over_the_pad() {
+    let done = Done { buttons: A | LT, left_stick: [0.0, 1.0], ..Done::default() };
+    let pad = done.over(PadState { left_x: 0.5, ..PadState::REST });
+    assert_eq!((pad.buttons, pad.left_trigger, pad.right_trigger, pad.left_x, pad.left_y), (A, 1.0, 0.0, 0.5, 1.0));
+}
+
+#[test]
+fn places_have_their_sections() {
+    use Place::*;
+    let of = |seat, kind| place(seat, kind);
+    assert_eq!([of(Seat::None, None), of(Seat::Driver, Some(0)), of(Seat::Driver, Some(7)), of(Seat::Driver, Some(8)), of(Seat::BoatDriver, Some(9))], [Foot, Car, Motorbike, Bicycle, Boat]);
+    assert_eq!([of(Seat::AircraftPilot, Some(1)), of(Seat::AircraftPilot, Some(5)), of(Seat::Passenger, Some(0))], [Plane, Heli, Passenger]);
+}
+
+#[test]
+fn the_launchers_other_choices_are_read_where_they_make_sense() {
+    let sent = Sent::of(|name| {
+        Some(match name {
+            "LARP_MOUSE_SENS" => "1.35",
+            "LARP_ADS_SENS" => "-1",
+            "LARP_MOUSE_INVERT_Y" | "LARP_LMB_MELEE" => "1",
+            "LARP_KEYBOARD_DRIVING" => "maybe",
+            "LARP_VEHICLE_AUTO_CENTER" => "0",
+            "LARP_WALK_KEY" => "X",
+            "LARP_WALK_SCALE" => "0.3",
+            _ => return None,
+        }.to_owned())
+    });
+    let wanted = Sent {
+        speed: Some(1.35), aim: None, invert_y: Some(true), keyboard_driving: None, auto_center: Some(crate::vehicle::AutoCenterMode::Off),
+        walk: Some("X".into()), walk_scale: Some(0.3), fists: true,
+    };
+    assert_eq!(sent, wanted);
+    assert_eq!(Sent::of(|_| None), Sent::default());
+}
+
+#[test]
+fn the_launchers_walk_key_shortens_the_stick() {
+    // As the launcher writes it into the file.
+    let map = Map::read("[foot]\nLAlt = layer:walk   # Huatweni (walk)\nW = MOVE_UD*-1\nD = MOVE_LR\n[walk : -]\nW = MOVE_UD*-0.4 MOVE_UP_ONLY*0.4\nD = MOVE_LR*0.4 MOVE_RIGHT_ONLY*0.4\n");
+    assert_eq!(map.wrong, Vec::<String>::new());
+    let walk = |held: &[u8]| {
+        let mut hand = Hand::default();
+        let wants = hand.player.step(&map, 10, |vk| held.contains(&vk), Now::default());
+        hand.world(&map, &wants, Place::Foot, &foot(), true, &Slots::NONE).0
+    };
+    assert_eq!(walk(b"W").walk, None);
+    let slow = walk(&[b'W', 0xA4]);
+    assert_eq!(slow.walk, Some(0.4));
+    assert_eq!(slow.over(PadState { left_y: 1.0, ..PadState::default() }).left_y, 0.4);
+}
+
+#[test]
+fn a_button_that_does_nothing_else_goes_before_a_source_of_its_own() {
+    native_actions::want([id("OPEN_WHEEL_MENU"), id("DUCK")].into_iter());
+    let of = |name| native_actions::slot_for_hash(id(name)).unwrap();
+    let active = Active::of(&[("OPEN_WHEEL_MENU", 1 << 8, 0), ("TOGGLE_HOLSTER", 1 << 8, 0), ("DUCK", 1 << 10, 0), ("DYNAMIC_REST_SCENARIO", 1 << 10, 0)]);
+    let slots = [of("OPEN_WHEEL_MENU"), of("DUCK")];
+    let (done, _, fed) = press(&[9], Place::Foot, &active, &slots);
+    assert!(done.buttons == LEFT_SHOULDER && !fed.has(slots[0]));
+    // The weapon wheel opens by the pad's button only, whatever else is on it.
+    let (done, _, fed) = press(&[9], Place::Foot, &foot(), &slots);
+    assert!(done.buttons == LEFT_SHOULDER && !fed.has(slots[0]));
+    let (done, _, fed) = press(&[0xa2], Place::Foot, &active, &slots);
+    assert!(done.buttons == 0 && fed.has(slots[1]), "crouching does not press the button that also rests");
+}
+
+#[test]
+fn the_keys_beside_the_stations_take_the_one_before_and_after() {
+    let active = Active::of(&[
+        ("OPEN_WHEEL_MENU", S_LB, 0), ("HUD_QUICK_SELECT_AUDIO_VOLUME_DECREASE", S_LB, 0), ("HUD_QUICK_SELECT_AUDIO_SELECTION_PREV", S_LB, 0),
+        ("HUD_QUICK_SELECT_AUDIO_VOLUME_INCREASE", S_RB, 0), ("HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT", S_RB, 0), ("HUD_QUICK_SELECT_AUDIO_TRACK_SKIP", S_RT, 0),
+    ]);
+    let map = Map::read(FILE);
+    let mut hand = Hand::default();
+    native_actions::want(STATIONS.into_iter());
+    let [before, after] = STATIONS.map(|action| native_actions::slot_for_hash(action).unwrap());
+    let mut held = |time, keys: &[u8]| {
+        let at = Now { place: Place::Car, wheel: time > 100, ..Now::default() };
+        let wants = hand.player.step(&map, time, |vk| keys.contains(&vk), at);
+        let (done, names, fed) = hand.world(&map, &wants, Place::Car, &active, true, &of(&[before, after]));
+        (done.buttons & (LEFT_SHOULDER | RIGHT_SHOULDER | RT), names, fed)
+    };
+    held(0, &[]);
+    held(30, b"Q");
+    held(200, &[]);
+    assert_eq!(held(900, b"E"), (0, vec![], of(&[after])));
+    assert_eq!(held(1900, b"E"), (0, vec![], of(&[after])));
+    assert_eq!(held(2000, &[]), (0, vec![], Slots::NONE));
+    assert_eq!(held(2400, &[9]), (0, vec![], of(&[before])));
+}

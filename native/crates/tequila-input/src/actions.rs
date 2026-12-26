@@ -124,18 +124,7 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, seat: Seat, world: bool, wheel: bo
     let button = |of: &[(&str, u32)], line| of.iter().find(|(l, _)| place == 0 && *l == line).map(|(_, bits)| *bits);
     // (Without the controls a key keeps what `bindings.ini` has it do. On a wheel, they are the wheel's.)
     if !wheel && crate::controls_ready() {
-        let imported = &crate::launcher_keys::layout().foot;
-        if place == 0 {
-            for (vk, actions) in imported {
-                if claims(&[*vk]) {
-                    controls.extend_from_slice(actions);
-                }
-            }
-        }
         for (i, (action, keys)) in ACTIONS.iter().zip(&bound.actions).enumerate().filter(|(_, (a, _))| a.controls[place] != 0) {
-            if place == 0 && imported.iter().any(|(vk, list)| keys.contains(vk) || list.contains(&action.controls[place])) {
-                continue;
-            }
             if !claims(keys) {
                 continue;
             }

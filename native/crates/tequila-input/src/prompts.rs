@@ -65,6 +65,9 @@ pub(crate) unsafe fn install(image: &LoadedImage) {
             Box::new(|| style(last_input(), playstation::present(), pads::connected(), mnk::enabled())),
         ),
     };
+    if mnk::enabled() && crate::truekeys_active() {
+        larp_game::prompts::draw_every_key();
+    }
     let Some(build) = larp_game::identify(BUILD) else {
         tracing::warn!("prompts: this build's pictures are not known; the game shows its own");
         return;

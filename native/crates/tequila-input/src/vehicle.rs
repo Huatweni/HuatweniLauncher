@@ -367,6 +367,14 @@ unsafe fn hold_auto_center(ac: u64, heading: f32, pitch: f32) {
     }
 }
 
+/// The kind of the vehicle the player is in, as [`seat`] saw it last; one more, and 0 for none.
+static KIND: AtomicUsize = AtomicUsize::new(0);
+
+/// The game's number for the kind of the player's vehicle: 0 a car, 1 a plane, 5 a helicopter, 7 a motorbike, 8 a bicycle.
+pub(crate) fn kind() -> Option<u32> {
+    KIND.load(Ordering::Relaxed).checked_sub(1).map(|kind| kind as u32)
+}
+
 fn in_play(base: usize) -> bool {
     if crate::mouselook::map_active() {
         return false;
@@ -420,6 +428,7 @@ pub fn seat() -> Seat {
             }
         }
     };
+    KIND.store(veh_type.map_or(0, |kind| kind as usize + 1), Ordering::Relaxed);
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
         tracing::debug!(?seat, ?veh_type, wheelchair, "vehicle controls: seat changed");

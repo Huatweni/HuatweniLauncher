@@ -35,7 +35,19 @@ const LISTS: usize = 256 << 10;
 /// bytes each, what was drawn with in the most runs in front. Whoever goes somewhere new, and fast, would wait for the disk at every other street
 /// without it. (Written by the test `what_was_drawn_with_is_written_down_for_others`. The idea is LarpSandwich Native's `often.bin`, by MochaMishu,
 /// GPL-3.0-or-later; the names are our own.)
-pub(super) const OFTEN: &[u8] = include_bytes!("../often.bin");
+const BASE: &[u8] = include_bytes!("../often.bin");
+const DRIVE: &[u128] = include!("drive_ids.rs");
+pub(super) const OFTEN: &[u8] = &{
+    let mut ids = [0; BASE.len() + DRIVE.len() * 16];
+    let (base, extra) = ids.split_at_mut(BASE.len());
+    base.copy_from_slice(BASE);
+    let mut i = 0;
+    while i < DRIVE.len() {
+        extra.as_chunks_mut::<16>().0[i] = DRIVE[i].to_le_bytes();
+        i += 1;
+    }
+    ids
+};
 
 /// The pipelines of `all` that `names` has, in its order, without those in `drawn`.
 pub(super) fn often<'a>(names: &[u8], all: impl IntoIterator<Item = &'a Pipeline>, drawn: &[Wanted]) -> Vec<Wanted> {

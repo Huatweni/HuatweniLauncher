@@ -10,6 +10,37 @@ pub(crate) struct WeaponClass {
     pub weapons: &'static [(&'static str, u32)],
 }
 
+/// The weapons of a slot as the number keys have them: 2 for hitting, 3 handguns, 4 tools, 5 long guns, 6 what is thrown or launched.
+pub(super) fn in_slot(slot: u32) -> impl Iterator<Item = u32> {
+    let classes: &[&str] = match slot {
+        2 => &["melee"],
+        3 => &["handguns"],
+        4 => &["tools"],
+        5 => &["smgs", "shotguns", "assault_rifles", "tactical_rifles", "sniper_rifles", "lmgs"],
+        6 => &["launchers", "throwables"],
+        _ => &[],
+    };
+    let listed = CLASSES.iter().filter(move |class| classes.contains(&class.key)).flat_map(|class| class.weapons).map(|(_, id)| *id);
+    let more = more_in(slot);
+    more.iter().copied().chain(listed.filter(|id| !more.contains(id)))
+}
+
+/// What the player can carry but is not in [`CLASSES`]: a story's own version of a weapon, and tools. In the slot these come first.
+fn more_in(slot: u32) -> &'static [u32] {
+    match slot {
+        // Claw hammers 2 and 3, pipe wrench 2, shovels 2 and 3, wrench 2, a golf wedge.
+        2 => &[0x573fe73a, 0xf59f9d17, 0xdc972f17, 0x57df654f, 0xcd41efd4, 0x6531e559, 0x6d3c24f6],
+        3 => &[0x7f0243fe],
+        // Both pairs of binoculars, then the flashlight.
+        4 => &[0x9b1c613c, 0xa120af7b, 0xeba4bbde],
+        // Assault rifle and shotgun.
+        5 => &[0xa13bcf8e, 0xe33bf980],
+        // H-AT, Bullhead, Flasher.
+        6 => &[0x5ddf8e20, 0x9c7767fe, 0xcecd88ab],
+        _ => &[],
+    }
+}
+
 pub(crate) const CLASSES: &[WeaponClass] = &[
     WeaponClass {
         key: "handguns",
@@ -225,6 +256,18 @@ pub(crate) const LOADOUTS: &[Loadout] = &[
 #[cfg(test)]
 mod tests {
     use super::{CLASSES, LOADOUTS};
+
+    #[test]
+    fn every_weapon_has_one_slot() {
+        let all: Vec<u32> = (2..=6).flat_map(super::in_slot).collect();
+        for (class, (name, id)) in CLASSES.iter().flat_map(|class| class.weapons.iter().map(move |weapon| (class, weapon))) {
+            assert_eq!(all.iter().filter(|known| *known == id).count(), 1, "{} {name}", class.key);
+        }
+        assert_eq!(all.iter().collect::<std::collections::HashSet<_>>().len(), all.len(), "twice in the slots");
+        assert_eq!([1, 7, 9].map(|slot| super::in_slot(slot).count()), [0; 3]);
+        assert_eq!([(&[5u32, 6, 7][..], 6), (&[5, 6, 7], 7), (&[5, 6], 1)].map(|(owned, now)| super::super::next_weapon(owned, now)), [Some(7), Some(5), Some(5)]);
+        assert_eq!(super::super::next_weapon(&[], 5), None);
+    }
 
     #[test]
     fn every_loadout_weapon_is_one_of_the_list_and_every_set_has_its_name() {

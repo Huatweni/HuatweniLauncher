@@ -95,6 +95,10 @@ mod guarded;
 pub(crate) mod guarded_facts;
 pub(crate) mod half_lanes;
 mod lanes;
+// digest:scoped-begin (see `without_scoped` in lib.rs)
+mod lamp_taps;
+mod road_normals;
+// digest:scoped-end
 pub(crate) mod mesh_fold_v2;
 pub(crate) mod pressure;
 mod promoted_rows;
@@ -2201,6 +2205,14 @@ impl Module {
         let mut p = Pipeline::start(&pc.instrument, self);
         self.optimise_configured(&mut p, &pc, passes, profile, branches);
         p.finish();
+        // digest:scoped-begin (see `without_scoped` in lib.rs)
+        if let Some(levels) = crate::emit::by_hash::road_normals(crate::emit::by_hash::current_hash()) {
+            road_normals::apply(self, levels);
+        }
+        if let Some(spokes) = crate::emit::by_hash::lamp_taps(crate::emit::by_hash::current_hash()) {
+            lamp_taps::apply(self, spokes);
+        }
+        // digest:scoped-end
     }
 
     /// The clean-up under the switches `pc` resolved, each pass through `p`.

@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use larp_core::pad::{
     PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -285,6 +285,111 @@ const _: () = assert!(FOOT_SOURCES[FOOT_SOURCES.len() - 1] == DRIVE_SOURCES[0] &
 
 pub fn use_driving_keys(keys: Vec<(PadControl, Vec<u8>)>) {
     let _ = DRIVING_KEYS.set(keys);
+}
+
+/// The key each pad button's picture shows now, a byte per button in the order of [`PAD_ICONS`]
+/// (0: none said), and whether any are said at all ([`show_keys`]).
+static SHOWN_KEYS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static KEYS_SHOWN: AtomicBool = AtomicBool::new(false);
+static EVERY_KEY: AtomicBool = AtomicBool::new(false);
+/// The keys the served movies have a cap of ([`key_class`]), a bit each.
+static KEYS_DRAWN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Has the icon movie carry a cap of every key, for [`show_keys`]. Said before the hook is placed.
+pub fn draw_every_key() {
+    EVERY_KEY.store(true, Ordering::Relaxed);
+}
+
+/// The key that does now what the game asks each pad button for, by the button's place in the title's 0x3000..0x300f: up, right, down, left, Y,
+/// B, A, X, LB, LT, LS, RB, RT, RS, View, Menu. 0: this button keeps the cap it has without this. `None`: all of them do. Also the wheel
+/// (0x0E up, 0x0F down) and the mouse's buttons. A picture on the screen follows in its next frame.
+pub fn show_keys(keys: Option<[u8; 16]>) {
+    let Some(keys) = keys else {
+        KEYS_SHOWN.store(false, Ordering::Relaxed);
+        return;
+    };
+    let (halves, _) = keys.as_chunks::<8>();
+    for (at, half) in SHOWN_KEYS.iter().zip(halves) {
+        let half = u64::from_le_bytes(*half);
+        if at.load(Ordering::Relaxed) != half {
+            at.store(half, Ordering::Relaxed);
+        }
+    }
+    KEYS_SHOWN.store(true, Ordering::Relaxed);
+}
+
+/// The key said for the button at `source`, when there is a cap of it.
+#[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "only the Windows hook asks"))]
+fn shown_key(source: u8) -> Option<u8> {
+    if !KEYS_SHOWN.load(Ordering::Relaxed) {
+        return None;
+    }
+    let half = SHOWN_KEYS.get(usize::from(source / 8))?.load(Ordering::Relaxed);
+    let key = half.to_le_bytes()[usize::from(source % 8)];
+    let drawn = KEYS_DRAWN[usize::from(key / 64)].load(Ordering::Relaxed) >> (key % 64) & 1 != 0;
+    (key != 0 && drawn).then_some(key)
+}
+
+/// The class of the cap of one key.
+fn key_class(key: u8) -> Vec<u8> {
+    format!("larp_key.K{key}").into_bytes()
+}
+
+/// What the cap of any key shows: [`key_label`]'s, and the keys that no pad's button is on by itself.
+fn cap_label(key: u8) -> Option<String> {
+    if let Some(label) = key_label(key) {
+        return Some(label.to_owned());
+    }
+    Some(match key {
+        0x0E => "MW\u{2191}".into(),
+        0x0F => "MW\u{2193}".into(),
+        0x13 => "Pause".into(),
+        0x5B | 0x5C => "Win".into(),
+        0x6A => "Num*".into(),
+        0x6B => "Num+".into(),
+        0x6D => "Num-".into(),
+        0x6E => "Num.".into(),
+        0x6F => "Num/".into(),
+        0x90 => "NumLk".into(),
+        0x91 => "ScrLk".into(),
+        0xBA..=0xC0 | 0xDB..=0xDF | 0xE2 => printed_sign(key)?.to_string(),
+        _ => return None,
+    })
+}
+
+/// The sign the player's keyboard prints on a key beside the letters.
+fn printed_sign(key: u8) -> Option<char> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
+        // SAFETY: a plain question. (The highest bit says that the key only adds an accent.)
+        let sign = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_CHAR) } & 0x7FFF_FFFF;
+        if let Some(sign) = char::from_u32(sign).filter(|c| !c.is_control() && !c.is_whitespace()) {
+            return Some(sign);
+        }
+    }
+    let at = b"\xBA\xBB\xBC\xBD\xBE\xBF\xC0\xDB\xDC\xDD\xDE".iter().position(|&k| k == key)?;
+    ";=,-./`[\\]'".chars().nth(at)
+}
+
+/// Icon movies with the caps of all keys: each movie with what key each of its icons shows.
+pub(crate) type KeyMovies = Vec<(Vec<u8>, Vec<(u32, u8)>)>;
+
+#[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "only the Windows hook draws key caps"))]
+pub(crate) fn every_key(movie: &[u8], glyph: &dyn Fn(char) -> Option<Glyph>) -> KeyMovies {
+    let labels: Vec<(u8, String)> = (1..=u8::MAX).filter_map(|key| Some((key, cap_label(key)?))).collect();
+    // (A Shift is a Shift: the sides have one label and still a cap each, which costs little.)
+    let mut out = Vec::new();
+    let mut rest = labels.as_slice();
+    while !rest.is_empty() {
+        let (now, later) = rest.split_at(rest.len().min(PAD_ICONS.len()));
+        rest = later;
+        let of = |number| PAD_ICONS.iter().position(|&icon| icon == number).and_then(|at| now.get(at));
+        let Ok((drawn, icons)) = draw_caps(movie, glyph, &|number| Some(vec![&*of(number)?.1])) else { continue };
+        let keys = icons.into_iter().filter_map(|number| Some((number, of(number)?.0))).collect();
+        out.push((drawn, keys));
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -680,13 +785,22 @@ fn draw_key_caps(
     glyph: &dyn Fn(char) -> Option<Glyph>,
     labels: &dyn Fn(&[PadControl]) -> Option<Vec<&'static str>>,
 ) -> Result<Vec<u8>, Refusal> {
+    draw_caps(movie, glyph, &|number| labels(controls(number)?)).map(|(movie, _)| movie)
+}
+
+/// `movie` with the icons `labels` has something for, by their numbers, drawn as key caps, and which were.
+fn draw_caps<'a>(
+    movie: &[u8],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+    labels: &dyn Fn(u32) -> Option<Vec<&'a str>>,
+) -> Result<(Vec<u8>, Vec<u32>), Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
     // The font is asked for each character once.
     let mut asked = HashSet::new();
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
     for character in icons
         .iter()
-        .filter_map(|&(number, _)| labels(controls(number)?))
+        .filter_map(|&(number, _)| labels(number))
         .flatten()
         .flat_map(str::chars)
     {
@@ -697,13 +811,14 @@ fn draw_key_caps(
         }
     }
     let mut bodies: Vec<ShapeBody> = Vec::new();
+    let mut drawn = Vec::new();
     for (number, shapes) in &icons {
         // The back shape becomes the cap, the next one the label, and any
         // further ones nothing.
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        let Some(keys) = controls(*number).and_then(labels) else {
+        let Some(keys) = labels(*number) else {
             continue;
         };
         let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
@@ -717,11 +832,12 @@ fn draw_key_caps(
         for &shape in rest {
             bodies.push(gfx::shape(shape, BLACK, &[]).ok_or(Refusal::Unreadable)?);
         }
+        drawn.push(*number);
     }
     if bodies.is_empty() {
         return Err(Refusal::NothingDrawn);
     }
-    movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
+    Ok((movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)?, drawn))
 }
 
 /// The start of the class name of each icon of the title's icon movie; the
@@ -797,7 +913,7 @@ pub(crate) struct Exported {
 /// of that icon in each look (`classes`: the class of each look of
 /// [`LOOKS`]) and show the one whose marker the probe answers with, frame
 /// by frame.
-fn live_classes(abc: &mut Abc, numbers: &[(u32, Vec<Vec<u8>>)]) -> Option<()> {
+fn live_classes(abc: &mut Abc, numbers: &[(u32, Vec<Vec<u8>>)], any_key: bool) -> Option<()> {
     let object = abc.ancestry(&SPRITE_ASSET_ANCESTRY[..1]);
     let sprite = abc.ancestry(&SPRITE_ASSET_ANCESTRY[..6]);
     let markers: Vec<u32> = LOOK_MARKERS
@@ -819,7 +935,7 @@ fn live_classes(abc: &mut Abc, numbers: &[(u32, Vec<Vec<u8>>)]) -> Option<()> {
         if !numbers.iter().any(|(_, classes)| classes.len() == count) {
             continue;
         }
-        live_base(abc, numbers, &sprite, &markers[..count], base_name)?;
+        live_base(abc, numbers, &sprite, &markers[..count], base_name, any_key && count > 3)?;
     }
     Some(())
 }
@@ -830,6 +946,7 @@ fn live_base(
     sprite: &[u32],
     markers: &[u32],
     base_name: &[u8],
+    any_key: bool,
 ) -> Option<()> {
     let count = markers.len();
     let base = abc.class_name(base_name)?;
@@ -911,15 +1028,41 @@ fn live_base(
     for &marker in &markers[1..] {
         code = code.getlocal(2).getlex(marker).strictequals().not().bitand();
     }
-    code = code.convert_b().setproperty(visible).returnvoid();
+    let key_slot = abc.qname(b"", b"larpKey");
+    if any_key {
+        // An answer that is no marker is the class of a key's cap: the one cap
+        // made when it is asked for, and none of the looks. (No answer at all
+        // is the Xbox look, as without keys.)
+        let remove_child = abc.qname(b"", b"removeChild");
+        let mut is_key = Code::new().getlocal(2).convert_b();
+        for &marker in markers {
+            is_key = is_key.getlocal(2).getlex(marker).strictequals().not().bitand();
+        }
+        code.0.extend(is_key.convert_b().setlocal(3).getlocal(3).not().bitand().0);
+        code = code.convert_b().setproperty(visible);
+        let gone = Code::new()
+            .getlocal(0).getlocal(0).getproperty(key_slot).callpropvoid(remove_child, 1)
+            .getlocal(0).pushnull().setproperty(key_slot);
+        let made = Code::new()
+            .getlocal(0).getlocal(2).construct(0).setproperty(key_slot)
+            .getlocal(0).getlocal(0).getproperty(key_slot).callpropvoid(add_child, 1);
+        code = code.getlocal(0).getproperty(key_slot).convert_b();
+        code = only_if_true(code, &gone)?.getlocal(3);
+        code = only_if_true(code, &made)?.returnvoid();
+    } else {
+        code = code.convert_b().setproperty(visible).returnvoid();
+    }
     let on_frame = Body {
         parameters: 1,
         max_stack: 6,
-        locals: 3,
+        locals: if any_key { 4 } else { 3 },
         code,
     };
     let mut members = slots;
     members.extend([probe_slot, current_slot]);
+    if any_key {
+        members.push(key_slot);
+    }
     abc.class(base, sprite, constructor, &members, vec![(frame, on_frame)])?;
 
     let mut live_ancestry = sprite.to_vec();
@@ -945,6 +1088,15 @@ fn live_base(
         abc.class(name, &live_ancestry, constructor, &[], Vec::new())?;
     }
     Some(())
+}
+
+/// `code` with `then` after it, run only when the value `code` leaves is true.
+fn only_if_true(mut code: Code, then: &Code) -> Option<Code> {
+    // AVM2 iffalse, with how far to go in three bytes.
+    let [a, b, c, 0] = u32::try_from(then.0.len()).ok().filter(|&n| n < 1 << 23)?.to_le_bytes() else { return None };
+    code.0.extend([0x12, a, b, c]);
+    code.0.extend(&then.0);
+    Some(code)
 }
 
 fn add_gameplay_caps(classes: &mut Vec<Vec<u8>>, number: u32, key_icons: u64, driving_icons: u64) {
@@ -986,6 +1138,7 @@ pub(crate) fn with_alternates(
     base: &[u8],
     looks: &[(Option<Style>, &[u8])],
     driving: Option<&[u8]>,
+    keys: &KeyMovies,
 ) -> Result<(Vec<u8>, Vec<Exported>), Refusal> {
     let movie = Movie::parse(base).ok_or(Refusal::NotIconMovie)?;
     let read: Vec<(Option<Style>, Icons)> = looks
@@ -1048,6 +1201,22 @@ pub(crate) fn with_alternates(
             driving_icons |= 1 << number;
         }
     }
+    // The cap of each key, of the icon that shows it in its movie.
+    let key_movies: Vec<(Icons, &[(u32, u8)])> =
+        keys.iter().filter_map(|(bytes, keys)| Some((read_icons(bytes).ok()?, &**keys))).collect();
+    let mut any_key = false;
+    for (icons, keys) in &key_movies {
+        for (sprite, name) in icons.movie.classes().ok_or(Refusal::Unreadable)? {
+            let number = name.strip_prefix(ICON_CLASS).and_then(|_| icon_number(name));
+            if let Some(&(_, key)) = keys.iter().find(|&&(of, _)| Some(of) == number) {
+                let class = key_class(key);
+                if !copies.iter().any(|copy| copy.class == class) {
+                    copies.push(gfx::SpriteCopy { from: &icons.movie, sprite, class });
+                    any_key = true;
+                }
+            }
+        }
+    }
     let mut abc = Abc::new();
     for copy in &copies {
         abc.sprite_asset(&copy.class).ok_or(Refusal::Unreadable)?;
@@ -1077,7 +1246,7 @@ pub(crate) fn with_alternates(
             (number, classes)
         })
         .collect();
-    live_classes(&mut abc, &live).ok_or(Refusal::Unreadable)?;
+    live_classes(&mut abc, &live, any_key).ok_or(Refusal::Unreadable)?;
     let abc = abc.do_abc().ok_or(Refusal::Unreadable)?;
     let combined = movie.with_sprite_copies(&copies, &abc).ok_or(Refusal::Unreadable)?;
     Ok((combined, exported))
@@ -1771,7 +1940,7 @@ mod tests {
         ];
         let draw = |glyph: &dyn Fn(char) -> Option<Glyph>| {
             let driving = draw_key_caps(&own, glyph, &|c| labels_for(Some(&bindings), c)).unwrap();
-            super::with_alternates(&keys, &looks, Some(&driving)).unwrap().0
+            super::with_alternates(&keys, &looks, Some(&driving), &Vec::new()).unwrap().0
         };
         let combined = draw(&square);
         let movie = Movie::parse(&combined).unwrap();
@@ -1835,7 +2004,7 @@ mod tests {
         let keys = Style::KeyCaps.redraw(&own, &square).unwrap();
         let looks: [(Option<Style>, &[u8]); 2] = [(None, &own), (Some(Style::KeyCaps), &keys)];
 
-        let (combined, exported) = with_alternates(&keys, &looks, Some(&keys)).unwrap();
+        let (combined, exported) = with_alternates(&keys, &looks, Some(&keys), &Vec::new()).unwrap();
 
         let movie = Movie::parse(&combined).expect("a whole movie, its length in its header");
         let classes = movie.classes().unwrap();
@@ -1870,4 +2039,46 @@ mod tests {
         assert_eq!(exported.iter().map(|look| look.style).collect::<Vec<_>>(), [None, Some(Style::KeyCaps)]);
     }
 
+    #[test]
+    fn a_cap_of_every_key_is_in_the_movie_and_the_key_said_is_shown() {
+        use super::{KEYS_DRAWN, KeyCapLayout, Style, cap_label, every_key, key_class, show_keys, shown_key, with_alternates};
+        use larp_formats::gfx::Movie;
+        use std::sync::atomic::Ordering;
+
+        let own = super::playstation::tests::title_like();
+        let keys = Style::KeyCaps.redraw(&own, &square).unwrap();
+        let looks: [(Option<Style>, &[u8]); 2] = [(None, &own), (Some(Style::KeyCaps), &keys)];
+        let every = every_key(&own, &square);
+        let plain = with_alternates(&keys, &looks, None, &Vec::new()).unwrap().0;
+        let (combined, _) = with_alternates(&keys, &looks, None, &every).unwrap();
+        let (plain, movie) = (Movie::parse(&plain).unwrap(), Movie::parse(&combined).unwrap());
+        let (before, classes) = (plain.classes().unwrap(), movie.classes().unwrap());
+        let labelled: Vec<u8> = (1..=u8::MAX).filter(|&key| cap_label(key).is_some()).collect();
+        assert_eq!(classes.len(), before.len() + labelled.len(), "one cap a key, beside what was there");
+        let sprites = movie.sprites().unwrap();
+        let look = |key: u8| {
+            let class = key_class(key);
+            let &(id, _) = classes.iter().find(|(_, name)| *name == class.as_slice()).unwrap_or_else(|| panic!("no cap of {key:#x}"));
+            let front = super::still_shapes(sprites.iter().find(|s| s.id == id).unwrap()).unwrap()[1];
+            movie.shape_look(front).unwrap()
+        };
+        for &key in &labelled {
+            look(key);
+        }
+        // (The glyphs are all one square here: a longer label is a wider one.)
+        assert!(look(b'G') == look(b'T') && look(b'G') != look(0x20));
+        for key in [0x0E, 0x0F, 1, 2, 4, 5, 6, 0xA0, 0x60, 0xBC, 0xBE, b'1'] {
+            assert!(labelled.contains(&key), "{key:#x}");
+        }
+        assert!(cap_label(0x7C).is_none(), "the helper keys above F12 are on no keyboard");
+
+        KEYS_DRAWN[usize::from(b'G' / 64)].fetch_or(1 << (b'G' % 64), Ordering::Relaxed);
+        let mut now = [0; 16];
+        (now[6], now[13], now[15]) = (b'G', b'G', 0x7C);
+        show_keys(Some(now));
+        assert_eq!([6, 13, 15, 0].map(shown_key), [Some(b'G'), Some(b'G'), None, None]);
+        assert_eq!(KeyCapLayout::default().marker(0), 1);
+        show_keys(None);
+        assert_eq!(shown_key(6), None);
+    }
 }

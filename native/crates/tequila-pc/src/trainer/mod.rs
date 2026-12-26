@@ -1323,6 +1323,63 @@ fn held_controls_tick() {
     }
 }
 
+/// The weapon slot a key asked for; 0: none, [`NEXT_WEAPON`] and [`PREV_WEAPON`] as the mouse wheel asks.
+static TAKE_SLOT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// From the input poll: the player asks for a weapon of `slot`, or for the slot's next one if they hold one of it; 10 and 11: the next and the previous of all.
+pub fn take_weapon(slot: u8) {
+    TAKE_SLOT.store(u32::from(slot), Ordering::Relaxed);
+}
+
+const NEXT_WEAPON: u32 = 10;
+const PREV_WEAPON: u32 = 11;
+
+/// The weapon a key asked for last, and when: the game still names the old one while the player swaps.
+static TOOK: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+const SWAP: Duration = Duration::from_millis(1000);
+
+/// The next of `owned` after `now`, the first if `now` is none of them.
+fn next_weapon(owned: &[u32], now: u32) -> Option<u32> {
+    let after = owned.iter().position(|&id| id == now).map_or(0, |at| (at + 1) % owned.len());
+    owned.get(after).copied()
+}
+
+/// Puts the weapon a key asked for in the player's hand (on the script thread).
+fn take_weapon_tick() {
+    let slot = TAKE_SLOT.swap(0, Ordering::Relaxed);
+    if slot == 0 {
+        return;
+    }
+    let Some(ped) = call(N::PlayerPedId, &[]).map(|p| [p[0], p[1]]).filter(|ped| *ped != [0, 0]) else { return };
+    let unarmed = || ent(N::GetDefaultUnarmedWeaponHash, ped, &[]).map(|r| r[0] as u32).filter(|id| *id != 0);
+    let owned = |slot| weapons::in_slot(slot).filter(|&id| truthy(ent(N::HasPedGotWeapon, ped, &[u64::from(id), 0, 0])));
+    let mut took = TOOK.lock().unwrap_or_else(|e| e.into_inner());
+    let now = took.filter(|(_, at)| at.elapsed() < SWAP).map_or_else(|| {
+        let mut now = [0u64; 4];
+        ent(N::GetCurrentPedWeapon, ped, &[now.as_mut_ptr() as u64, 0, 0]);
+        now[0] as u32
+    }, |(id, _)| id);
+    let weapon = match slot {
+        1 => unarmed(),
+        // The wheel goes through all but the tools, as Classic's does.
+        NEXT_WEAPON | PREV_WEAPON => {
+            let mut all: Vec<u32> = unarmed().into_iter().chain([2, 3, 5, 6].into_iter().flat_map(owned)).collect();
+            if slot == PREV_WEAPON {
+                all.reverse();
+            }
+            next_weapon(&all, now)
+        }
+        _ => next_weapon(&owned(slot).collect::<Vec<u32>>(), now),
+    };
+    *took = weapon.map(|id| (id, Instant::now()));
+    if let Some(id) = weapon.filter(|id| *id != 0) {
+        ent(N::SetCurrentPedWeapon, ped, &[u64::from(id), 1, 0, 0, 0]);
+    }
+    if std::env::var_os("LARP_KEYS_LOG").is_some() {
+        tracing::info!(slot, before = format!("{now:#x}"), weapon = ?weapon.map(|id| format!("{id:#x}")), "trainer: a weapon was asked for by key");
+    }
+}
+
 /// Calls `n` if it matched.
 fn call(n: N, args: &[u64]) -> Option<[u64; 4]> {
     if !MATCHED[n as usize].load(Ordering::Relaxed) {
@@ -1419,6 +1476,7 @@ pub(crate) fn tick() {
     cutscene_poll();
     // Keys bound to game actions: input, not a trainer option (Don't tempt me keeps them).
     held_controls_tick();
+    take_weapon_tick();
     // Another worker thread runs the update now: its turn (asked actions wait for the next).
     let mut guard = match THREAD.try_lock() {
         Ok(g) => g,
@@ -2225,9 +2283,12 @@ enum N {
     SetVehicleIsStolen,
     SetVehicleHasBeenOwnedByPlayer,
     SetVehicleInfluencesWantedLevel,
+    HasPedGotWeapon,
+    SetCurrentPedWeapon,
+    GetDefaultUnarmedWeaponHash,
 }
 
-const COUNT: usize = 164;
+const COUNT: usize = 167;
 
 /// Each [`N`]'s RVA in 1.0.2.1 and the hash its guard names, in [`N`]'s order.
 const TABLE: [Native; COUNT] = [
@@ -2395,6 +2456,9 @@ const TABLE: [Native; COUNT] = [
     Native { rva: 0x4a93af0, hash: 0x200da36593cd037e }, // SetVehicleIsStolen
     Native { rva: 0x4a935a0, hash: 0x12c6863a44a5c057 }, // SetVehicleHasBeenOwnedByPlayer
     Native { rva: 0x4a93970, hash: 0x02afe25d3e7bd0bf }, // SetVehicleInfluencesWantedLevel
+    Native { rva: 0x4a881d0, hash: 0x770bd74372134fd0 }, // HasPedGotWeapon
+    Native { rva: 0x4a8eca0, hash: 0xab6883f352096d4d }, // SetCurrentPedWeapon
+    Native { rva: 0x4a82c80, hash: 0x12d191def700ef66 }, // GetDefaultUnarmedWeaponHash
 ];
 
 
@@ -2674,7 +2738,7 @@ mod tests {
     #[test]
     fn script_functions_are_distinct_and_match_the_impulse_ones() {
         assert_eq!(TABLE.len(), COUNT);
-        assert_eq!(N::SetVehicleInfluencesWantedLevel as usize, COUNT - 1);
+        assert_eq!(N::GetDefaultUnarmedWeaponHash as usize, COUNT - 1);
         for (i, a) in TABLE.iter().enumerate() {
             for b in &TABLE[i + 1..] {
                 assert_ne!(a.rva, b.rva);

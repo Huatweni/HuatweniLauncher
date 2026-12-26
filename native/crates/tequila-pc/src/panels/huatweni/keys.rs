@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use larp_ingame_ui::extra::{ExtraRow, PRESSED, PUT_BACK};
 use larp_ingame_ui::settings::Control;
+use larp_ingame_ui::host::LockReason;
 use larp_ingame_ui::{HostError, When, keys as own_keys};
 use tequila_input::{AutoCenterMode, mnk};
 
@@ -253,6 +254,8 @@ const NAMES: &[(&str, &str, &str)] = &[
     ("AircraftYawRight", "Fly: turn right", "Turns a plane or a helicopter to the right."),
     ("AircraftPitchForward", "Fly: nose down", "Tilts a plane or a helicopter forward."),
     ("AircraftPitchBack", "Fly: nose up", "Tilts a plane or a helicopter back."),
+    ("AircraftRollLeft", "Fly: roll left", "Banks a plane or helicopter to the left."),
+    ("AircraftRollRight", "Fly: roll right", "Banks a plane or helicopter to the right."),
     ("AircraftGear", "Fly: landing gear", "Takes the wheels in, or lets them out."),
     ("Menu", "Pause menu", "The Menu button."),
     ("View", "Map", "The View button."),
@@ -266,6 +269,107 @@ const NAMES: &[(&str, &str, &str)] = &[
     ("LookLeft", "Right stick left", "For small games in the game."),
     ("LookRight", "Right stick right", "For small games in the game."),
 ];
+
+/// The keys of `truekeys.ini`, while that file rules them: the row, where the key counts, what the game calls it (several for a row of
+/// several keys), and what it does. The launcher changes them, for both engines, so here they are only shown.
+const RULED: &[(&str, &str, &str, &str)] = &[
+    ("bind_tk_move", "foot", "MOVE_UP_ONLY|MOVE_LEFT_ONLY|MOVE_DOWN_ONLY|MOVE_RIGHT_ONLY", "Walk"),
+    ("bind_tk_sprint", "foot", "SPRINT", "Sprint"),
+    ("bind_tk_jump", "foot", "JUMP", "Jump / climb"),
+    ("bind_tk_crouch", "foot", "DUCK", "Crouch / dive"),
+    ("bind_tk_cover", "foot", "COVER", "Cover"),
+    ("bind_tk_enter", "foot", "ENTER", "Enter a vehicle"),
+    ("bind_tk_use", "foot", "CONTEXT", "Use / loot / talk"),
+    ("bind_tk_pickup", "foot", "PICKUP", "Pick up a weapon"),
+    ("bind_tk_reload", "foot", "RELOAD", "Reload"),
+    ("bind_tk_hit", "foot", "MELEE_ATTACK", "Hit / kick"),
+    ("bind_tk_wheel", "foot", "OPEN_WHEEL_MENU", "Weapon wheel (hold)"),
+    ("bind_tk_slots", "foot", "weapon:1|weapon:2|weapon:3|weapon:4|weapon:5|weapon:6|weapon:7|weapon:8|weapon:9", "Weapon slots"),
+    ("bind_tk_next", "foot", "weapon:prev|weapon:next", "Previous / next weapon"),
+    ("bind_tk_throw", "foot", "QUICK_THROW", "Quick throw"),
+    ("bind_tk_detonate", "foot", "DETONATE", "Set off what you laid"),
+    ("bind_tk_yes", "foot", "INTERACT_LOCKON_POS", "Greet / say yes"),
+    ("bind_tk_no", "foot", "INTERACT_LOCKON_NEG", "Taunt / say no"),
+    ("bind_tk_focus", "foot", "SPECIAL_ABILITY", "Special ability"),
+    ("bind_tk_behind", "foot", "LOOK_BEHIND", "Look behind"),
+    ("bind_tk_view", "foot", "NEXT_CAMERA", "Change the camera"),
+    ("bind_tk_aim", "aim", "AIM", "Aim"),
+    ("bind_tk_shoot", "aim", "ATTACK", "Shoot"),
+    ("bind_tk_shoulder", "aim", "SWITCH_SHOULDER", "Other shoulder"),
+    ("bind_tk_sight", "aim", "ACCURATE_AIM", "Look down the sight"),
+    ("bind_tk_zoom", "aim", "SNIPER_ZOOM_IN_SECONDARY|SNIPER_ZOOM_OUT_SECONDARY", "Zoom of a scope"),
+    ("bind_tk_drive", "car", "VEH_ACCELERATE|VEH_MOVE_LEFT_ONLY|VEH_BRAKE|VEH_MOVE_RIGHT_ONLY", "Gas, brake and steer"),
+    ("bind_tk_handbrake", "car", "VEH_HANDBRAKE", "Handbrake"),
+    ("bind_tk_horn", "car", "VEH_HORN", "Horn"),
+    ("bind_tk_lights", "car", "VEH_HEADLIGHT_NEXT", "Headlights"),
+    ("bind_tk_boost", "car", "VEH_CAR_BOOST", "Boost"),
+    ("bind_tk_duck", "car", "VEH_DUCK", "Duck in the car"),
+    ("bind_tk_exit", "car", "VEH_EXIT", "Get out"),
+    ("bind_tk_veh_aim", "car", "VEH_CAR_AIM", "Aim from a car"),
+    ("bind_tk_veh_shoot", "car", "VEH_CAR_ATTACK", "Shoot from a car"),
+    ("bind_tk_radio", "car", "layer:radio", "Vehicle and radio menu"),
+    ("bind_tk_station", "car", "HUD_QUICK_SELECT_AUDIO_SELECTION_PREV|HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT", "Radio station back / on"),
+    ("bind_tk_lean", "motorbike", "pad:LS_UP|pad:LS_DOWN", "Lean on a motorbike"),
+    ("bind_tk_power", "heli", "VEH_FLY_THROTTLE_UP|VEH_FLY_THROTTLE_DOWN", "Fly: more / less power"),
+    ("bind_tk_pitch", "heli", "VEH_FLY_PITCH_DOWN_ONLY|VEH_FLY_PITCH_UP_ONLY", "Fly: nose down / up"),
+    ("bind_tk_roll", "heli", "VEH_FLY_ROLL_LEFT_ONLY|VEH_FLY_ROLL_RIGHT_ONLY", "Fly: roll left / right"),
+    ("bind_tk_yaw", "heli", "VEH_FLY_YAW_LEFT|VEH_FLY_YAW_RIGHT", "Fly: turn left / right"),
+    ("bind_tk_phone", "foot", "PHONE", "Phone"),
+    ("bind_tk_map", "foot", "MAP", "Map"),
+    ("bind_tk_radar", "foot", "SELECT_RADAR_MODE", "Small map"),
+    ("bind_tk_pause", "foot", "FRONTEND_PAUSE", "Pause menu"),
+    ("bind_tk_accept", "menu", "FRONTEND_ACCEPT", "Choose in menus"),
+    ("bind_tk_back", "menu", "FRONTEND_CANCEL", "Back in menus"),
+    ("bind_tk_tabs", "menu", "FRONTEND_LB|FRONTEND_RB", "Previous / next tab"),
+    ("bind_tk_option", "menu", "FRONTEND_X", "Option in menus"),
+];
+const RULES: &str = "keys_ruled";
+/// The rows about the mouse that count beside `truekeys.ini` too. What the others say is in that file.
+const BESIDE: [&str; 3] = ["keys_aim", "keys_stick", "keys_prompts"];
+
+/// A key as this page names it.
+fn named(vk: u8) -> String {
+    match vk {
+        1 => "Left click".into(),
+        2 => "Right click".into(),
+        4 => "Middle click".into(),
+        5 => "Mouse 4".into(),
+        6 => "Mouse 5".into(),
+        0x0e => "Wheel up".into(),
+        0x0f => "Wheel down".into(),
+        0x14 => "Caps Lock".into(),
+        0xa0 => "Left Shift".into(),
+        0xa1 => "Right Shift".into(),
+        0xa2 => "Left Ctrl".into(),
+        0xa3 => "Right Ctrl".into(),
+        0xa4 => "Left Alt".into(),
+        0xa5 => "Right Alt".into(),
+        _ => mnk::vk_name(vk),
+    }
+}
+
+/// The rows for the keys `of` knows: where and what, as in [`RULED`].
+fn ruled_rows(of: impl Fn(&str, &str) -> Option<u8>) -> impl Iterator<Item = ExtraRow> {
+    let shown = |key, label: &str, help: &str, text: String| {
+        ExtraRow { locked: Some(LockReason::Launcher), ..row(key, label, help, Control::Press, vec![text], 0, 0) }
+    };
+    let head = shown(
+        RULES,
+        "Your keys",
+        "The keys below are the same in both engines. Change them in the launcher, on the page Keyboard & mouse.",
+        "From the launcher".into(),
+    );
+    let keys = RULED.iter().filter_map(move |&(key, place, actions, label)| {
+        let mut names: Vec<String> = Vec::new();
+        for name in actions.split('|').filter_map(|action| of(place, action)).map(named) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        (!names.is_empty()).then(|| shown(key, label, "Change it in the launcher, on the page Keyboard & mouse.", names.join(" / ")))
+    });
+    std::iter::once(head).chain(keys)
+}
 
 /// The rows' keys, in the order of [`mnk::CONTROLS`].
 static BINDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| mnk::CONTROLS.iter().map(|c| &*format!("bind_{}", c.key).leak()).collect());
@@ -340,15 +444,17 @@ impl Listens {
 
     pub(super) fn rows(&self) -> impl Iterator<Item = ExtraRow> {
         let there = mnk::bindings_path().is_some();
+        let ruled = tequila_input::truekeys_active();
         let waits = self.waits.as_ref().map(|w| w.control);
-        let general = OF.iter().filter(move |_| there).map(|&(of, key, label, help)| of.row(key, label, help));
+        let general = OF.iter().filter(move |(_, key, ..)| there && (!ruled || BESIDE.contains(key))).map(|&(of, key, label, help)| of.row(key, label, help));
         let pads = PADS.iter().map(|&(pad, key, label, help)| pad.row(key, label, help));
-        let binds = (0..mnk::CONTROLS.len()).filter(move |_| there).map(move |n| bind_row(n, waits == Some(n)));
+        let binds = (0..mnk::CONTROLS.len()).filter(move |_| there && !ruled).map(move |n| bind_row(n, waits == Some(n)));
         let sure = self.asked.is_some_and(|at| at.elapsed() < Self::SURE);
         let shown = if sure { "Press again" } else { "Put back" };
         let help = "Puts all keys and the mouse back as they were in the beginning. Your old file stays beside the new one.";
-        let reset = there.then(|| row(RESET, "Default keys", help, Control::Press, words(&[shown]), 0, 0));
-        general.chain(pads).chain(binds).chain(reset)
+        let reset = (there && !ruled).then(|| row(RESET, "Default keys", help, Control::Press, words(&[shown]), 0, 0));
+        let rules = ruled.then(|| ruled_rows(tequila_input::truekeys_key)).into_iter().flatten();
+        general.chain(pads).chain(rules).chain(binds).chain(reset)
     }
 
     /// A row of these; `None`: it is none of them.
@@ -443,6 +549,47 @@ mod tests {
             let row = pad.row(key, label, help);
             assert!(usize::from(row.value) < row.options.len() && usize::from(row.default) < row.options.len(), "{key}");
         }
+    }
+
+    #[test]
+    fn keys_the_launcher_rules_are_shown_and_not_offered() {
+        let of = |place: &str, action: &str| match (place, action) {
+            ("foot", "MOVE_UP_ONLY") => Some(b'W'),
+            ("foot", "MOVE_LEFT_ONLY") => Some(b'A'),
+            ("foot", "JUMP") => Some(0x20),
+            ("foot", "weapon:prev") => Some(0x0e),
+            ("foot", "weapon:next") => Some(0x0f),
+            ("car", "VEH_HORN") => Some(b'E'),
+            ("menu", "FRONTEND_LB" | "FRONTEND_RB") => Some(b'Q'),
+            _ => None,
+        };
+        let rows: Vec<_> = ruled_rows(of).collect();
+        let text = |key| rows.iter().find(|r| r.key == key).map(|r| r.text().to_owned());
+        assert_eq!(rows.len(), 6, "no row without a key");
+        assert_eq!(text("bind_tk_move").as_deref(), Some("W / A"));
+        assert_eq!(text("bind_tk_next").as_deref(), Some("Wheel up / Wheel down"));
+        assert_eq!(text("bind_tk_horn").as_deref(), Some("E"));
+        assert_eq!(text("bind_tk_tabs").as_deref(), Some("Q"));
+        assert!(rows.iter().all(|r| r.locked == Some(LockReason::Launcher) && r.value == r.default));
+        for (n, (key, ..)) in RULED.iter().enumerate() {
+            assert!(placed(key, true) && RULED[..n].iter().all(|(other, ..)| other != key), "{key}");
+        }
+        assert!(placed(RULES, true) && BESIDE.iter().all(|key| OF.iter().any(|(_, of, ..)| of == key)));
+    }
+
+    #[test]
+    #[ignore = "needs HUATWENI_ROOT and LARP_GAME_DIR, a folder with a truekeys.ini"]
+    fn every_key_of_the_launchers_file_is_found() {
+        assert!(tequila_input::truekeys_active());
+        let mut missing = Vec::new();
+        for (key, place, actions, label) in RULED {
+            let names: Vec<_> = actions.split('|').map(|action| tequila_input::truekeys_key(place, action).map(named)).collect();
+            println!("{label}: {names:?}");
+            if names.iter().any(Option::is_none) {
+                missing.push(key);
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]

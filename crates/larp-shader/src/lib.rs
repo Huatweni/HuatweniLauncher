@@ -157,6 +157,31 @@ pub fn sources() -> &'static [&'static str] {
     ]
 }
 
+// digest:scoped-begin (see `without_scoped` in lib.rs)
+/// The programs that come out otherwise than [`sources`] say, with a digest of how: what is made of them is made again when it changes, and
+/// nothing else is.
+pub fn scoped_programs() -> Vec<(u64, [u8; 32])> {
+    emit::scoped_programs()
+}
+
+/// A source without its lines between `// digest:scoped-begin` and `// digest:scoped-end`: the places where the translator calls what
+/// [`scoped_programs`] tells of, which runs for those programs only.
+pub fn without_scoped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut scoped = false;
+    for line in text.split_inclusive('\n') {
+        let mark = line.trim_start();
+        if mark.starts_with("// digest:scoped-begin") {
+            scoped = true;
+        } else if mark.starts_with("// digest:scoped-end") {
+            scoped = false;
+        } else if !scoped {
+            out.push_str(line);
+        }
+    }
+    out
+}
+// digest:scoped-end
 /// The switches the translation of a shader reads (`LARP_...`): part of
 /// what a kept translation was made with. The screen effect options
 /// (`LARP_DEPTH_OF_FIELD`, `LARP_VIGNETTE`, `LARP_DARK_EDGES` and their `F10`

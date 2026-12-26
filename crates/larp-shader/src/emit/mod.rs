@@ -970,6 +970,9 @@ pub fn translate_rr_raw(container: &[u8], raw: RrRaw) -> Result<HostShader, Shad
     by_hash::with_rr_raw(raw, || translate(container))
 }
 
+// digest:scoped-begin (see `without_scoped` in lib.rs)
+pub(crate) use by_hash::scoped_programs;
+// digest:scoped-end
 /// The [`rules_for`] key of `container`'s raw reflection sibling (see [`translate_rr_raw`]).
 pub fn rules_for_rr_raw(container: &[u8], raw: RrRaw) -> [u8; 32] {
     by_hash::with_rr_raw(raw, || rules_for(container))
