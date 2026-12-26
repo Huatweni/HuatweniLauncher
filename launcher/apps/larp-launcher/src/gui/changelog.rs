@@ -7,6 +7,20 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "2.2.2-rc.2",
+        "26 Dec 2026",
+        &[
+            "The native PC renderer now uses the same keys as the standard version: every key does the same on foot, in cars, on bikes, in boats, helicopters and planes. The key pictures and the Controls page show these keys.",
+            "Planes and helicopters: the number pad now controls pitch and roll, and W and S control the power.",
+            "F4 opens the mod menu in the native PC renderer too, instead of F7.",
+            "Native PC renderer: trees and plants keep their real shape further away and change more softly, as in the standard version.",
+            "Native PC renderer: the shadow settings of your profile now reach it, and the sun's shadows go further.",
+            "Native PC renderer: more of the shaders are prepared before you play, and it holds back when the card's memory is nearly full.",
+            "Native PC renderer: fixed a crash when first person was switched on and off quickly.",
+            "Known: some flickering and short stutters are still being looked into.",
+        ],
+    ),
+    (
         "2.2.2-rc.1",
         "26 Dec 2026",
         &[

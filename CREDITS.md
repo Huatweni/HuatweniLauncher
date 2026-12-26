@@ -45,7 +45,7 @@ Version 2.1.9 adapts from v2.PINA.42 and v2.PINA.43: table copies told apart by 
 
 ### The native PC renderer
 
-The experimental native PC renderer in version 2.2.2 **is Tequila's**. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.7.1](https://github.com/recompdev/tequila/releases/tag/v0.7.1); the complete source is on our branch [native-2.2.2-rc.1](https://github.com/Huatweni/HuatwenisLauncher/tree/native-2.2.2-rc.1), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
+The experimental native PC renderer in version 2.2.2 **is Tequila's**. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.7.1](https://github.com/recompdev/tequila/releases/tag/v0.7.1); the complete source is on our branch [native-2.2.2-rc.2](https://github.com/Huatweni/HuatwenisLauncher/tree/native-2.2.2-rc.2), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
 
 It grew from these projects, all GPL-3.0-or-later, as Tequila names them:
 

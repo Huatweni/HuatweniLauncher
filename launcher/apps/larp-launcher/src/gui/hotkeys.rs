@@ -86,6 +86,12 @@ const CURATED: &[(u8, &str, &[&str])] = &[
     (1, "Vehicle reload", &["VEH_RELOAD"]),
     (1, "Bicycle rear brake", &["VEH_PUSHBIKE_REAR_BRAKE"]),
     (1, "Vehicle jump", &["VEH_JUMP"]),
+    (1, "Aircraft nose down", &["@PITCH_DOWN"]),
+    (1, "Aircraft nose up", &["@PITCH_UP"]),
+    (1, "Aircraft roll left", &["@ROLL_LEFT"]),
+    (1, "Aircraft roll right", &["@ROLL_RIGHT"]),
+    (1, "Aircraft power up", &["VEH_FLY_THROTTLE_UP", "VEH_PLANE_THROTTLE_UP"]),
+    (1, "Aircraft power down", &["VEH_FLY_THROTTLE_DOWN", "VEH_PLANE_THROTTLE_DOWN"]),
     (1, "Aircraft rudder left", &["VEH_FLY_YAW_LEFT", "VEH_PLANE_YAW_LEFT"]),
     (1, "Aircraft rudder right", &["VEH_FLY_YAW_RIGHT", "VEH_PLANE_YAW_RIGHT"]),
     (2, "Map", &["MAP"]),
@@ -225,9 +231,14 @@ pub(crate) fn native(text: &str) -> Vec<(String, Vec<String>)> {
     let Some((a, b)) = section(&lines, "native") else {
         return vec![];
     };
+    let flight = section(&lines, "heli").or_else(|| section(&lines, "plane"));
+    let axes = flight.into_iter().flat_map(|(start, end)| &lines[start..end])
+        .filter_map(|l| binding(l))
+        .filter(|(_, words, _)| words.iter().any(|w| flight_axis(w)));
     lines[a..b]
         .iter()
         .filter_map(|l| binding(l))
+        .chain(axes)
         .filter(|(k, _, _)| !helper(k))
         .map(|(k, w, _)| (k, w))
         .collect()
@@ -421,11 +432,28 @@ fn layered_use(word: &str) -> Option<&'static str> {
 
 /// Moves `tokens` to `key` in `[native]`: off every real key they are on (a line left with no
 /// action goes), onto `key`'s first line (or a new line at the section's end).
+fn flight_axis(word: &str) -> bool {
+    matches!(word, "@PITCH_DOWN" | "@PITCH_UP" | "@ROLL_LEFT" | "@ROLL_RIGHT")
+}
+
 pub(crate) fn rebind(text: &str, tokens: &[String], key: &str) -> Result<String> {
+    if tokens.len() == 1 && flight_axis(&tokens[0]) {
+        let mut result = text.to_owned();
+        for name in ["heli", "plane"] {
+            if section(&result.lines().collect::<Vec<_>>(), name).is_some() {
+                result = rebind_section(&result, tokens, key, name)?;
+            }
+        }
+        return Ok(result);
+    }
+    rebind_section(text, tokens, key, "native")
+}
+
+fn rebind_section(text: &str, tokens: &[String], key: &str, name: &str) -> Result<String> {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let (a, b) = section(&refs, "native").context("truekeys.ini has no [native] section")?;
+    let (a, b) = section(&refs, name).context("truekeys.ini has no such section")?;
     ensure!(!helper(key), "{key} is one of truekeys' helper keys");
     let mut drop = vec![];
     for i in a..b {
@@ -1241,6 +1269,8 @@ mod tests {
             let tokens: Vec<String> = CURATED.iter().find(|(_, l, _)| *l == label).unwrap().2.iter().map(|s| s.to_string()).collect();
             key_of(&native(t), &tokens)
         };
+        // (The player's own keys are no layout: from the standard one, there and back.)
+        let text = apply_layout(&text, LAYOUTS[0].1).unwrap_or(text);
         let gta = apply_layout(&text, LAYOUTS[1].1).unwrap();
         assert_eq!(get(&gta, "Horn").as_deref(), Some("E"));
         assert_eq!(get(&gta, "Phone").as_deref(), Some("Up"));
@@ -1419,4 +1449,13 @@ fn keyboard_controls_never_overlap() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn flight_edit_stays_in_aircraft() {
+    let source = "[native]\nW = VEH_FLY_THROTTLE_UP\n[boat : vehicle]\nNum4 = STEER\n[heli : vehicle]\nNum4 = @ROLL_LEFT\n[plane : vehicle]\nNum4 = @ROLL_LEFT\n";
+    let moved = rebind(source, &["@ROLL_LEFT".into()], "Num1").unwrap();
+    assert_eq!(moved.matches("Num1 = @ROLL_LEFT").count(), 2);
+    assert!(moved.contains("Num4 = STEER"));
+    assert!(native(&moved).iter().any(|(key, words)| key == "Num1" && words == &["@ROLL_LEFT"]));
 }

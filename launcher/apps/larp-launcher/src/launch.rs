@@ -969,6 +969,23 @@ fn native_options(root: &Path, cfg: &LmbConfig, screen: Option<&str>) -> Map<Str
     if d.frame_rate > 0 {
         out.insert("LARP_FRAME_RATE".into(), d.frame_rate.min(1000).to_string());
     }
+    // What the player changed of the keys and the mouse. What stands as it came is not sent: the native window
+    // keeps switches of its own. (truekeys.ini goes before these; walk key and menu keys are overrides and go along with them.)
+    let c = &cfg.controls;
+    if c.sensitivity.is_finite() && c.sensitivity > 0. && c.sensitivity != 1. {
+        out.insert("LARP_MOUSE_SENS".into(), c.sensitivity.to_string());
+    }
+    for (name, on) in [("LARP_MOUSE_INVERT_Y", c.invert_y), ("LARP_KEYBOARD_DRIVING", c.keyboard_driving)] {
+        if on { out.insert(name.into(), "1".into()); }
+    }
+    if let Some(larp_settings::lmb_config::TomlValue::Str(v)) = cfg.extra_keys.get("controls").and_then(|m| m.get("vehicle_auto_center"))
+        && matches!(v.as_str(), "0" | "1" | "auto")
+    {
+        out.insert("LARP_VEHICLE_AUTO_CENTER".into(), v.clone());
+    }
+    if matches!(c.prompts.as_str(), "xbox" | "playstation" | "keys") {
+        out.insert("LARP_PROMPTS".into(), c.prompts.clone());
+    }
     for (name, text, min) in [
         ("LARP_DRAW_SCALE", &g.view_distance, 0.2),
         ("LARP_CROWD_DENSITY", &g.crowd_density, 0.),
@@ -986,6 +1003,13 @@ fn native_options(root: &Path, cfg: &LmbConfig, screen: Option<&str>) -> Map<Str
     }
     if let Some(blur) = g.game.get("motion_blur").filter(|v| matches!(v.as_str(), "on" | "off")) {
         out.insert("HUATWENI_MOTION_BLUR".into(), blur.clone());
+    }
+    // The game's own settings of a preset, its shadows most of all. Those above go by names of their own.
+    for (key, value) in &g.game {
+        let plain = !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if plain && !matches!(key.as_str(), "language" | "motion_blur" | "upscaler_sharpening") && !matches!(value.as_str(), "" | "default") {
+            out.insert(format!("HUATWENI_GAME_{}", key.to_ascii_uppercase()), value.clone());
+        }
     }
     if matches!(g.sharpen_mode.as_str(), "rcas" | "cas") {
         out.insert("LARP_SHARPENER".into(), g.sharpen_mode.clone());
@@ -1063,6 +1087,27 @@ fn native_progress_ignores_partial_lines() -> Result<()> {
 }
 
 #[test]
+fn native_takes_the_keys_and_the_mouse_along() {
+    const NAMES: [&str; 5] = ["LARP_MOUSE_SENS", "LARP_MOUSE_INVERT_Y", "LARP_KEYBOARD_DRIVING", "LARP_VEHICLE_AUTO_CENTER", "LARP_PROMPTS"];
+    let sent = |cfg: &LmbConfig| {
+        let vars = native_options(Path::new("."), cfg, None);
+        NAMES.map(|name| vars.get(name).cloned().unwrap_or_default())
+    };
+    let mut cfg = LmbConfig::default();
+    assert_eq!(sent(&cfg), [""; 5], "nothing was changed, so the native window's own choices stay");
+    cfg.controls.sensitivity = 1.35;
+    cfg.controls.invert_y = true;
+    cfg.controls.keyboard_driving = true;
+    cfg.controls.prompts = "keys".into();
+    cfg.extra_keys.entry("controls".into()).or_default().insert("vehicle_auto_center".into(), larp_settings::lmb_config::TomlValue::Str("0".into()));
+    let saved = LmbConfig::parse(&cfg.serialize()).unwrap();
+    assert_eq!(sent(&saved), ["1.35", "1", "1", "0", "keys"]);
+    cfg.controls.sensitivity = f32::NAN;
+    cfg.controls.prompts = "steam".into();
+    assert_eq!(sent(&cfg), ["", "1", "1", "0", ""], "what native does not know is not sent");
+}
+
+#[test]
 fn native_takes_the_picture_effects_along() {
     let mut cfg = LmbConfig::default();
     (cfg.graphics.depth_of_field, cfg.graphics.vignette, cfg.graphics.heatwave) = (false, true, false);
@@ -1072,6 +1117,13 @@ fn native_takes_the_picture_effects_along() {
     let vars = native_options(Path::new("."), &cfg, None);
     let got = ["LARP_DEPTH_OF_FIELD", "LARP_VIGNETTE", "LARP_HEAT_HAZE", "LARP_SHARPENER", "LARP_SHARPENING", "HUATWENI_MOTION_BLUR"].map(|k| vars[k].as_str());
     assert_eq!(got, ["off", "on", "off", "rcas", "0.2", "off"]);
+    // What a preset sets of the game's own shadows goes along by its name.
+    cfg.graphics.game.insert("directional_shadow_quality".into(), "high".into());
+    cfg.graphics.game.insert("shadow_soft_shadows".into(), "default".into());
+    cfg.graphics.game.insert("Bad name=".into(), "1".into());
+    let vars = native_options(Path::new("."), &cfg, None);
+    let sent: Vec<_> = vars.iter().filter(|(k, _)| k.starts_with("HUATWENI_GAME_")).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(sent, [("HUATWENI_GAME_DIRECTIONAL_SHADOW_QUALITY", "high")]);
     cfg.graphics.game.insert("motion_blur".into(), "default".into());
     assert!(!native_options(Path::new("."), &cfg, None).contains_key("HUATWENI_MOTION_BLUR"));
 }

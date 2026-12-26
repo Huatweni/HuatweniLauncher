@@ -714,56 +714,56 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "flight_throttle_up",
         aliases: &[],
         label: "Aircraft: throttle up / climb",
-        about: "Pilot seat only: plane throttle, helicopter climb (Right Trigger). Replaces the key's normal action while flying. Unbound by default (Classic PC profile: Num+).",
+        about: "Pilot seat only: plane throttle, helicopter climb (Right Trigger). Replaces the key's normal action while flying. Unbound by default (Classic PC profile: W).",
         default_text: "none",
     },
     ControlMeta {
         key: "flight_throttle_down",
         aliases: &[],
         label: "Aircraft: throttle down / descend",
-        about: "Pilot seat only: plane brake / reverse, helicopter descend (Left Trigger). Unbound by default (Classic PC profile: Num-).",
+        about: "Pilot seat only: plane brake / reverse, helicopter descend (Left Trigger). Unbound by default (Classic PC profile: S).",
         default_text: "none",
     },
     ControlMeta {
         key: "flight_yaw_left",
         aliases: &[],
         label: "Aircraft: yaw left (X)",
-        about: "Pilot seat only: yaw / rudder left (sends X, the game's aircraft scheme). Unbound by default (Classic PC profile: Q, Num7).",
+        about: "Pilot seat only: yaw / rudder left (sends X, the game's aircraft scheme). Unbound by default (Classic PC profile: A, Num7).",
         default_text: "none",
     },
     ControlMeta {
         key: "flight_yaw_right",
         aliases: &[],
         label: "Aircraft: yaw right (B)",
-        about: "Pilot seat only: yaw / rudder right (sends B, the game's aircraft scheme). Unbound by default (Classic PC profile: E, Num9).",
+        about: "Pilot seat only: yaw / rudder right (sends B, the game's aircraft scheme). Unbound by default (Classic PC profile: D, Num9).",
         default_text: "none",
     },
     ControlMeta {
         key: "flight_pitch_down",
         aliases: &[],
         label: "Aircraft: pitch forward (nose down)",
-        about: "Pilot seat only: left stick forward. Unbound by default (Classic PC profile: W, Num8).",
+        about: "Pilot seat only: left stick forward. Unbound by default (Classic PC profile: Num8).",
         default_text: "none",
     },
     ControlMeta {
         key: "flight_pitch_up",
         aliases: &[],
         label: "Aircraft: pitch back (nose up)",
-        about: "Pilot seat only: left stick back (lift off / climb). Unbound by default (Classic PC profile: S, Num5).",
+        about: "Pilot seat only: left stick back (lift off / climb). Unbound by default (Classic PC profile: Num5).",
         default_text: "none",
     },
     ControlMeta {
         key: "flight_roll_left",
         aliases: &[],
         label: "Aircraft: roll left",
-        about: "Pilot seat only: left stick left. Unbound by default (Classic PC profile: A, Num4).",
+        about: "Pilot seat only: left stick left. Unbound by default (Classic PC profile: Num4).",
         default_text: "none",
     },
     ControlMeta {
         key: "flight_roll_right",
         aliases: &[],
         label: "Aircraft: roll right",
-        about: "Pilot seat only: left stick right. Unbound by default (Classic PC profile: D, Num6).",
+        about: "Pilot seat only: left stick right. Unbound by default (Classic PC profile: Num6).",
         default_text: "none",
     },
     ControlMeta {
@@ -3030,14 +3030,14 @@ const VODKA_PRESET: &[(&str, &str)] = &[
     ("headlights", "H"),
     ("left_stick_drag", "MOUSE4"),
     ("right_stick_drag", "MOUSE5"),
-    ("flight_throttle_up", "NUMADD"),
-    ("flight_throttle_down", "NUMSUBTRACT"),
-    ("flight_yaw_left", "Q, NUM7"),
-    ("flight_yaw_right", "E, NUM9"),
-    ("flight_pitch_down", "W, NUM8"),
-    ("flight_pitch_up", "S, NUM5"),
-    ("flight_roll_left", "A, NUM4"),
-    ("flight_roll_right", "D, NUM6"),
+    ("flight_throttle_up", "W"),
+    ("flight_throttle_down", "S"),
+    ("flight_yaw_left", "A, NUM7"),
+    ("flight_yaw_right", "D, NUM9"),
+    ("flight_pitch_down", "NUM8"),
+    ("flight_pitch_up", "NUM5"),
+    ("flight_roll_left", "NUM4"),
+    ("flight_roll_right", "NUM6"),
     ("flight_fire", "SPACE, NUM0"),
     ("flight_gear", "G"),
 ];
@@ -3094,14 +3094,14 @@ const CLASSIC_PRESET: &[(&str, &str)] = &[
     // The game's aircraft keys as upstream PR #482 defines them (WASD pitch / roll,
     // Q / E yaw, Space fire; LMB / RMB stay the throttle triggers), plus the
     // numpad as classic PC games have it (NumLock on). No key is bound twice.
-    ("flight_throttle_up", "NUMADD"),
-    ("flight_throttle_down", "NUMSUBTRACT"),
-    ("flight_yaw_left", "Q, NUM7"),
-    ("flight_yaw_right", "E, NUM9"),
-    ("flight_pitch_down", "W, NUM8"),
-    ("flight_pitch_up", "S, NUM5"),
-    ("flight_roll_left", "A, NUM4"),
-    ("flight_roll_right", "D, NUM6"),
+    ("flight_throttle_up", "W"),
+    ("flight_throttle_down", "S"),
+    ("flight_yaw_left", "A, NUM7"),
+    ("flight_yaw_right", "D, NUM9"),
+    ("flight_pitch_down", "NUM8"),
+    ("flight_pitch_up", "NUM5"),
+    ("flight_roll_left", "NUM4"),
+    ("flight_roll_right", "NUM6"),
     ("flight_fire", "SPACE, NUM0"),
     ("flight_gear", "G"),
 ];
@@ -3128,6 +3128,22 @@ const PRESET_ADDITIONS: &[&str] = &[
 /// `entries` with every [`PRESET_ADDITIONS`] key it lacks set to `p`'s value.
 fn with_preset_additions(entries: &HashMap<String, String>, p: Profile) -> HashMap<String, String> {
     let mut filled = entries.clone();
+    for (key, old, new) in [
+        ("flight_throttle_up", "NUMADD", "W"),
+        ("flight_throttle_down", "NUMSUBTRACT", "S"),
+        ("flight_yaw_left", "Q, NUM7", "A, NUM7"),
+        ("flight_yaw_right", "E, NUM9", "D, NUM9"),
+        ("flight_pitch_down", "W, NUM8", "NUM8"),
+        ("flight_pitch_up", "S, NUM5", "NUM5"),
+        ("flight_roll_left", "A, NUM4", "NUM4"),
+        ("flight_roll_right", "D, NUM6", "NUM6"),
+    ] {
+        if let Some(value) = filled.get_mut(key)
+            && value.trim().eq_ignore_ascii_case(old)
+        {
+            *value = new.into();
+        }
+    }
     for &(k, v) in p.preset() {
         if PRESET_ADDITIONS.contains(&k) && !filled.contains_key(k) {
             filled.insert(k.to_owned(), v.to_owned());
@@ -6478,16 +6494,16 @@ mod tests {
     fn classic_preset_flies_with_upstream_keys_and_the_numpad() {
         let b = build_bindings(&preset_map(Profile::Classic));
         let f = &b.flight;
-        // Throttle: Num+ / Num- (LMB / RMB are the throttle triggers themselves).
-        assert_eq!(f.throttle_up, vec![0x6B]);
-        assert_eq!(f.throttle_down, vec![0x6D]);
+        // Throttle: W / S (LMB / RMB are the throttle triggers themselves).
+        assert_eq!(f.throttle_up, vec![b'W']);
+        assert_eq!(f.throttle_down, vec![b'S']);
         // #482's keys first, the numpad as the alternate.
-        assert_eq!(f.yaw_left, vec![b'Q', 0x67]);
-        assert_eq!(f.yaw_right, vec![b'E', 0x69]);
-        assert_eq!(f.pitch_down, vec![b'W', 0x68], "W / Num8: nose down");
-        assert_eq!(f.pitch_up, vec![b'S', 0x65], "S / Num5: nose up");
-        assert_eq!(f.roll_left, vec![b'A', 0x64]);
-        assert_eq!(f.roll_right, vec![b'D', 0x66]);
+        assert_eq!(f.yaw_left, vec![b'A', 0x67]);
+        assert_eq!(f.yaw_right, vec![b'D', 0x69]);
+        assert_eq!(f.pitch_down, vec![0x68], "Num8: nose down");
+        assert_eq!(f.pitch_up, vec![0x65], "Num5: nose up");
+        assert_eq!(f.roll_left, vec![0x64]);
+        assert_eq!(f.roll_right, vec![0x66]);
         assert_eq!(f.fire, vec![0x20, 0x60]);
         assert_eq!(f.gear, vec![b'G']);
         // No key does two flight actions.
@@ -6514,7 +6530,7 @@ mod tests {
         old.insert("profile".to_owned(), "classic".to_owned());
         assert_eq!(infer_profile(&old), Profile::Classic);
         let filled = with_preset_additions(&old, Profile::Classic);
-        assert_eq!(filled.get("flight_pitch_down").map(String::as_str), Some("W, NUM8"));
+        assert_eq!(filled.get("flight_pitch_down").map(String::as_str), Some("NUM8"));
         assert_eq!(filled.get("left_stick_drag").map(String::as_str), Some("MOUSE4"));
         // Without the profile line, the old exact layout is Classic PC too.
         old.remove("profile");
@@ -6531,6 +6547,15 @@ mod tests {
     }
 
     #[test]
+    fn old_flight_defaults_move_without_changing_custom_keys() {
+        let old = parse_ini_text("flight_throttle_up = NUMADD\nflight_roll_left = A, NUM4\nflight_pitch_up = Num2\n");
+        let filled = with_preset_additions(&old, Profile::Custom);
+        assert_eq!(filled["flight_throttle_up"], "W");
+        assert_eq!(filled["flight_roll_left"], "NUM4");
+        assert_eq!(filled["flight_pitch_up"], "Num2");
+    }
+
+    #[test]
     fn switching_to_modern_removes_flight_and_drag_keys() {
         let mut text = "sensitivity = 2.0\nflight_pitch_down = NUM8\nleft_stick_drag = MOUSE4\nprofile = classic\n".to_owned();
         let mut entries = parse_ini_text(&text);
@@ -6541,7 +6566,7 @@ mod tests {
         assert_eq!(parsed.get("sensitivity").map(String::as_str), Some("2.0"));
         apply_profile_to(&mut text, &mut entries, Profile::Classic);
         let parsed = parse_ini_text(&text);
-        assert_eq!(parsed.get("flight_roll_right").map(String::as_str), Some("D, NUM6"));
+        assert_eq!(parsed.get("flight_roll_right").map(String::as_str), Some("NUM6"));
         assert_eq!(infer_profile(&parsed), Profile::Classic);
     }
 
@@ -6558,30 +6583,22 @@ mod tests {
     fn pilot_seat_keys_map_to_pad_flight_controls() {
         let b = build_bindings(&preset_map(Profile::Classic));
         // Each action by its upstream key and by its numpad key: the same pad input.
-        // W / Num8 nose down (stick forward), S / Num5 nose up (stick back): no throttle.
-        for vk in [b'W', 0x68] {
-            assert_eq!(fly(&b, &[ks(vk)], 0), (0, 0.0, 0.0, 0.0, 1.0));
-        }
-        for vk in [b'S', 0x65] {
-            assert_eq!(fly(&b, &[ks(vk)], 0), (0, 0.0, 0.0, 0.0, -1.0));
-        }
-        // A / Num4 roll left, D / Num6 roll right (left stick), not yaw.
-        for vk in [b'A', 0x64] {
-            assert_eq!(fly(&b, &[ks(vk)], 0), (0, 0.0, 0.0, -1.0, 0.0));
-        }
-        for vk in [b'D', 0x66] {
-            assert_eq!(fly(&b, &[ks(vk)], 0), (0, 0.0, 0.0, 1.0, 0.0));
-        }
-        // Q / Num7 yaw left (X), E / Num9 yaw right (B): not cover (RB), not LB / RB.
-        for vk in [b'Q', 0x67] {
+        // Num8 nose down (stick forward), Num5 nose up (stick back): no throttle.
+        assert_eq!(fly(&b, &[ks(0x68)], 0), (0, 0.0, 0.0, 0.0, 1.0));
+        assert_eq!(fly(&b, &[ks(0x65)], 0), (0, 0.0, 0.0, 0.0, -1.0));
+        // Num4 roll left, Num6 roll right (left stick), not yaw.
+        assert_eq!(fly(&b, &[ks(0x64)], 0), (0, 0.0, 0.0, -1.0, 0.0));
+        assert_eq!(fly(&b, &[ks(0x66)], 0), (0, 0.0, 0.0, 1.0, 0.0));
+        // A / Num7 yaw left (X), D / Num9 yaw right (B): not cover (RB), not LB / RB.
+        for vk in [b'A', 0x67] {
             assert_eq!(fly(&b, &[ks(vk)], 0), (X, 0.0, 0.0, 0.0, 0.0));
         }
-        for vk in [b'E', 0x69] {
+        for vk in [b'D', 0x69] {
             assert_eq!(fly(&b, &[ks(vk)], 0), (B, 0.0, 0.0, 0.0, 0.0));
         }
-        // Num+ throttle up (RT), Num- throttle down (LT).
-        assert_eq!(fly(&b, &[ks(0x6B)], 0), (0, 0.0, 1.0, 0.0, 0.0));
-        assert_eq!(fly(&b, &[ks(0x6D)], 0), (0, 1.0, 0.0, 0.0, 0.0));
+        // W throttle up (RT), S throttle down (LT).
+        assert_eq!(fly(&b, &[ks(b'W')], 0), (0, 0.0, 1.0, 0.0, 0.0));
+        assert_eq!(fly(&b, &[ks(b'S')], 0), (0, 1.0, 0.0, 0.0, 0.0));
         // Space / Num0 fire (RB), it does not jump / handbrake (A).
         for vk in [0x20, 0x60] {
             assert_eq!(fly(&b, &[ks(vk)], 0).0, RIGHT_SHOULDER);
@@ -6595,7 +6612,7 @@ mod tests {
         // Diagonals: nose up + roll right together.
         let (_, _, _, lx, ly) = fly(&b, &[ks(0x65), ks(0x66)], 0);
         assert_eq!((lx, ly), (1.0, -1.0));
-        // The key and its numpad twin together do not double the stick.
+        // Throttle and pitch work together.
         assert_eq!(fly(&b, &[ks(b'W'), ks(0x68)], 0).4, 1.0);
     }
 

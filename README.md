@@ -60,7 +60,7 @@ The launcher normally runs the console version of the game and translates what i
 - **You can go back at any time.** Both versions use the same saves. If the native version cannot start, the launcher starts Classic and tells you why.
 - Some graphics settings only work in Classic.
 
-It currently comes with the test build [2.2.2-rc.1](https://github.com/Huatweni/HuatwenisLauncher/releases/tag/v2.2.2-rc.1), not with the stable version. Thank you to recompdev and the Tequila contributors, and to the projects it grew from: Hustler, Darner and LarpSandwich Native. See the [credits](CREDITS.md#tequila).
+It currently comes with the test build [2.2.2-rc.2](https://github.com/Huatweni/HuatwenisLauncher/releases/tag/v2.2.2-rc.2), not with the stable version. Thank you to recompdev and the Tequila contributors, and to the projects it grew from: Hustler, Darner and LarpSandwich Native. See the [credits](CREDITS.md#tequila).
 
 ## Huatweni's Menu
 
