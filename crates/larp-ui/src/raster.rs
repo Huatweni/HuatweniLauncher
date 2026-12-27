@@ -187,55 +187,21 @@ pub fn render_with(
         if x0 >= x1 || y0 >= y1 {
             continue;
         }
-        let mut by = y0 & !1;
-        while by < y1 {
-            let mut bx = x0 & !1;
-            while bx < x1 {
-                let centre = |i: i32, j: i32| [(bx + i) as f32 + 0.5, (by + j) as f32 + 0.5];
-                let d = [
-                    [
-                        primary_distance(q, centre(0, 0)),
-                        primary_distance(q, centre(1, 0)),
-                    ],
-                    [
-                        primary_distance(q, centre(0, 1)),
-                        primary_distance(q, centre(1, 1)),
-                    ],
-                ];
-                for j in 0..2 {
-                    let y = by + j;
-                    if y < y0 || y >= y1 {
-                        continue;
-                    }
-                    let ddx = d[j as usize][1] - d[j as usize][0];
-                    for i in 0..2 {
-                        let x = bx + i;
-                        if x < x0 || x >= x1 {
-                            continue;
-                        }
-                        let ddy = d[1][i as usize] - d[0][i as usize];
-                        let o = shade(
-                            q,
-                            &inputs,
-                            centre(i, j),
-                            d[j as usize][i as usize],
-                            ddx.abs() + ddy.abs(),
-                        );
-                        if o == [0.0; 4] {
-                            continue;
-                        }
-                        let idx = ((y * w + x) * 4) as usize;
-                        let px = &mut frame.rgba[idx..idx + 4];
-                        let inv = 1.0 - o[3];
-                        for c in 0..3 {
-                            px[c] = encode_unorm(linear_to_srgb(o[c] + lut[px[c] as usize] * inv));
-                        }
-                        px[3] = encode_unorm(o[3] + px[3] as f32 / 255.0 * inv);
-                    }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let centre = [x as f32 + 0.5, y as f32 + 0.5];
+                let o = shade(q, &inputs, centre, primary_distance(q, centre));
+                if o == [0.0; 4] {
+                    continue;
                 }
-                bx += 2;
+                let idx = ((y * w + x) * 4) as usize;
+                let px = &mut frame.rgba[idx..idx + 4];
+                let inv = 1.0 - o[3];
+                for c in 0..3 {
+                    px[c] = encode_unorm(linear_to_srgb(o[c] + lut[px[c] as usize] * inv));
+                }
+                px[3] = encode_unorm(o[3] + px[3] as f32 / 255.0 * inv);
             }
-            by += 2;
         }
     }
     frame
@@ -332,6 +298,22 @@ mod tests {
         assert_eq!(a(16, 16), 255);
         let edge = a(3, 3);
         assert!(edge > 0 && edge < 255, "{edge}");
+    }
+
+    /// A slanted line 1.5 px thick is as strong all along: no jagged steps.
+    #[test]
+    fn thin_lines_are_smooth() {
+        let mut p = packet(48, 24);
+        let mut q = solid([4.0, 5.0, 44.0, 17.0], Rgba::hex(0xFFFFFF), 0.0);
+        q.kind = Kind::SparklineSeg as u8;
+        q.stroke = 1.5;
+        p.push_quad(q).unwrap();
+        p.finish();
+        let out = render(&p, &Image::new(48, 24), &[], 0, UiParams::default());
+        for x in 8..40 {
+            let column: u32 = (0..24).map(|y| out.rgba[(y * 48 + x) * 4 + 3] as u32).sum();
+            assert!((360..440).contains(&column), "column {x}: {column}");
+        }
     }
 
     #[test]

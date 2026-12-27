@@ -6,6 +6,7 @@ use larp_ui::theme::{SPRING_FOCUS, SPRING_SHEET, SPRING_SNAP, SPRING_TOAST};
 use larp_ui::views::Painter;
 
 mod theme;
+pub use theme::Colors;
 
 use crate::achievements::{
     ACHIEVEMENT_TOAST_FADE_S, ACHIEVEMENT_TOAST_HOLD_S, ACHIEVEMENT_TOAST_QUEUE_CAP,
@@ -383,6 +384,8 @@ pub struct OverlayShell {
     latest_hits: usize,
     layout: u64,
     last_spec: Option<OutputSpec>,
+    /// The letters' pictures (`GlyphAtlas::generation`) that hold [`crate::look::warm`]'s.
+    warmed: Option<u64>,
     presented: Option<Presented>,
     hover: Option<usize>,
     focus_visible: bool,
@@ -450,6 +453,7 @@ impl OverlayShell {
             latest_hits: 0,
             layout: 1,
             last_spec: None,
+            warmed: None,
             presented: None,
             hover: None,
             focus_visible: true,
@@ -1853,15 +1857,23 @@ impl OverlayShell {
         self.fit(spec);
         let mut error = None;
         if !self.is_idle() {
-            text.set_scale(ui_scale(spec.width, spec.height));
+            let scale = ui_scale(spec.width, spec.height);
+            text.set_scale(scale);
+            let palette = theme::current();
             let view = self.view();
+            let boot = view.prewarm.is_some_and(|v| v.look == crate::prewarm::PrewarmLook::Boot);
+            // (The boot screen's letters stay white in every theme.)
+            let on_light = !boot && theme::on_light(palette);
+            if self.warmed != Some(text.atlas().generation()) {
+                self.warmed = Some(text.atlas().generation());
+                crate::look::warm(text, scale, theme::on_light(palette));
+            }
             let mut p = Painter::new(packet, text);
+            p.on_light = on_light;
             paint::overlay_with(&mut p, &view, Some(&self.achievements), &self.extras);
             error = p
                 .error()
                 .or((p.depth() != 0).then_some(PacketError::ClipDepth));
-            let boot = view.prewarm.is_some_and(|v| v.look == crate::prewarm::PrewarmLook::Boot);
-            let palette = theme::current();
             packet.map_colors(|color| theme::map(color, palette, boot));
         }
         packet.finish();
@@ -1919,7 +1931,7 @@ mod tests {
     use crate::bundle::BundleNotice;
     use crate::input::{InputKind, Key, PadButton, PadFamily, Verdict};
     use crate::showcase::{RecordingHost, display_4k};
-    use larp_ui::primitives::{Kind, Rect, Shape};
+    use larp_ui::primitives::Rect;
 
     const SPEC: OutputSpec = OutputSpec::new(1920, 1080, 1);
     const SPEC_4K: OutputSpec = OutputSpec::new(3840, 2160, 1);
@@ -2030,20 +2042,8 @@ mod tests {
         }
 
         fn arrows(&self, id: SettingId) -> ((f32, f32), (f32, f32)) {
-            let row = self.row_hit(id, Part::Label);
-            let center = |shape: Shape| {
-                let found: Vec<(f32, f32)> = self
-                    .packet
-                    .quads()
-                    .iter()
-                    .filter(|q| q.kind() == Kind::Solid && q.shape == shape as u8)
-                    .map(|q| ((q.rect[0] + q.rect[2]) * 0.5, (q.rect[1] + q.rect[3]) * 0.5))
-                    .filter(|&(x, y)| row.contains(x, y))
-                    .collect();
-                assert_eq!(found.len(), 1, "{id:?} {shape:?}: {found:?}");
-                found[0]
-            };
-            (center(Shape::TriangleLeft), center(Shape::TriangleRight))
+            let node = node::ROW_BASE + row_code(RowRef::Setting(id));
+            (self.hit_center(node, Some(Part::StepLeft)), self.hit_center(node, Some(Part::StepRight)))
         }
 
         fn click(&mut self, at: (f32, f32), displayed: Stamp) -> Verdict {

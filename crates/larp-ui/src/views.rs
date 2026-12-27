@@ -97,10 +97,10 @@ pub struct Painter<'a> {
     depth: usize,
     opacity: u8,
     error: Option<PacketError>,
-    /// Text in Montserrat instead of Inter ([`Painter::set_display_font`]).
-    display: bool,
-    /// Names and buttons in the logo's wide lettering ([`Painter::set_wide_font`]).
-    wide: bool,
+    /// Semibold text comes out stronger: dark letters on a light fill look thinner than they are.
+    pub heavy: bool,
+    /// The theme is a light one: it turns the light letters dark after the page is laid out.
+    pub on_light: bool,
 }
 
 fn q(kind: Kind, rect: [f32; 4], color: Rgba) -> QuadInstance {
@@ -126,8 +126,8 @@ impl<'a> Painter<'a> {
             depth: 0,
             opacity: 255,
             error: None,
-            display: false,
-            wide: false,
+            heavy: false,
+            on_light: false,
         }
     }
 
@@ -149,15 +149,6 @@ impl<'a> Painter<'a> {
 
     fn fail(&mut self, e: PacketError) {
         self.error.get_or_insert(e);
-    }
-
-    /// Text drawn from here on is in Montserrat (`true`) or Inter (`false`, the default).
-    /// Semibold text in the wide lettering of the logo from here on.
-    pub fn set_wide_font(&mut self, on: bool) {
-        self.wide = on;
-    }
-    pub fn set_display_font(&mut self, on: bool) {
-        self.display = on;
     }
 
     pub fn full_w(&self) -> f32 {
@@ -203,7 +194,14 @@ impl<'a> Painter<'a> {
     }
 
     pub fn px(&self, r: Rect) -> Rect {
-        Rect::new(self.tx(r.x), self.ty(r.y), r.w * self.s, r.h * self.s).snapped()
+        let free = Rect::new(self.tx(r.x), self.ty(r.y), r.w * self.s, r.h * self.s);
+        let mut b = free.snapped();
+        // A thin line is equally thick wherever it lies, and never vanishes.
+        let thin = |size: f32, snapped: f32| {
+            if size > 0.05 && size < 3.0 { size.round().max(1.0) } else { snapped }
+        };
+        (b.w, b.h) = (thin(free.w, b.w), thin(free.h, b.h));
+        b
     }
 
     fn edges(&self, r: Rect) -> [f32; 4] {
@@ -253,6 +251,24 @@ impl<'a> Painter<'a> {
         self.rect_corners(r, color, [radius; 4]);
     }
 
+    /// A rectangle that keeps its place between the pixels, for icons and moving parts. Boxes
+    /// and lines belong to [`Painter::rect`], which snaps to whole pixels.
+    pub fn rect_free(&mut self, r: Rect, color: Rgba, radius: f32) {
+        let e = [self.tx(r.x), self.ty(r.y), self.tx(r.right()), self.ty(r.bottom())];
+        let mut quad = q(Kind::Solid, e, color);
+        quad.radii = [pack_radius(radius * self.s); 4];
+        self.push(quad);
+    }
+
+    /// An outline that keeps its place between the pixels, for icons ([`Painter::rect_free`]).
+    pub fn border_free(&mut self, r: Rect, color: Rgba, stroke: f32, radius: f32) {
+        let e = [self.tx(r.x), self.ty(r.y), self.tx(r.right()), self.ty(r.bottom())];
+        let mut quad = q(Kind::Border, e, color);
+        quad.stroke = (stroke * self.s).max(1.0);
+        quad.radii = [pack_radius(radius * self.s); 4];
+        self.push(quad);
+    }
+
     pub fn rect_corners(&mut self, r: Rect, color: Rgba, radii: [f32; 4]) {
         let mut quad = q(Kind::Solid, self.edges(r), color);
         quad.radii = radii.map(|v| pack_radius(v * self.s));
@@ -291,7 +307,8 @@ impl<'a> Painter<'a> {
         glow: Option<(Rgba, f32)>,
     ) {
         let mut quad = q(Kind::Border, self.edges(r), color);
-        quad.stroke = (stroke * self.s).max(1.0);
+        // Whole pixels: a frame 1.1 thick has a blurred inner edge.
+        quad.stroke = (stroke * self.s).round().max(1.0);
         quad.radii = [pack_radius(radius * self.s); 4];
         if let Some((c, px)) = glow {
             quad.color[1] = c.pack();
@@ -423,11 +440,11 @@ impl<'a> Painter<'a> {
         color: Rgba,
     ) {
         let px = self.text_px(token);
-        let (ox, oy) = (self.tx(x).round(), self.ty(baseline).round());
+        let (ox, oy) = (self.tx(x), self.ty(baseline).round());
         let (at, half) = (self.tx(at), (half * self.s).max(1.));
         let (cw, ch) = ((self.s * 1.5).round().max(1.), (self.s * 2.).round().max(2.));
         let mut cells: Vec<QuadInstance> = Vec::new();
-        self.text.layout(s, weight(token, self.display, self.wide), px, false, ox, oy, |g| {
+        self.text.layout(s, weight(token, self.heavy), px, false, ox, oy, |g| {
             let (w, h) = ((g.uv[2] - g.uv[0]) as f32, (g.uv[3] - g.uv[1]) as f32);
             let mut y = 0.;
             while y < h {
@@ -458,12 +475,12 @@ impl<'a> Painter<'a> {
     }
 
     pub fn text_px(&self, token: TypeToken) -> f32 {
-        (token.size * self.s).round().max(1.0)
+        ((token.size * self.s * 4.0).round() / 4.0).max(1.0)
     }
 
     pub fn measure(&mut self, s: &str, token: TypeToken, tabular: bool) -> f32 {
         let px = self.text_px(token);
-        self.text.measure(s, weight(token, self.display, self.wide), px, tabular) / self.s
+        self.text.measure(s, weight(token, self.heavy), px, tabular) / self.s
     }
 
     pub fn text(
@@ -477,13 +494,15 @@ impl<'a> Painter<'a> {
     ) -> f32 {
         let px = self.text_px(token);
         let clip = self.clip();
-        let (ox, oy) = (self.tx(x).round(), self.ty(baseline).round());
+        let (ox, oy) = (self.tx(x), self.ty(baseline).round());
+        // Dark letters look thinner than they are, light ones do not.
+        let heavy = (self.heavy || color.relative_luminance() < 0.05) != self.on_light;
         let opacity = self.opacity;
         let packet = &mut *self.packet;
         let mut error = None;
         let width = self
             .text
-            .layout(s, weight(token, self.display, self.wide), px, tabular, ox, oy, |g| {
+            .layout(s, weight(token, heavy), px, tabular, ox, oy, |g| {
                 let w = (g.uv[2] - g.uv[0]) as f32;
                 let h = (g.uv[3] - g.uv[1]) as f32;
                 let mut quad = q(
@@ -521,6 +540,49 @@ impl<'a> Painter<'a> {
     pub fn text_center(&mut self, s: &str, cx: f32, baseline: f32, token: TypeToken, color: Rgba) {
         let w = self.measure(s, token, false);
         self.text(s, cx - w * 0.5, baseline, token, color, false);
+    }
+
+    /// The baseline that puts the capital letters of `token` in the middle of `cy`, on a whole
+    /// pixel. Every label that stands alone in a button, row or header goes through this.
+    pub fn mid_baseline(&mut self, token: TypeToken, cy: f32) -> f32 {
+        let px = self.text_px(token);
+        let cap = self.text.cap_height(weight(token, self.heavy), px);
+        let base = (self.ty(cy) + cap * 0.5).round();
+        base / self.s - self.origin[1]
+    }
+
+    /// Text centred on (`cx`, `cy`) both ways.
+    pub fn text_mid(&mut self, s: &str, cx: f32, cy: f32, token: TypeToken, color: Rgba) {
+        let baseline = self.mid_baseline(token, cy);
+        self.text_center(s, cx, baseline, token, color);
+    }
+
+    /// Text from `x` on, its capitals centred on `cy`. Returns its width.
+    pub fn text_left_mid(
+        &mut self,
+        s: &str,
+        x: f32,
+        cy: f32,
+        token: TypeToken,
+        color: Rgba,
+        tabular: bool,
+    ) -> f32 {
+        let baseline = self.mid_baseline(token, cy);
+        self.text(s, x, baseline, token, color, tabular)
+    }
+
+    /// Text ending at `right`, its capitals centred on `cy`. Returns its left edge.
+    pub fn text_right_mid(
+        &mut self,
+        s: &str,
+        right: f32,
+        cy: f32,
+        token: TypeToken,
+        color: Rgba,
+        tabular: bool,
+    ) -> f32 {
+        let baseline = self.mid_baseline(token, cy);
+        self.text_right(s, right, baseline, token, color, tabular)
     }
 
     fn wrap_lines(
@@ -618,7 +680,7 @@ impl<'a> Painter<'a> {
                 );
             }
         } else {
-            self.text_center(label, x + w * 0.5, cy + 5.0, ty::OVERLINE, color);
+            self.text_mid(label, x + w * 0.5, cy, ty::OVERLINE, color);
         }
         w
     }
@@ -659,15 +721,15 @@ impl<'a> Painter<'a> {
     }
 }
 
-fn weight(token: TypeToken, display: bool, wide: bool) -> Weight {
-    if wide && token.semibold {
-        return Weight::Wide;
-    }
-    match (token.semibold, display) {
-        (true, false) => Weight::Semibold,
-        (false, false) => Weight::Regular,
-        (true, true) => Weight::DisplayBold,
-        (false, true) => Weight::DisplayRegular,
+fn weight(token: TypeToken, heavy: bool) -> Weight {
+    if token.semibold && heavy {
+        Weight::OnLight
+    } else if token.semibold {
+        Weight::Semibold
+    } else if heavy {
+        Weight::RegularOnLight
+    } else {
+        Weight::Regular
     }
 }
 

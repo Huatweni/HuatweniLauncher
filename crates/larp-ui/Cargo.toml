@@ -12,6 +12,7 @@ test-hooks = []
 [dependencies]
 bytemuck.workspace = true
 fontdue.workspace = true
+ttf-parser = { version = "0.25", default-features = false, features = ["opentype-layout", "no-std-float"] }
 png = { workspace = true, optional = true }
 
 [dev-dependencies]

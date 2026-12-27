@@ -33,7 +33,10 @@ fn every_tab_of_the_window_draws_inside_the_screen() {
         extra("tree_quality", "Tree quality", &["Default", "low", "medium", "high", "ultra"], 0, Control::Choice, "Quality"),
         extra("rt_local_shadows", "Ray-traced local shadows", &["Default", "low", "medium", "high"], 2, Control::Choice, "Shadows"),
     ]);
-    for (width, height) in [(1920u32, 1080u32), (1280, 720)] {
+    // (The large one only where the pictures are asked for.)
+    let sizes = [(1280u32, 720u32), (1920, 1080), (2560, 1440)];
+    let sizes = if std::env::var_os("LARP_UI_PREVIEW_DIR").is_some() { &sizes[..] } else { &sizes[..2] };
+    for &(width, height) in sizes {
         let boot = Settings::defaults()
             .with(SettingId::BootHint, value::OFF)
             .with(SettingId::RayReconstruction, value::ON)

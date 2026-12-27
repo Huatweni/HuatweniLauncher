@@ -13,13 +13,10 @@ pub const FILL_GLIDE_S: f64 = 0.85;
 /// The last stretch to 100% is quicker so the screen does not linger.
 const FILL_FINISH_S: f64 = 0.35;
 const PULSE_S: f64 = 1.4;
-const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.'-, ";
-const WARM: &str = "0123456789,/% ";
 
-/// Set in Montserrat ([`Painter::set_display_font`]).
 const CAPTION: TypeToken = TypeToken { size: 13.0, line: 18.0, semibold: false };
-pub const PERCENT: TypeToken = TypeToken { size: 14.0, line: 18.0, semibold: true };
-pub const PILL_TEXT: TypeToken = TypeToken { size: 12.0, line: 16.0, semibold: true };
+pub const PERCENT: TypeToken = TypeToken { size: 15.0, line: 18.0, semibold: true };
+pub const PILL_TEXT: TypeToken = TypeToken { size: 13.0, line: 16.0, semibold: true };
 
 pub const BAR_W: f32 = 540.0;
 pub const BAR_H: f32 = 6.0;
@@ -383,14 +380,9 @@ fn cats(p: &mut Painter, v: &PrewarmView, bar: Rect) {
 
 pub fn paint_boot(p: &mut Painter, v: &PrewarmView) {
     let (fw, fh) = (p.full_w(), p.full_h());
-    p.set_display_font(true);
-    p.measure(WARM, PERCENT, true);
-    p.measure(LETTERS, CAPTION, false);
-    p.set_display_font(false);
     p.set_opacity(v.level);
     let bar = boot_bar(fw, fh);
     let cx = fw * 0.5;
-    p.set_display_font(true);
     track_and_fill(p, v, bar, BAR_RADIUS);
     cats(p, v, bar);
     if v.of > 0 {
@@ -402,7 +394,6 @@ pub fn paint_boot(p: &mut Painter, v: &PrewarmView) {
         p.text_center(v.caption, cx + 1.0, y + 1.0, CAPTION, SHADOW);
         p.text_center(v.caption, cx, y, CAPTION, HEADING_INK);
     }
-    p.set_display_font(false);
     p.set_opacity(1.0);
 }
 
@@ -413,13 +404,11 @@ pub fn pill_rect(p: &mut Painter, v: &PrewarmView) -> Rect {
 }
 
 pub fn paint_banner(p: &mut Painter, v: &PrewarmView) {
-    p.set_display_font(true);
-    p.measure(WARM, PILL_TEXT, true);
-    p.measure(LETTERS, CAPTION, false);
     let r = pill_rect(p, v);
     p.set_opacity(v.level);
-    p.rect(r, PILL_PLATE, r.h * 0.5);
-    p.border(r, vd::BORDER_CONTROL, 1.0, r.h * 0.5, None);
+    let radius = crate::look::CARD_RADIUS.min(r.h * 0.5);
+    p.rect(r, PILL_PLATE, radius);
+    p.border(r, vd::BORDER_HAIRLINE, 1.0, radius, None);
     p.push_clip(r);
     let cx = r.x + r.w * 0.5;
     let cy = r.y + 13.0;
@@ -428,11 +417,10 @@ pub fn paint_banner(p: &mut Painter, v: &PrewarmView) {
     let bar = Rect::new(cx - (PILL_BAR_W + extra) * 0.5, cy - PILL_BAR_H * 0.5, PILL_BAR_W, PILL_BAR_H);
     track_and_fill(p, v, bar, PILL_BAR_H * 0.5);
     if v.of > 0 {
-        p.text(pct.as_str(), bar.right() + PILL_GAP, cy + 4.0, PILL_TEXT, PERCENT_INK, true);
+        p.text_left_mid(pct.as_str(), bar.right() + PILL_GAP, cy, PILL_TEXT, PERCENT_INK, true);
         p.text_center(v.caption, cx, r.y + 36.0, CAPTION, vd::TEXT_PRIMARY);
     }
     p.pop_clip();
-    p.set_display_font(false);
     p.set_opacity(1.0);
 }
 
@@ -470,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn captions_fit_the_bar_in_montserrat() {
+    fn captions_fit_the_bar() {
         use larp_ui::text::{TextSystem, Weight};
         let mut text = TextSystem::new();
         for (width, height) in [(1280,720), (1920,1080), (2560,1440), (3440,1440)] {
@@ -478,7 +466,7 @@ mod tests {
             let mut deck = crate::loading::Captions::default();
             for i in 0..51 {
                 let line = deck.update(i, i as f64 * 2.0);
-                let px = text.measure(line, Weight::DisplayRegular, (CAPTION.size * scale).round(), false);
+                let px = text.measure(line, Weight::Regular, CAPTION.size * scale, false);
                 assert!(px <= bar_width(width as f32 / scale) * scale, "{width}x{height}: {line} ({px}px)");
             }
         }

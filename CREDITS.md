@@ -45,7 +45,7 @@ Version 2.1.9 adapts from v2.PINA.42 and v2.PINA.43: table copies told apart by 
 
 ### The native PC renderer
 
-The native PC renderer in version 3.0.0 **is Tequila's**, and since 3.0.0 both renderers start with Tequila's own choices for threads, distances and shadows. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.7.1](https://github.com/recompdev/tequila/releases/tag/v0.7.1); the complete source is on our branch [native-3.0.0](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.0.0), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
+The native PC renderer in version 3.0.0 **is Tequila's**, and since 3.0.0 both renderers start with Tequila's own choices for threads, distances and shadows. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.7.1](https://github.com/recompdev/tequila/releases/tag/v0.7.1); the complete source is on our branch [native-3.0.1](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.0.1), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
 
 It grew from these projects, all GPL-3.0-or-later, as Tequila names them:
 

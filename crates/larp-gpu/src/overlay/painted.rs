@@ -1,5 +1,5 @@
 //! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
-//! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
+//! thread of its own paints the panel twice a second (in the launcher's letters) into a picture the
 //! overlay blends over the output. The drawing is the author's own, ported from his panels for
 //! Painted HUD overlay (`painted/*`).
 
@@ -188,9 +188,7 @@ fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
                 let top = colour[0][i] + (colour[1][i] - colour[0][i]) * fx;
                 let bottom = colour[2][i] + (colour[3][i] - colour[2][i]) * fx;
                 let ground = top + (bottom - top) * fy;
-                let rim = [176.0, 124.0, 255.0][i] + ([109.0, 140.0, 255.0][i] - [176.0, 124.0, 255.0][i]) * fx;
-                let at = ground + (rim - ground) * (1.0 - fy * 7.0).max(0.0).powi(2);
-                p[i] = (f32::from(p[i]) + under * at).round().min(255.0) as u8;
+                p[i] = (f32::from(p[i]) + under * ground).round().min(255.0) as u8;
             }
             p[3] = ((a + under) * 255.0).round() as u8;
         }
