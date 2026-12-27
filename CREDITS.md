@@ -45,7 +45,7 @@ Version 2.1.9 adapts from v2.PINA.42 and v2.PINA.43: table copies told apart by 
 
 ### The native PC renderer
 
-The experimental native PC renderer in version 2.2.2 **is Tequila's**. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.7.1](https://github.com/recompdev/tequila/releases/tag/v0.7.1); the complete source is on our branch [native-2.2.2-rc.2](https://github.com/Huatweni/HuatwenisLauncher/tree/native-2.2.2-rc.2), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
+The native PC renderer in version 3.0.0 **is Tequila's**, and since 3.0.0 both renderers start with Tequila's own choices for threads, distances and shadows. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.7.1](https://github.com/recompdev/tequila/releases/tag/v0.7.1); the complete source is on our branch [native-3.0.0](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.0.0), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
 
 It grew from these projects, all GPL-3.0-or-later, as Tequila names them:
 
@@ -59,6 +59,8 @@ It grew from these projects, all GPL-3.0-or-later, as Tequila names them:
 What we added: our menu, overlay, windows, sounds and theme, our mod menu, Discord status and key layout, the install button, and a shorter first start that makes the pipelines the game really draws with first and the rest after you close it.
 
 ### Ported parts
+
+Version 3.0.0 brings Tequila's first person view (view angle, camera watch and the guard for quick changes) and its screenshot system to Classic, and takes its processor profiles for Intel's mixed cores and AMD's X3D. On NVIDIA cards, 74 of Classic's heaviest passes (lighting, reflections, fog, sharpening and the final picture) run Tequila's hand-made shaders; their sources are in `shaders/tequila`, unchanged, and `tools/tequila-shaders.py` builds them for this engine. Classic also holds the game's ticks the way Tequila does (`tickhold.rs`), which gives more frames than the driver's Reflex sleep with nearly the same input delay. The Runtimes page was checked against what Tequila's launcher shows.
 
 Tequila also inspired the frame generation camera control and extra frame rate choices.
 

@@ -1392,6 +1392,13 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
 }
 
 pub fn load(path: PathBuf) {
+    // Native stores settings.ini beside the shared saves even when Classic
+    // uses a launcher profile or a separate directory for its own settings.
+    if let Some(dir) = path.parent() {
+        let home = larp_core::config::progress_dir(dir);
+        let choice = layer_value(&home.join("settings.ini"), "screenshot_folder");
+        larp_gpu::hdrshot::configure(home, choice);
+    }
     let lmb_active = lmb_config::active_path();
     let mut opts: Vec<Opt> = SETTINGS
         .iter()

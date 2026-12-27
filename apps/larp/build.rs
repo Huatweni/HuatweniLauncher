@@ -34,7 +34,10 @@ use std::time::SystemTime;
 #[path = "src/replace_build_flags.rs"]
 mod replace_build_flags;
 
+mod game_resources;
+
 fn main() {
+    game_resources::link();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/replace_build_flags.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

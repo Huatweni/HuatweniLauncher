@@ -1,5 +1,6 @@
-Montserrat (Montserrat-Medium.ttf, Montserrat-SemiBold.ttf, Montserrat-Bold.ttf)
+Montserrat (Montserrat-Medium.ttf, Montserrat-SemiBold.ttf, Montserrat-Bold.ttf,
+and Huatweni-Wide.ttf: Montserrat at weight 630, drawn 15% wider)
 Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
 
 Licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org
-The typeface of the launcher and the in-game menus of Huatweni's Launcher.
+The typeface of the launcher and the in-game menus of Huatweni Launcher.

@@ -2018,13 +2018,15 @@ fn show_compile_banner_in_gameplay() -> bool {
     })
 }
 
-/// The progress panel: the count, and a bar under it, the panel widened
-/// for a title longer than the English one ([`crate::overlay::Panel::fit`]).
-fn progress_panel(made: u64, of: u64, loading_cache: bool, city: bool) -> crate::overlay::Panel {
+/// Independent top panel when the glass overlay is disabled or still starting.
+fn progress_panel(made: u64, of: u64, _loading_cache: bool, city: bool) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 40;
-    let key = if loading_cache { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" };
-    let title = if city { "Part 2 - City shaders" } else { larp_core::i18n::text(key) };
+    use larp_ingame_ui::loading::Captions;
+    use std::sync::LazyLock;
+    static DECK: LazyLock<Mutex<Captions>> = LazyLock::new(Default::default);
+    const COLUMNS: u16 = 64;
+    let pct = larp_ingame_ui::prewarm::percent(made, of);
+    let title = pct.map_or_else(String::new, |p| format!("{p}%"));
     let count = format!("{made} / {of}");
     let count_w = larp_core::i18n::display_width(&count) as u16;
     let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
@@ -2034,13 +2036,20 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool, city: bool) -> crate:
             Row {
                 band: Band::Plain,
                 spans: vec![
-                    Span { column: 0, text: title.into(), tone: Tone::Text },
+                    Span { column: 0, text: title, tone: Tone::Text },
                     Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Value },
                 ],
             },
-            Row { band: Band::Meter { parts: vec![(filled, [120, 170, 255])], mark: None, thick: 4 }, spans: Vec::new() },
+            Row { band: Band::Meter { parts: vec![(filled, [184, 124, 255])], mark: None, thick: 4 }, spans: Vec::new() },
         ],
     };
+    if let Some(p) = pct {
+        let line = DECK.lock().unwrap_or_else(|e| e.into_inner()).update(p, crate::overlay::ingame::now());
+        panel.rows.push(Row {
+            band: Band::Plain,
+            spans: vec![Span { column: (COLUMNS - line.len() as u16) / 2, text: line.into(), tone: Tone::Text }],
+        });
+    }
     if city {
         panel.rows.push(Row {
             band: Band::Plain,
@@ -3602,10 +3611,10 @@ mod tests {
     #[test]
     fn city_panel_shows_live_counts_and_explains_the_wait() {
         let panel = progress_panel(12003, 22868, false, true);
-        assert_eq!(panel.rows[0].spans[0].text, "Part 2 - City shaders");
+        assert_eq!(panel.rows[0].spans[0].text, "52%");
         assert_eq!(panel.rows[0].spans[1].text, "12003 / 22868");
-        assert!(panel.rows[2].spans[0].text.contains("keep the game open"));
-        assert_eq!(progress_panel(2, 10, true, false).rows.len(), 2);
+        assert!(panel.rows[3].spans[0].text.contains("keep the game open"));
+        assert_eq!(progress_panel(2, 10, true, false).rows.len(), 3);
     }
 
     #[test]

@@ -945,7 +945,12 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
 
 pub(super) fn toggle_first_person(s: &mut State) {
     if let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson) {
-        change(s, o, Some(usize::from(!crate::firstperson::on())));
+        let before = crate::firstperson::on();
+        change(s, o, Some(usize::from(!before)));
+        let after = crate::firstperson::on();
+        if after != before {
+            larp_gpu::hdrshot::view_changed(after);
+        }
     }
 }
 
@@ -995,6 +1000,15 @@ pub(super) fn persist_picks(s: &mut State, picks: &[usize]) -> std::io::Result<(
         s.file.set(def.key, text, def.page);
     }
     if let Some(lmb_path) = super::lmb_config::active_path() {
+        // F7 can change views several times in one second. Use the existing
+        // ordered writer so that input never waits for a forced disk flush.
+        if let [o] = picks && s.opts[*o].def.target == Target::FirstPerson {
+            return super::lmb_config::update_async(&lmb_path, |doc| {
+                for (def, text) in choices {
+                    super::lmb_config::set_game_setting(doc, def.key, text);
+                }
+            });
+        }
         return super::lmb_config::update_atomic(&lmb_path, |doc| {
             for (def, text) in choices {
                 super::lmb_config::set_game_setting(doc, def.key, text);

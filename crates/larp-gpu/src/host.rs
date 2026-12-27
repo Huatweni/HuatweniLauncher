@@ -24074,7 +24074,9 @@ impl Host {
                 [own.0, own.1],
                 [width, height],
                 format,
-                shots.now,
+                // A user picture needs the real composited frame. Step the
+                // direct generator aside once, but keep the GPU copy async.
+                shots.now || shots.picture(),
                 (shots.bundle_gen, shots.bundle_slot),
                 frame,
             )
@@ -24235,21 +24237,7 @@ impl Host {
                     }
                 })
                 .flatten();
-            let final_shot = shots
-                .shown()
-                .then(|| {
-                    if drawn {
-                        if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
-                            to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                        }
-                        crate::capture::read_back(&self.device, list, &back)
-                    } else {
-                        crate::capture::read_back(&self.device, list, texture)
-                    }
-                })
-                .flatten();
-            let burst_copy = shots
-                .bundle_burst()
+            let mut burst_copy = (shots.bundle_burst() && !shots.picture())
                 .then(|| {
                     if drawn {
                         if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
@@ -24270,6 +24258,12 @@ impl Host {
                 if crate::overlay::shown() { crate::overlay::record(self, list, &back, format, width, height) } else { None };
             let tracked = crate::overlay::ingame::BackBuffer { resource: &back, hdr: crate::hdr::hdr_active(), format, width, height, state };
             let ingame = crate::overlay::ingame::record(self, list, tracked, crate::overlay::ingame::Queue::Graphics);
+            // Both overlay recorders restore the incoming state. The back
+            // buffer now includes the game's planes and our visible panels.
+            if shots.picture() {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                burst_copy = crate::bug_bundle::record_burst_copy(&self.device, list, &back);
+            }
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
@@ -24364,9 +24358,6 @@ impl Host {
             }
             if let Some((buffer, footprint)) = hdr_shot {
                 crate::hdrshot::take(&buffer, &footprint);
-            }
-            if let Some((buffer, footprint)) = final_shot {
-                crate::hdrshot::take_final(&buffer, &footprint, shots);
             }
             if let Some(copy) = burst_copy {
                 crate::bug_bundle::submit_burst_frame(

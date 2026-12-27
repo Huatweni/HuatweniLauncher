@@ -133,13 +133,68 @@ fn last_error() -> HRESULT {
     (0x8007_0000 | (code & 0xffff)) as i32
 }
 
-// shortcut: screenshots fail as if capture were unavailable. Taking one needs
-// a hook in the GPU side: the last presented frame read back as BGRA8 (size,
-// row pitch, bytes) on request, e.g. `larp_gpu::last_frame() ->
-// Option<Frame>`, copied from the back buffer after `PresentX`.
-extern "system" fn take_screenshot(_: This, _user: *const c_void, _result: *mut c_void) -> HRESULT {
-    tracing::debug!("screenshot: not taken");
-    NOT_SUPPORTED
+// Photo Mode service from Tequila 0.7.1, player/photos.rs (GPL-3.0-or-later).
+use std::path::PathBuf;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+/// `XAppCaptureTakeScreenshotResult`: the picture's name, and which kinds there are of it (1: an ordinary one).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Taken {
+    name: [u8; 250],
+    kinds: u16,
+}
+
+impl Taken {
+    fn new(of: &str) -> Taken {
+        let mut name = [0; 250];
+        let bytes = &of.as_bytes()[..of.len().min(249)];
+        name[..bytes.len()].copy_from_slice(bytes);
+        Taken { name, kinds: 1 }
+    }
+}
+
+extern "system" fn take_screenshot(_: This, _user: *const c_void, result: *mut c_void) -> HRESULT {
+    if result.is_null() {
+        return 0x8007_0057_u32 as i32;
+    }
+    // SAFETY: plain numbers, filled in by a plain question.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    let name = format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}-{:03}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    if !larp_gpu::hdrshot::photo(name.clone(), folder) {
+        return NOT_SUPPORTED;
+    }
+    // SAFETY: the game's room for the answer.
+    unsafe { result.cast::<Taken>().write_unaligned(Taken::new(&name)) };
+    0
+}
+
+/// Use Windows' Pictures folder even when redirected.
+fn folder() -> PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: a question; the answer is copied and given back.
+    let pictures = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok().and_then(|raw| {
+            let path = raw.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(raw.0.cast()));
+            path
+        })
+    };
+    let own = || Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join("Pictures"));
+    pictures.or_else(own).unwrap_or_else(|| PathBuf::from(".")).join(option_env!("HUATWENI_GAME_TITLE").unwrap_or("Huatweni Launcher"))
+}
+
+#[test]
+fn photo_mode_returns_the_system_layout() {
+    assert_eq!(std::mem::size_of::<Taken>(), 252);
+    let result = Taken::new("2026-01-02_03-04-05-006");
+    assert_eq!(&result.name[..24], b"2026-01-02_03-04-05-006\0");
+    assert_eq!(result.kinds, 1);
 }
 
 static HDR_VTABLE: Methods<5> = Methods([

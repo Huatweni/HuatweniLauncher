@@ -12,7 +12,7 @@ use larp_ingame_ui::{
 use larp_ui::primitives::{FramePacket, OutputSpec, Stamp};
 use larp_ui::resolve::OutputMode;
 use larp_ui::shade::UiParams;
-use larp_ui::text::{TextSystem, Weight};
+use larp_ui::text::TextSystem;
 use larp_ui_d3d12::device::{DeviceOwnership, Gpu};
 use larp_ui_d3d12::renderer::{ExternalTarget, RenderError, UiRenderer};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -186,7 +186,7 @@ fn reported_prewarm() -> PrewarmReport {
     prewarm_from(PREWARM_MADE.load(Relaxed), PREWARM_OF.load(Relaxed), flags)
 }
 
-/// Whether the full-screen "Compiling shaders" screen (the boot look, not the small
+/// Whether the full-screen progress bar (the boot look, not the small
 /// in-game banner) is up. Input to the title is held back meanwhile
 /// (`larp_hle::modules::gameinput`), so a click or Space on the title screen can't
 /// start loading the story before the shaders are made.
@@ -239,23 +239,6 @@ pub(crate) fn prewarm_presented() -> u64 {
     PREWARM_PRESENTED.load(Relaxed)
 }
 
-fn heading_drawable(text: &TextSystem, s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| text.has_glyph(Weight::Semibold, c) && text.has_glyph(Weight::Regular, c))
-}
-
-fn adopt_headings(shell: &mut OverlayShell) -> Option<TextSystem> {
-    if larp_core::i18n::language().starts_with("en") {
-        return None;
-    }
-    let text = TextSystem::new();
-    let compiling = larp_core::i18n::text("overlay.compiling_pipelines");
-    let loading = larp_core::i18n::text("overlay.loading_pipelines");
-    if heading_drawable(&text, compiling) && heading_drawable(&text, loading) {
-        shell.set_prewarm_titles(compiling, loading);
-    }
-    Some(text)
-}
-
 /// Seconds on the clock every overlay event and frame is stamped with.
 pub fn now() -> f64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -274,13 +257,12 @@ pub fn install(host: Box<dyn OverlayHost + Send>, saved: Settings, bench: bool) 
     let mut shell = OverlayShell::new(boot_settings(saved, bench), display, t);
     shell.adopt_timing(&*host);
     shell.set_pause_state(GamePauseState::Loading, t);
-    let text = if bench { None } else { adopt_headings(&mut shell) };
     shell.set_prewarm_only(classic());
     shell.set_prewarm(reported_prewarm(), t);
     let ingame = Ingame {
         shell,
         host,
-        text,
+        text: None,
         packet: None,
         revision: 0,
         drained: PRESENT.head.load(Relaxed),
