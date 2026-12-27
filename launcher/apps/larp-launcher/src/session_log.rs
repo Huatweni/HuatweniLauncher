@@ -28,11 +28,11 @@ impl Entry {
     }
 }
 pub fn hash(root: &Path) -> String {
-    discover::sha(&root.join("lmb.toml")).unwrap_or_default()
+    discover::sha(&crate::saves::home::home(root).join("lmb.toml")).unwrap_or_default()
 }
 /// Keep only display and graphics choices, never overrides, saves or paths.
 pub fn graphics(root: &Path) -> String {
-    let Ok(data) = read(&root.join("lmb.toml"), 1024 * 1024) else {
+    let Ok(data) = read(&crate::saves::home::home(root).join("lmb.toml"), 1024 * 1024) else {
         return String::new();
     };
     let Ok(config) = larp_settings::lmb_config::LmbConfig::parse(&String::from_utf8_lossy(&data))
@@ -74,9 +74,9 @@ impl Session {
             graphics: graphics(root),
             ..Entry::default()
         };
-        let path = root.join(format!("logs/sessions/{}-{}.json", data.start, nonce()));
+        let path = crate::saves::home::home(root).join(format!("logs/sessions/{}-{}.json", data.start, nonce()));
         let this = Self {
-            root: root.into(),
+            root: crate::saves::home::home(root),
             path,
             data,
         };
@@ -120,7 +120,7 @@ impl Session {
     }
 }
 pub fn history(root: &Path) -> Vec<Entry> {
-    let dir = root.join("logs/sessions");
+    let dir = crate::saves::home::home(root).join("logs/sessions");
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -137,7 +137,7 @@ pub fn history(root: &Path) -> Vec<Entry> {
         .collect()
 }
 pub fn export(root: &Path, entries: &[Entry]) -> Result<PathBuf> {
-    let path = root.join(format!("logs/diagnostics-{}.txt", nonce()));
+    let path = crate::saves::home::home(root).join(format!("logs/diagnostics-{}.txt", nonce()));
     atomic(&path, &serde_json::to_vec_pretty(entries)?)?;
     Ok(path)
 }
@@ -145,7 +145,7 @@ pub fn export(root: &Path, entries: &[Entry]) -> Result<PathBuf> {
 fn history_round_trip() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    std::fs::write(root.join("lmb.toml"), "private_setting")?;
+    std::fs::write(crate::saves::home::home(root).join("lmb.toml"), "private_setting")?;
     let s = Session::start(root);
     assert!(history(root)[0].end.is_none());
     std::fs::write(

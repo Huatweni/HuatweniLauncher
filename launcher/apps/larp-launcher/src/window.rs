@@ -1,5 +1,5 @@
 //! HWND and swap chain ownership ends before crossing the Play boundary.
-use crate::gui::{Action, AppState, Input};
+use crate::gui::{Action, AppState, FramePart, Input};
 use anyhow::{Context, Result, ensure};
 use larp_launcher::{self as core, discover};
 use larp_ui::{
@@ -31,6 +31,9 @@ use windows::{
 };
 use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
 const WM_MOUSELEAVE: u32 = 0x02a3;
+const WM_NCMOUSELEAVE: u32 = 0x02a2;
+/// How wide the edge is that resizes the window, at 100%.
+const GRIP: i32 = 6;
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 const RTV: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -300,6 +303,59 @@ fn character(unit: u16) {
         }
     })
 }
+/// What a point of the window (pixels) is for Windows: an edge to resize, the bar that moves it,
+/// the maximize button (which opens the snap layouts), or the page.
+fn hit(size: (i32, i32), at: (i32, i32), grip: i32, maximized: bool, part: impl FnOnce() -> FramePart) -> u32 {
+    let ((w, h), (x, y)) = (size, at);
+    if !maximized {
+        let (left, right) = (x < grip, x >= w - grip);
+        let (top, bottom) = (y < grip, y >= h - grip);
+        // Corners reach a little further, they are hard to catch otherwise.
+        let (near_l, near_r) = (x < grip * 2, x >= w - grip * 2);
+        match (top, bottom, left, right) {
+            (true, ..) if near_l => return HTTOPLEFT,
+            (true, ..) if near_r => return HTTOPRIGHT,
+            (true, ..) => return HTTOP,
+            (_, true, ..) if near_l => return HTBOTTOMLEFT,
+            (_, true, ..) if near_r => return HTBOTTOMRIGHT,
+            (_, true, ..) => return HTBOTTOM,
+            (_, _, true, _) => return HTLEFT,
+            (_, _, _, true) => return HTRIGHT,
+            _ => {}
+        }
+    }
+    match part() {
+        FramePart::Caption => HTCAPTION,
+        FramePart::Maximize => HTMAXBUTTON,
+        FramePart::Page => HTCLIENT,
+    }
+}
+/// A mouse message's screen position in the window.
+fn client_point(hwnd: HWND, l: LPARAM) -> (i32, i32) {
+    let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+    unsafe {
+        let _ = ScreenToClient(hwnd, &mut p);
+    }
+    (p.x, p.y)
+}
+/// The page fills the whole window: there is no title bar or frame of Windows' own. A maximized
+/// window would hang over the screen's edges by its old frame, so it gets the work area.
+unsafe fn frameless(hwnd: HWND, l: LPARAM) {
+    unsafe {
+        if !IsZoomed(hwnd).as_bool() {
+            return;
+        }
+        let area = &mut *(l.0 as *mut RECT);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromRect(area, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            *area = info.rcWork;
+            if info.rcWork == info.rcMonitor {
+                // Leave the taskbar that hides itself a line to come back over.
+                area.bottom -= 1;
+            }
+        }
+    }
+}
 /// An action is picked on the key page and waits for its key.
 fn wants_key() -> bool {
     VIEW.with_borrow(Weak::upgrade).is_some_and(|v| v.try_borrow().is_ok_and(|v| v.app.waits_for_key()))
@@ -338,6 +394,48 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
                 send(Event::Dirty);
                 LRESULT(0)
+            }
+            WM_NCCALCSIZE if w.0 != 0 => {
+                frameless(hwnd, l);
+                LRESULT(0)
+            }
+            // Without a frame there is none to draw active or inactive.
+            WM_NCACTIVATE => DefWindowProcW(hwnd, msg, w, LPARAM(-1)),
+            WM_NCHITTEST => {
+                let mut r = RECT::default();
+                let _ = GetClientRect(hwnd, &mut r);
+                let at = client_point(hwnd, l);
+                let grip = GRIP * GetDpiForWindow(hwnd).max(96) as i32 / 96;
+                let part = || {
+                    VIEW.with_borrow(Weak::upgrade)
+                        .and_then(|v| v.try_borrow().ok().map(|v| v.app.frame_part(at.0 as f32, at.1 as f32)))
+                        .unwrap_or(FramePart::Page)
+                };
+                LRESULT(hit((r.right, r.bottom), at, grip, IsZoomed(hwnd).as_bool(), part) as isize)
+            }
+            // Windows takes the maximize button for its own, so its mouse comes from here.
+            WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCLBUTTONDBLCLK if w.0 as u32 == HTMAXBUTTON => {
+                let (x, y) = client_point(hwnd, l);
+                let (x, y) = (x as f32, y as f32);
+                send(Event::Input(match msg {
+                    WM_NCMOUSEMOVE => {
+                        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE | TME_NONCLIENT,
+                            hwndTrack: hwnd,
+                            ..Default::default()
+                        });
+                        Input::Move(x, y)
+                    }
+                    WM_NCLBUTTONUP => Input::Up(x, y),
+                    _ => Input::Down(x, y),
+                }));
+                LRESULT(0)
+            }
+            WM_NCMOUSELEAVE => {
+                send(Event::Clear(false));
+                send(Event::Clear(true));
+                DefWindowProcW(hwnd, msg, w, l)
             }
             WM_SIZE => {
                 send(Event::Dirty);
@@ -501,27 +599,16 @@ impl Surface {
             };
             let _ = RegisterClassW(&wc);
             let dpi = GetDpiForSystem() as i32;
-            let mut r = RECT {
-                right: 1549 * dpi / 96, // the 1408 x 814 canvas at 1.1x
-                bottom: 895 * dpi / 96,
-                ..Default::default()
-            };
-            AdjustWindowRectExForDpi(
-                &mut r,
-                WS_OVERLAPPEDWINDOW,
-                false,
-                WINDOW_EX_STYLE(0),
-                dpi as u32,
-            )?;
             let area = work_area(None);
+            // The 1408 x 814 canvas at 1.1x. The page fills the window, there is no frame.
             let (width, height) = (
-                (r.right - r.left).min(area.right - area.left),
-                (r.bottom - r.top).min(area.bottom - area.top),
+                (1549 * dpi / 96).min(area.right - area.left),
+                (895 * dpi / 96).min(area.bottom - area.top),
             );
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class,
-                w!("Huatweni's Launcher"),
+                w!("Huatweni Launcher"),
                 WS_OVERLAPPEDWINDOW,
                 area.left + (area.right - area.left - width) / 2,
                 area.top + (area.bottom - area.top - height) / 2,
@@ -539,15 +626,26 @@ impl Surface {
                 (&dark as *const i32).cast(),
                 4,
             );
-            // The title bar in the sidebar's midnight navy (0x0a0d1a, as COLORREF 0x00BBGGRR),
-            // whatever the Windows accent colour is. DWMWA_CAPTION_COLOR (35), Windows 11.
-            let caption = 0x001a0d0au32;
-            let _ = DwmSetWindowAttribute(
+            // Windows 11: round corners (33 = DWMWA_WINDOW_CORNER_PREFERENCE, 2 = round) and a thin
+            // edge in the default accent (34 = DWMWA_BORDER_COLOR, 0x00BBGGRR).
+            for (attribute, value) in [(33, 2u32), (34, 0x00a0_6070)] {
+                let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(attribute), (&value as *const u32).cast(), 4);
+            }
+            // Keeps the shadow Windows gives to windows with a frame.
+            let _ = DwmExtendFrameIntoClientArea(
                 hwnd,
-                windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(35),
-                (&caption as *const u32).cast(),
-                4,
+                &windows::Win32::UI::Controls::MARGINS { cyTopHeight: 1, ..Default::default() },
             );
+            // Asks for the new client area now that the frame is gone.
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )?;
             let _ = ShowWindow(hwnd, if smoke { SW_SHOWNOACTIVATE } else { SW_SHOW });
             let tier = match std::env::var("LARP_GUI_RENDERER").as_deref() {
                 Ok("warp") => 1,
@@ -919,8 +1017,14 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             Action::Hide => unsafe {
                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
             },
+            Action::Maximize => unsafe {
+                let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+            },
             Action::Restore => unsafe {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                // A maximized window stays that way.
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
                 let _ = SetForegroundWindow(hwnd);
             },
             Action::Play => {
@@ -1013,6 +1117,9 @@ impl View {
             if size != (self.spec.width, self.spec.height) {
                 self.spec = self.spec.resized(size.0, size.1);
             }
+            let maximized = unsafe { IsZoomed(hwnd).as_bool() };
+            let dirty = dirty || maximized != self.app.maximized;
+            self.app.maximized = maximized;
             if dirty || self.app.tick() {
                 self.app.paint(self.spec)?;
                 self.surface.draw(&mut self.app, false)?;
@@ -1208,6 +1315,34 @@ mod tests {
         assert_eq!(buttons(&s), 8);
     }
     #[test]
+    fn edges_bar_and_button_are_told_apart() {
+        let at = |x, y, big, part| hit((1000, 600), (x, y), 6, big, move || part);
+        use FramePart::*;
+        assert_eq!(at(500, 300, false, Page), HTCLIENT);
+        assert_eq!(at(500, 20, false, Caption), HTCAPTION);
+        assert_eq!(at(900, 20, false, Maximize), HTMAXBUTTON);
+        assert_eq!(at(0, 300, false, Page), HTLEFT);
+        assert_eq!(at(999, 300, false, Page), HTRIGHT);
+        assert_eq!(at(500, 2, false, Caption), HTTOP);
+        assert_eq!(at(500, 598, false, Page), HTBOTTOM);
+        assert_eq!(at(10, 1, false, Caption), HTTOPLEFT);
+        assert_eq!(at(995, 599, false, Page), HTBOTTOMRIGHT);
+        // Maximized: the top line still moves it, and nothing resizes.
+        assert_eq!(at(500, 0, true, Caption), HTCAPTION);
+        assert_eq!(at(0, 300, true, Page), HTCLIENT);
+    }
+    #[test]
+    fn the_page_fills_the_window() -> Result<()> {
+        let surface = Surface::new(true)?;
+        let (mut outer, mut inner) = (RECT::default(), RECT::default());
+        unsafe {
+            GetWindowRect(surface.hwnd, &mut outer)?;
+            GetClientRect(surface.hwnd, &mut inner)?;
+        }
+        assert_eq!((outer.right - outer.left, outer.bottom - outer.top), (inner.right, inner.bottom));
+        Ok(())
+    }
+    #[test]
     fn wndproc_and_recovery() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let app = AppState::open(tmp.path(), tmp.path().join("art"), false)?;
@@ -1357,27 +1492,8 @@ mod tests {
         sleep(Duration::from_millis(1100));
         unsafe {
             for (w, h) in [(1280, 800), (1024, 680)] {
-                let mut r = RECT {
-                    right: w,
-                    bottom: h,
-                    ..Default::default()
-                };
-                AdjustWindowRectExForDpi(
-                    &mut r,
-                    WS_OVERLAPPEDWINDOW,
-                    false,
-                    WINDOW_EX_STYLE(0),
-                    GetDpiForWindow(window),
-                )?;
-                SetWindowPos(
-                    window,
-                    None,
-                    0,
-                    0,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )?;
+                let mut r = RECT::default();
+                SetWindowPos(window, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)?;
                 sleep(Duration::from_millis(500));
                 GetClientRect(window, &mut r)?;
                 println!("client {}x{}", r.right, r.bottom);

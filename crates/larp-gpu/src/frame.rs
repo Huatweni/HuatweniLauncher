@@ -85,12 +85,17 @@ thread_local! {
 /// Returns immediately without yielding on `Duration::ZERO` (zero-timeout
 /// origin polls and already-late frames).
 fn sleep_precise(dur: Duration) {
+    sleep_precise_tail(dur, SPIN_TAIL);
+}
+
+/// [`sleep_precise`] with a spin of `tail` at its end.
+pub(crate) fn sleep_precise_tail(dur: Duration, tail: Duration) {
     if dur.is_zero() {
         return;
     }
     let deadline = Instant::now() + dur;
-    if dur > SPIN_TAIL {
-        let coarse = dur - SPIN_TAIL;
+    if dur > tail {
+        let coarse = dur - tail;
         let waited = WAIT_TIMER.with(|cell| {
             let mut slot = cell.borrow_mut();
             let timer = slot.get_or_insert_with(HighResTimer::open);
@@ -108,10 +113,10 @@ fn sleep_precise(dur: Duration) {
             }
         }
     }
-    // Cap the spin loop to `2 * SPIN_TAIL` in case a fallback sleep returned
+    // Cap the spin loop to `2 * tail` in case a fallback sleep returned
     // unexpectedly early, so we never burn CPU indefinitely.
     let mut now = Instant::now();
-    if deadline.saturating_duration_since(now) <= SPIN_TAIL * 2 {
+    if deadline.saturating_duration_since(now) <= tail * 2 {
         while now < deadline {
             std::hint::spin_loop();
             now = Instant::now();

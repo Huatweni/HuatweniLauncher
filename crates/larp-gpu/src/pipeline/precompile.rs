@@ -111,7 +111,13 @@ fn recipe_inputs(shaders: &[Arc<Shader>], programs: &mut HashMap<*const Shader, 
     recipe_digest(shaders.iter().map(|shader| {
         let inputs = *programs
             .entry(Arc::as_ptr(shader))
-            .or_insert_with(|| crate::shader_cache::program_inputs(shader.container.as_slice()));
+            .or_insert_with(|| {
+                let inputs = crate::shader_cache::program_inputs(shader.container.as_slice());
+                match crate::shader_replace::fast_inputs(&shader.hash, shader.stage) {
+                    Some(own) => recipe_digest([("own", own), (shader.stage, inputs)]),
+                    None => inputs,
+                }
+            });
         (shader.stage, inputs)
     }))
 }

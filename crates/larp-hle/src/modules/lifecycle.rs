@@ -172,6 +172,9 @@ pub extern "system" fn CreateWindowExW(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
+    if !hwnd.is_null() && parent.is_null() && style & wm::WS_CHILD == 0 {
+        dress_game(hwnd);
+    }
     hook(hwnd);
     hwnd
 }
@@ -198,6 +201,9 @@ pub extern "system" fn CreateWindowExA(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
+    if !hwnd.is_null() && parent.is_null() && style & wm::WS_CHILD == 0 {
+        dress_game(hwnd);
+    }
     hook(hwnd);
     hwnd
 }
@@ -241,6 +247,27 @@ fn fit_into(area: &RECT, width: i32, height: i32) -> (i32, i32) {
 }
 
 /// Puts our procedure in front of the title's.
+/// Only top-level game windows get the local game identity. Keep the
+/// window class and the original procedure for input and lifecycle events.
+fn dress_game(hwnd: HWND) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    let Some(title) = option_env!("HUATWENI_GAME_TITLE") else { return };
+    let text: Vec<_> = title.encode_utf16().chain([0]).collect();
+    // SAFETY: this thread has just created hwnd. LR_SHARED icons remain
+    // valid until the process exits, for the taskbar and Alt+Tab too.
+    unsafe {
+        wm::SetWindowTextW(hwnd, text.as_ptr());
+        let module = GetModuleHandleW(std::ptr::null());
+        for (kind, metric) in [(wm::ICON_SMALL, wm::SM_CXSMICON), (wm::ICON_BIG, wm::SM_CXICON)] {
+            let size = wm::GetSystemMetrics(metric);
+            let icon = wm::LoadImageW(module, 101usize as PCWSTR, wm::IMAGE_ICON, size, size, wm::LR_SHARED);
+            if !icon.is_null() {
+                wm::SendMessageW(hwnd, wm::WM_SETICON, kind as usize, icon as isize);
+            }
+        }
+    }
+}
+
 fn hook(hwnd: HWND) {
     if hwnd.is_null() {
         return;
@@ -338,6 +365,13 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // The title and optional statistics thread can both send later captions.
+    // SAFETY: hwnd belongs to this procedure. Child windows keep their own text.
+    if message == wm::WM_SETTEXT && option_env!("HUATWENI_GAME_TITLE").is_some()
+        && unsafe { wm::GetParent(hwnd).is_null() }
+    {
+        return 1;
+    }
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
@@ -687,6 +721,16 @@ mod wndproc_tests {
             std::ptr::null(),
         );
         assert!(!hwnd.is_null(), "CreateWindowExA failed: {}", std::io::Error::last_os_error());
+
+        if let Some(expected) = option_env!("HUATWENI_GAME_TITLE") {
+            let mut caption = [0u16; 128];
+            // SAFETY: this test owns the hidden window and both buffers.
+            let n = unsafe {
+                wm::SetWindowTextW(hwnd, w!("replacement caption"));
+                wm::GetWindowTextW(hwnd, caption.as_mut_ptr(), caption.len() as i32)
+            };
+            assert_eq!(String::from_utf16_lossy(&caption[..n as usize]), expected);
+        }
 
         // Must not depend on `SetPropW(hwnd, L"larp.wndproc", ...)`.
         // SAFETY: querying property on a live HWND we own.

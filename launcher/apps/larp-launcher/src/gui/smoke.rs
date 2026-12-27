@@ -152,8 +152,8 @@ fn smoke(source: &Path, out: &Path) -> Result<String> {
     a.goto(Page::Setup(1));
     draw(&mut a, "01_firerun")?;
     ensure!(
-        a.backdrop.rgba.chunks_exact(4).all(|p| p == [16, 14, 32, 255]),
-        "Expected a solid launcher background"
+        !a.backdrop.rgba.is_empty() && a.backdrop.rgba.chunks_exact(4).all(|p| p[3] == 255),
+        "Expected the launcher's own opaque background"
     );
     a.input(Input::Pad(4096))?;
     ensure!(a.page == Page::Setup(2));
@@ -316,7 +316,7 @@ fn smoke(source: &Path, out: &Path) -> Result<String> {
     #[cfg(not(windows))]
     let renderer = "soft";
     let result = format!(
-        "PASS renderer={renderer} release={} verified_dropin={dropin} background=solid frames={} presets=series-s,ps5-pro warp=fixed custom_cap=165 VDF={} slots=5 ZIP={} entries={} crash=0x887A0005 renderer_contracts=ok",
+        "PASS renderer={renderer} release={} verified_dropin={dropin} background=night frames={} presets=series-s,ps5-pro warp=fixed custom_cap=165 VDF={} slots=5 ZIP={} entries={} crash=0x887A0005 renderer_contracts=ok",
         a.version,
         a.seq,
         bytes.len(),

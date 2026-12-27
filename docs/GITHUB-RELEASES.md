@@ -7,13 +7,13 @@ The public repository already exists. Use the [browser instructions](../tools/re
 Install [GitHub CLI](https://cli.github.com/) if needed. Open PowerShell outside the source checkout. Sign in locally using the browser. Skip the create command if the public repository already exists and has a commit.
 
     gh auth login --hostname github.com --web
-    gh repo create Huatweni/HuatwenisLauncher --public --add-readme
+    gh repo create Huatweni/HuatweniLauncher --public --add-readme
 
 Keep this repository separate from the local source tree. No git push is needed. See [repository creation](https://cli.github.com/manual/gh_repo_create).
 
 On each PC with a GitHub-capable launcher, close the launcher and set this key under the existing [ui] section in lmb.toml.
 
-    update_feed = "github:Huatweni/HuatwenisLauncher"
+    update_feed = "github:Huatweni/HuatweniLauncher"
 
 Stable releases trigger a prompt. Enable Test builds under Tools for experimental releases.
 
@@ -35,6 +35,6 @@ Fill in release-notes.md first. Use the same PowerShell session. Check the repos
     $sums = "$dir\SHA256SUMS"
     $flags = @()
     if ($version -match '-TEST[0-9]+$') { $flags += '--prerelease' }
-    gh release create "v$version" $zip $sums --repo Huatweni/HuatwenisLauncher --title "Huatweni Launcher $version" --notes-file "$dir\release-notes.md" @flags
+    gh release create "v$version" $zip $sums --repo Huatweni/HuatweniLauncher --title "Huatweni Launcher $version" --notes-file "$dir\release-notes.md" @flags
 
 For a stable release, package the approved stable installation with a plain version such as 1.6.5. The same command then omits --prerelease. Use a fresh version for every release.

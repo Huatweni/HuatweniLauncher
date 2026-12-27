@@ -1,3 +1,4 @@
+pub mod preload;
 use anyhow::{Context, Result, bail, ensure};
 use larp_settings::{Map, canonical, digest, parse};
 use std::{

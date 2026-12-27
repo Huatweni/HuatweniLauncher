@@ -1,9 +1,9 @@
 [package]
 name = "huatweni-setup"
-version = "2.2.1"
+version = "3.0.0"
 edition = "2024"
 publish = false
-description = "Setup for Huatweni's Launcher (install, update, uninstall)"
+description = "Setup for Huatweni Launcher (install, update, uninstall)"
 
 # Standalone: not part of the engine or launcher workspaces.
 [workspace]

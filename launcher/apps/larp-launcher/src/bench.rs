@@ -46,7 +46,7 @@ fn result(dir: &Path) -> Result<(String, Option<f64>)> {
 }
 pub fn run(root: &Path, http: &dyn HttpClient, index: usize) -> Result<String> {
     let track = *TRACKS.get(index).context("Unknown track")?;
-    let out = root.join("logs/benchmarks");
+    let out = crate::saves::home::home(root).join("logs/benchmarks");
     clean(&out)?;
     fs::create_dir_all(&out)?;
     let cache = out.join("virage-v0.7.3.zip");
@@ -128,7 +128,7 @@ pub fn run(root: &Path, http: &dyn HttpClient, index: usize) -> Result<String> {
     Ok(format!("VIrage · {}", row.status))
 }
 pub fn history(root: &Path) -> Vec<Run> {
-    let mut paths: Vec<_> = fs::read_dir(root.join("logs/benchmarks"))
+    let mut paths: Vec<_> = fs::read_dir(crate::saves::home::home(root).join("logs/benchmarks"))
         .into_iter()
         .flatten()
         .flatten()

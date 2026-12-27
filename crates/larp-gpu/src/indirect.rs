@@ -53,7 +53,8 @@ cbuffer Record : register(b0) {
     uint args_offset;
     // Bit 0: a count buffer bounds the records. Bit 2: one dispatch,
     // written as SPLIT records of at most 65,535 groups in x each. Bit 3:
-    // the check below.
+    // the check below. Bit 7: the parts count host groups of two of the
+    // title's groups each.
     uint has_count;
     // (In the check: the program's tag.)
     uint count_offset;
@@ -272,9 +273,10 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             groups = uint3(0, 0, 0);
         }
         if (split) {
+            uint host_x = (has_count & 128u) != 0 ? (groups.x + 1u) / 2u : groups.x;
             for (uint part = 0; part < SPLIT; part++) {
                 uint before = part * 65535u;
-                uint x = groups.x > before ? min(groups.x - before, 65535u) : 0u;
+                uint x = host_x > before ? min(host_x - before, 65535u) : 0u;
                 dst_args[dst_at + part * 3u] = x;
                 dst_args[dst_at + part * 3u + 1u] = groups.y;
                 dst_args[dst_at + part * 3u + 2u] = groups.z;
@@ -439,17 +441,32 @@ pub(crate) const PART_BYTES: u64 = 12;
 /// gather of indirect light: 8 for each 16x16 tile of 2560x1440); clamped
 /// to what the host runs, the tiles at the bottom of the screen kept what
 /// they showed before. The scratch buffer, and where in it the records are.
-pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
+/// With `paired` the records hold one group for every two of the title's
+/// ([`parts_to_run`]); an odd count would run one group past its last, of the
+/// same tile: the lists of such a program have eight groups a tile.
+pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64), paired: bool) -> Option<(ID3D12Resource, u64)> {
     let spec = (2, 12, 1);
     validate_layout(spec, src.1, None)?;
     let (c, budget) = (clamp()?, list.budget()?);
     let bytes = u64::from(SPLIT) * PART_BYTES;
     let (dst, at) = list.indirect_slot(bytes)?;
-    clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
+    clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS | if paired { PAIRED } else { 0 }).then_some((dst, at))
+}
+
+/// The bit of the group base that tells a program of `crate::shader_replace::paired_groups` that a host group runs two
+/// of the title's groups; the base then counts host groups. From Tequila 0.7.1 (GPL-3.0-or-later).
+pub(crate) const PAIRED_BASE: u32 = 1 << 31;
+
+/// How many of the records of [`bound_split`] to execute for `active` parts of the title's groups, and what to set in
+/// the group base of each.
+pub(crate) fn parts_to_run(active: u32, paired: bool) -> (u32, u32) {
+    if paired { (active.div_ceil(2), PAIRED_BASE) } else { (active, 0) }
 }
 
 /// Bits of the clamp's `has_count`.
 const IN_PARTS: u32 = 4;
+/// The parts count host groups of two of the title's groups each.
+const PAIRED: u32 = 128;
 /// The check of a record executed as made ([`record_check`]).
 #[cfg(feature = "diagnostics")]
 const CHECK: u32 = 8;

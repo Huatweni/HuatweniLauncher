@@ -5,7 +5,8 @@
 //! line there is `Key = ACTION ACTION ...`, the game's own actions on a real key. Keys F13-F24
 //! are truekeys' helper keys (other sections press them with `key:F21` and the like), so they are
 //! never shown, moved or written.
-use super::paint::{CYAN, DARK, LINE, PANEL, PINK, SUB, WHITE, boxy, fit, label};
+use super::kit;
+use super::paint::{AMBER, CYAN, DARK, LINE, PANEL, SUB, WHITE, boxy, fit, label};
 use super::*;
 
 pub(crate) const HK_GROUP: u32 = 1050;
@@ -86,6 +87,12 @@ const CURATED: &[(u8, &str, &[&str])] = &[
     (1, "Vehicle reload", &["VEH_RELOAD"]),
     (1, "Bicycle rear brake", &["VEH_PUSHBIKE_REAR_BRAKE"]),
     (1, "Vehicle jump", &["VEH_JUMP"]),
+    (1, "Aircraft nose down", &["@PITCH_DOWN"]),
+    (1, "Aircraft nose up", &["@PITCH_UP"]),
+    (1, "Aircraft roll left", &["@ROLL_LEFT"]),
+    (1, "Aircraft roll right", &["@ROLL_RIGHT"]),
+    (1, "Aircraft power up", &["VEH_FLY_THROTTLE_UP", "VEH_PLANE_THROTTLE_UP"]),
+    (1, "Aircraft power down", &["VEH_FLY_THROTTLE_DOWN", "VEH_PLANE_THROTTLE_DOWN"]),
     (1, "Aircraft rudder left", &["VEH_FLY_YAW_LEFT", "VEH_PLANE_YAW_LEFT"]),
     (1, "Aircraft rudder right", &["VEH_FLY_YAW_RIGHT", "VEH_PLANE_YAW_RIGHT"]),
     (2, "Map", &["MAP"]),
@@ -165,6 +172,8 @@ pub(crate) struct Act {
 
 #[derive(Default)]
 pub(crate) struct HotkeyState {
+    /// TrueKeys is installed: its keyboard page has the mouse settings, the list leaves them out.
+    pub own_mouse: bool,
     pub group: usize,
     pub page: usize,
     pub selected: Option<usize>,
@@ -225,9 +234,14 @@ pub(crate) fn native(text: &str) -> Vec<(String, Vec<String>)> {
     let Some((a, b)) = section(&lines, "native") else {
         return vec![];
     };
+    let flight = section(&lines, "heli").or_else(|| section(&lines, "plane"));
+    let axes = flight.into_iter().flat_map(|(start, end)| &lines[start..end])
+        .filter_map(|l| binding(l))
+        .filter(|(_, words, _)| words.iter().any(|w| flight_axis(w)));
     lines[a..b]
         .iter()
         .filter_map(|l| binding(l))
+        .chain(axes)
         .filter(|(k, _, _)| !helper(k))
         .map(|(k, w, _)| (k, w))
         .collect()
@@ -421,11 +435,28 @@ fn layered_use(word: &str) -> Option<&'static str> {
 
 /// Moves `tokens` to `key` in `[native]`: off every real key they are on (a line left with no
 /// action goes), onto `key`'s first line (or a new line at the section's end).
+fn flight_axis(word: &str) -> bool {
+    matches!(word, "@PITCH_DOWN" | "@PITCH_UP" | "@ROLL_LEFT" | "@ROLL_RIGHT")
+}
+
 pub(crate) fn rebind(text: &str, tokens: &[String], key: &str) -> Result<String> {
+    if tokens.len() == 1 && flight_axis(&tokens[0]) {
+        let mut result = text.to_owned();
+        for name in ["heli", "plane"] {
+            if section(&result.lines().collect::<Vec<_>>(), name).is_some() {
+                result = rebind_section(&result, tokens, key, name)?;
+            }
+        }
+        return Ok(result);
+    }
+    rebind_section(text, tokens, key, "native")
+}
+
+fn rebind_section(text: &str, tokens: &[String], key: &str, name: &str) -> Result<String> {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let (a, b) = section(&refs, "native").context("truekeys.ini has no [native] section")?;
+    let (a, b) = section(&refs, name).context("truekeys.ini has no such section")?;
     ensure!(!helper(key), "{key} is one of truekeys' helper keys");
     let mut drop = vec![];
     for i in a..b {
@@ -463,7 +494,7 @@ pub(crate) fn rebind(text: &str, tokens: &[String], key: &str) -> Result<String>
             }
             lines.insert(
                 at,
-                format_line(key, tokens, "# set in Huatweni's Launcher"),
+                format_line(key, tokens, "# set in Huatweni Launcher"),
             );
         }
     }
@@ -663,7 +694,7 @@ impl AppState {
         self.hk.problem = None;
         self.hk.text = None;
         let Some(dir) = self.hk_dir() else {
-            self.hk.problem = Some("Choose your game folder first (Home → Library).".into());
+            self.hk.problem = Some("Choose your game folder first (Settings, Tools).".into());
             return;
         };
         match std::fs::read_to_string(dir.join(FILE)) {
@@ -688,7 +719,7 @@ impl AppState {
         Ok(())
     }
     /// truekeys' file, where it is installed and not switched off.
-    fn keys_file(&self) -> Option<PathBuf> {
+    pub(super) fn keys_file(&self) -> Option<PathBuf> {
         let off = self.cfg.overrides.get("LARP_TRUEKEYS").is_some_and(|v| v.trim() == "0");
         let dir = self.hk_dir().filter(|dir| !off && dir.join("amd_fidelityfx_loader_xbox_original.dll").is_file())?;
         Some(dir.join(FILE)).filter(|path| path.is_file())
@@ -944,12 +975,12 @@ impl AppState {
         if let Some(problem) = self.hk.problem.clone() {
             let r = Rect::new(x + 48., y + 160., 1184., 80.);
             boxy(p, r, PANEL);
-            label(p, &problem, r.x + 24., r.y + 48., 18., PINK);
+            label(p, &problem, r.x + 24., r.y + 48., 18., AMBER);
             return;
         }
         // The mouse: truekeys' speeds and invert Y, live like the keys.
         let strip = Rect::new(x + 48., y + 144., 1184., 44.);
-        p.rect(strip, PANEL.alpha(0.7), 10.);
+        kit::plate(p, strip, 12., 6.);
         label(p, "SENSITIVITY", strip.x + 16., strip.y + 28., 12., SUB.alpha(0.8));
         let text = self.hk.text.clone().unwrap_or_default();
         let mut mx = strip.x + 124.;
@@ -958,7 +989,7 @@ impl AppState {
             p.text(name, mx, strip.y + 28., small(14.), WHITE, false);
             let bx = mx + 70.;
             self.button(p, HK_MOUSE + 2 * i as u32, Rect::new(bx, strip.y + 6., 32., 32.), "−", false);
-            p.text_center(&format!("{value:.2}"), bx + 66., strip.y + 28., small(15.), CYAN);
+            p.text_center(&format!("{value:.2}"), bx + 66., strip.y + 28., small(15.), WHITE);
             self.button(p, HK_MOUSE + 2 * i as u32 + 1, Rect::new(bx + 100., strip.y + 6., 32., 32.), "+", false);
             mx = bx + 144.;
         }
@@ -994,30 +1025,39 @@ impl AppState {
             let is_sel = sel_key.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(c.name));
             let is_info = self.hk.info.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(c.name));
             let is_used = used.contains(&lower);
-            let fill = if is_sel {
-                PINK
-            } else if self.highlighted(id) {
-                Rgba::hex(0x232c4a)
-            } else if is_used {
-                Rgba::hex(0x15303c)
-            } else {
-                PANEL
-            };
-            p.rect(r, fill, 8.);
+            // Keycaps: a face on its base, the used ones lit, the chosen one bright.
+            let h = kit::ease(self.hover_t(id));
+            let down = self.press_t(id);
+            let face = Rect::new(r.x + 1.5, r.y - h + 2. * down, r.w - 3., r.h - 4.);
+            if is_sel || h > 0.01 {
+                kit::halo(p, face, 7., kit::ACCENT.alpha(if is_sel { 0.35 } else { 0.2 * h }), 7.);
+            }
+            p.rect(r, kit::SURFACE_HI, 8.);
+            p.rect(r, kit::SHADE.alpha(0.5), 8.);
+            p.rect(face, kit::SURFACE, 7.);
+            if is_sel {
+                p.rect(face, CYAN, 7.);
+            } else if is_used || h > 0.01 {
+                p.rect(face, CYAN.alpha(if is_used { 0.22 } else { 0. } + 0.12 * h), 7.);
+            }
             p.border(
-                r,
+                face,
                 if is_info {
                     WHITE
-                } else if is_used && !is_sel {
-                    CYAN.alpha(0.55)
+                } else if is_used || h > 0.3 {
+                    CYAN.alpha(0.65)
                 } else {
-                    LINE
+                    LINE.alpha(0.7)
                 },
                 if is_info { 1.5 } else { 1. },
-                8.,
+                7.,
                 None,
             );
-            let size = if c.cap.chars().count() > 3 { 11.5 } else { 14. };
+            let r = face;
+            let mut size = if c.cap.chars().count() > 3 { 11.5 } else { 14. };
+            while size > 8. && p.measure(c.cap, small(size), false) > r.w - 5. {
+                size -= 0.5;
+            }
             p.text_center(
                 c.cap,
                 r.x + r.w * 0.5,
@@ -1026,18 +1066,18 @@ impl AppState {
                 if is_sel {
                     DARK
                 } else if is_used {
-                    CYAN
+                    WHITE
                 } else {
                     SUB
                 },
             );
             p.hit(id, Part::Button, r);
-            self.mark(p, id, r);
+            self.ring(p, id, r);
         }
         label(p, "MOUSE", kx + 23. * u, ky + 0.62 * u, 13., SUB.alpha(0.7));
         // The line under the keyboard: what is selected, or what a clicked key does.
         let info_r = Rect::new(x + 48., y + 466., 1184., 36.);
-        p.rect(info_r, PANEL.alpha(0.7), 10.);
+        kit::plate(p, info_r, 11., 5.);
         let info = if let Some(i) = selected {
             let a = &acts[i];
             format!(
@@ -1095,31 +1135,24 @@ impl AppState {
             let r = Rect::new(gx + col * (cw + 4.), gy + (slot % PER_COLUMN) as f32 * (rh + 4.), cw, rh);
             let id = HK_ACT + slot as u32;
             let on = selected == Some(i);
-            p.rect(
-                r,
-                if on {
-                    Rgba::hex(0x14353e)
-                } else if self.highlighted(id) {
-                    Rgba::hex(0x232c4a)
-                } else {
-                    PANEL.alpha(0.85)
-                },
-                8.,
-            );
-            if on {
-                p.border(r, CYAN, 1.5, 8., None);
+            let h = kit::ease(self.hover_t(id));
+            p.rect(r, kit::SURFACE.alpha(0.85), 9.);
+            if on || h > 0.01 {
+                let a = if on { 0.45 } else { 0.28 * h };
+                p.rect(r, CYAN.alpha(a * 0.5), 9.);
             }
+            p.border(r, if on { CYAN } else { LINE.alpha(0.5 + 0.5 * h) }, if on { 1.5 } else { 1. }, 9., None);
             let key = key_of(&binds, &a.tokens);
             let cap = key.as_deref().map(cap_of).unwrap_or("—").to_string();
             let kw = (p.measure(&cap, small(13.), false) + 18.).max(34.);
             let name = fit(p, &a.label, cw - kw - 30., 15.);
             p.text(&name, r.x + 12., r.y + 22., small(15.), WHITE, false);
             let kr = Rect::new(r.right() - kw - 6., r.y + 4., kw, rh - 8.);
-            p.rect(kr, if on { PINK } else { Rgba::hex(0x0a0d1a) }, 6.);
+            p.rect(kr, if on { CYAN } else { kit::BG }, 6.);
             p.border(kr, LINE, 1., 6., None);
-            p.text_center(&cap, kr.x + kw * 0.5, kr.y + 16., small(13.), if on { DARK } else { CYAN });
+            p.text_center(&cap, kr.x + kw * 0.5, kr.y + 16., small(13.), if on { DARK } else { WHITE });
             p.hit(id, Part::Button, r);
-            self.mark(p, id, r);
+            self.ring(p, id, r);
         }
         if pages > 1 {
             let by = info_r.y + 3.;
@@ -1186,7 +1219,7 @@ mod tests {
     fn moves_an_action_to_an_empty_key() {
         let out = rebind(INI, &toks(&["JUMP"]), "J").unwrap();
         assert!(!out.contains("Space = JUMP"));
-        assert!(out.contains("J = JUMP   # set in Huatweni's Launcher\r\n\r\n[foot]"));
+        assert!(out.contains("J = JUMP   # set in Huatweni Launcher\r\n\r\n[foot]"));
         assert!(out.ends_with("\r\n"));
     }
 
@@ -1241,6 +1274,8 @@ mod tests {
             let tokens: Vec<String> = CURATED.iter().find(|(_, l, _)| *l == label).unwrap().2.iter().map(|s| s.to_string()).collect();
             key_of(&native(t), &tokens)
         };
+        // (The player's own keys are no layout: from the standard one, there and back.)
+        let text = apply_layout(&text, LAYOUTS[0].1).unwrap_or(text);
         let gta = apply_layout(&text, LAYOUTS[1].1).unwrap();
         assert_eq!(get(&gta, "Horn").as_deref(), Some("E"));
         assert_eq!(get(&gta, "Phone").as_deref(), Some("Up"));
@@ -1419,4 +1454,13 @@ fn keyboard_controls_never_overlap() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn flight_edit_stays_in_aircraft() {
+    let source = "[native]\nW = VEH_FLY_THROTTLE_UP\n[boat : vehicle]\nNum4 = STEER\n[heli : vehicle]\nNum4 = @ROLL_LEFT\n[plane : vehicle]\nNum4 = @ROLL_LEFT\n";
+    let moved = rebind(source, &["@ROLL_LEFT".into()], "Num1").unwrap();
+    assert_eq!(moved.matches("Num1 = @ROLL_LEFT").count(), 2);
+    assert!(moved.contains("Num4 = STEER"));
+    assert!(native(&moved).iter().any(|(key, words)| key == "Num1" && words == &["@ROLL_LEFT"]));
 }

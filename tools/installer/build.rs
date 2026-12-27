@@ -5,8 +5,8 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="2.1.4.0" processorArchitecture="amd64" name="Huatweni.Launcher.Setup" type="win32"/>
-  <description>Huatweni's Launcher Setup</description>
+  <assemblyIdentity version="@VERSION4@" processorArchitecture="amd64" name="Huatweni.Launcher.Setup" type="win32"/>
+  <description>Huatweni Launcher Setup</description>
   <dependency><dependentAssembly>
     <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
   </dependentAssembly></dependency>
@@ -33,7 +33,7 @@ fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let icon = root.join("../../launcher/apps/larp-launcher/assets/huatweni.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
-    fs::write(out.join("setup.manifest"), MANIFEST).unwrap();
+
     let mut rc = String::from("1 24 \"setup.manifest\"\n");
     if icon.is_file() {
         fs::copy(&icon, out.join("setup.ico")).unwrap();
@@ -42,6 +42,7 @@ fn main() {
     let ver = env::var("CARGO_PKG_VERSION").unwrap();
     let parts: Vec<&str> = ver.split('-').next().unwrap().split('.').collect();
     let comma = format!("{},{},{},0", parts[0], parts[1], parts.get(2).unwrap_or(&"0"));
+    fs::write(out.join("setup.manifest"), MANIFEST.replace("@VERSION4@", &comma.replace(',', "."))).unwrap();
     rc.push_str(&format!(
         r#"1 VERSIONINFO
 FILEVERSION {comma}
@@ -54,9 +55,9 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "Huatweni\0"
-      VALUE "FileDescription", "Huatweni's Launcher Setup\0"
+      VALUE "FileDescription", "Huatweni Launcher Setup\0"
       VALUE "FileVersion", "{ver}\0"
-      VALUE "ProductName", "Huatweni's Launcher\0"
+      VALUE "ProductName", "Huatweni Launcher\0"
       VALUE "ProductVersion", "{ver}\0"
       VALUE "OriginalFilename", "huatweni-setup.exe\0"
     END

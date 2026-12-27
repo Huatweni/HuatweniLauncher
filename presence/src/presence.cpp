@@ -1,8 +1,8 @@
-// Huatweni Presence: Discord Rich Presence for GTA VI under Huatweni's Launcher.
+// Huatweni Presence: Discord Rich Presence for GTA VI under Huatweni Launcher.
 //
 // A ViceHook plugin (mods\HuatweniPresence.asi). Its script reads the player's state once a second (what they are
 // doing, the nearest named place) and a background thread sends it to the Discord client over its local IPC pipe.
-// Settings: mods\HuatweniPresence.ini. Log: mods\HuatweniPresence.log.
+// Settings: mods\HuatweniPresence.ini. Logs follow the launcher's data folder.
 #include <windows.h>
 
 #include <atomic>
@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -46,10 +47,21 @@ const long long g_started = static_cast<long long>(std::time(nullptr));
 
 // --- small helpers ---------------------------------------------------------------------------------------------
 
+// Use the data path passed to the game, including portable/test installs.
+std::filesystem::path launcherHome() {
+    wchar_t data[32768];
+    const auto len = GetEnvironmentVariableW(L"LARP_DATA_DIR", data, 32768);
+    if (!len || len >= 32768) return {};
+    std::filesystem::path path(data);
+    return path.is_absolute() && path.filename() == L"data" ? path.parent_path() : std::filesystem::path{};
+}
+
 void logLine(const char* fmt, ...) {
     static std::mutex m;
     std::lock_guard<std::mutex> g(m);
-    FILE* f = _wfopen((g_dir + L"HuatweniPresence.log").c_str(), L"a");
+    const auto home = launcherHome();
+    const auto dir = home.empty() ? std::filesystem::path(g_dir) : home / L"logs";
+    FILE* f = _wfopen((dir / L"HuatweniPresence.log").c_str(), L"a");
     if (!f) return;
     SYSTEMTIME t;
     GetLocalTime(&t);
@@ -183,6 +195,19 @@ void ipcThread() {
     if (g_cfg.clientId.empty()) {
         logLine("no client_id in HuatweniPresence.ini: Discord presence is off");
         return;
+    }
+    // Only public application metadata. Never cache the Discord handshake,
+    // a user account, in-game activity or location.
+    if (const auto home = launcherHome(); !home.empty()) {
+        const auto cache = home / L"discord-rpc-cache.json";
+        const auto tmp = home / (L"discord-" + std::to_wstring(GetCurrentProcessId()) + L".tmp");
+        if (FILE* f = _wfopen(tmp.c_str(), L"wb")) {
+            int n = fprintf(f, R"({"clientId":"%s","largeImage":"%s","largeText":"%s"})",
+                jsonEscape(g_cfg.clientId).c_str(), jsonEscape(g_cfg.largeImage).c_str(),
+                jsonEscape(g_cfg.largeText).c_str());
+            if (fclose(f) != 0 || n < 0 || !MoveFileExW(tmp.c_str(), cache.c_str(), MOVEFILE_REPLACE_EXISTING))
+                DeleteFileW(tmp.c_str());
+        }
     }
     unsigned nonce = 0;
     bool warned = false;

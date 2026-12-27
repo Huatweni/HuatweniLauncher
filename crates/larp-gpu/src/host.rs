@@ -2178,6 +2178,14 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
     }
 }
 
+/// The swap chain's `Present`, told to the hold of the game's ticks ([`crate::tickhold`]) with how long it stood.
+fn followed_present<R>(present: impl FnOnce() -> R) -> R {
+    let called = std::time::Instant::now();
+    let result = present();
+    crate::tickhold::blocked(crate::reflex::presenting(), called.elapsed().as_micros() as u64);
+    result
+}
+
 /// Presents sent ahead ([`late`]), since the last frame-rate line: how many
 /// earlier ones the card had not finished at each, how long the swap
 /// chain's `Present` took, and how long after that call the present's own
@@ -7999,6 +8007,8 @@ struct Flight {
     layers: Vec<crate::cardzones::Layer>,
     /// As [`Sent`]'s.
     sent_at: crate::cardzones::Sending,
+    /// When it was sent, for the hold of the game's ticks ([`crate::tickhold`]).
+    at: std::time::Instant,
 }
 
 impl Flight {
@@ -13706,6 +13716,10 @@ impl Host {
             match item {
                 Late::Run(mut flight) => {
                     last = flight.number;
+                    // The other queue's work is not what a frame waits in line behind.
+                    if flight.queue == crate::queues::GRAPHICS {
+                        crate::tickhold::landed(flight.number, flight.at, landing);
+                    }
                     for (run, &i) in flight.order.iter().enumerate() {
                         crate::cardzones::layers_landed(&mut flight.layers, run, flight.sent_at);
                         read_backs(flight.lists[i].host());
@@ -14745,6 +14759,7 @@ impl Host {
                 touch: sent.touch,
                 layers: sent.layers,
                 sent_at: sent.sent_at,
+                at: std::time::Instant::now(),
             })));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes, mark)| Late::Write(at, what, bytes, mark, None)));
             *flying >= LATE_MOST
@@ -14884,6 +14899,7 @@ impl Host {
                 touch: sent.touch,
                 layers: sent.layers,
                 sent_at: sent.sent_at,
+                at: std::time::Instant::now(),
             })));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes, mark)| Late::Write(at, what, bytes, mark, None)));
         }
@@ -23106,7 +23122,9 @@ impl Host {
                 [own.0, own.1],
                 [width, height],
                 format,
-                shots.now,
+                // A user picture needs the real composited frame. Step the
+                // direct generator aside once, but keep the GPU copy async.
+                shots.now || shots.picture(),
                 (shots.bundle_gen, shots.bundle_slot),
                 frame,
             )
@@ -23250,21 +23268,7 @@ impl Host {
                     }
                 })
                 .flatten();
-            let final_shot = shots
-                .shown()
-                .then(|| {
-                    if drawn {
-                        if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
-                            to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                        }
-                        crate::capture::read_back(&self.device, list, &back)
-                    } else {
-                        crate::capture::read_back(&self.device, list, texture)
-                    }
-                })
-                .flatten();
-            let burst_copy = shots
-                .bundle_burst()
+            let mut burst_copy = (shots.bundle_burst() && !shots.picture())
                 .then(|| {
                     if drawn {
                         if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
@@ -23285,6 +23289,12 @@ impl Host {
                 if crate::overlay::shown() { crate::overlay::record(self, list, &back, format, width, height) } else { None };
             let tracked = crate::overlay::ingame::BackBuffer { resource: &back, hdr: crate::hdr::hdr_active(), format, width, height, state };
             let ingame = crate::overlay::ingame::record(self, list, tracked, crate::overlay::ingame::Queue::Graphics);
+            // Both overlay recorders restore the incoming state. The back
+            // buffer now includes the game's planes and our visible panels.
+            if shots.picture() {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                burst_copy = crate::bug_bundle::record_burst_copy(&self.device, list, &back);
+            }
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
@@ -23302,6 +23312,7 @@ impl Host {
                 Some(i) => {
                     let flown = self.execute_own(copy);
                     p.ahead[i].1 = flown;
+                    crate::tickhold::presented(crate::reflex::presenting(), flown);
                     flown
                 }
                 None => {
@@ -23322,9 +23333,6 @@ impl Host {
             }
             if let Some((buffer, footprint)) = hdr_shot {
                 crate::hdrshot::take(&buffer, &footprint);
-            }
-            if let Some((buffer, footprint)) = final_shot {
-                crate::hdrshot::take_final(&buffer, &footprint, shots);
             }
             if let Some(copy) = burst_copy {
                 crate::bug_bundle::submit_burst_frame(
@@ -23376,6 +23384,9 @@ impl Host {
                 let (sync_interval, flags) = present_sync_and_flags(generating);
                 let held = present_vblanks(p.hwnd, generating || xefg);
                 let sync_interval = vblanks::effective_sync(sync_interval, held);
+                if sync_interval != 0 {
+                    crate::tickhold::synced_to(crate::pacing::refresh());
+                }
                 let ready = gate.and_then(|g| g.wait(
                     !generating && !xefg && frame_generation_off() && !crate::reflex::active_reflex_cap_pacing(),
                 ));
@@ -23386,7 +23397,7 @@ impl Host {
                     });
                     if copied {
                         larp_core::flight::note_present_call();
-                        let hr = turn.present_swap_chain(|| p.swap_chain.Present(sync_interval, flags));
+                        let hr = turn.present_swap_chain(|| followed_present(|| p.swap_chain.Present(sync_interval, flags)));
                         let accepted = presented(hr);
                         turn.presented();
                         accepted
@@ -23396,7 +23407,7 @@ impl Host {
                     }
                 } else {
                     larp_core::flight::note_present_call();
-                    let hr = self.with_present(|| p.swap_chain.Present(sync_interval, flags));
+                    let hr = self.with_present(|| followed_present(|| p.swap_chain.Present(sync_interval, flags)));
                     presented(hr)
                 };
                 if let (Some(gate), Some(ready)) = (gate, ready) {
@@ -26549,6 +26560,7 @@ impl MeterReport {
             tracing::info!("{}", card_memory_line(groups));
         }
         crate::reflex::line();
+        crate::tickhold::line();
         crate::cardzones::report();
         crate::shadow::memory_line();
         crate::descriptor::log_read_record_stats(false);

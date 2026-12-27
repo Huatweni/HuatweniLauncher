@@ -2,7 +2,7 @@
 //! It is opened only once the START screen is gone, and takes all input while it is up.
 
 use super::kit::{Ink, SURFACE, Size, TEXT, Tone, bold, tok};
-use super::paint::{BASE, CANVAS_H, LINE, SUB, canvas};
+use super::paint::{BASE, CANVAS_H, SUB, canvas};
 use super::*;
 
 const UPDATE: u32 = 0x5550_4401;
@@ -44,8 +44,8 @@ impl AppState {
 
     fn close_update_panel(&mut self) {
         self.update_panel = None;
-        // A different size makes the next page paint its plain background again.
-        self.backdrop = Image::new(0, 0);
+        // Makes the next page paint its own background again.
+        self.backdrop_theme.clear();
         self.hover = None;
         self.down = None;
         self.reset_focus();
@@ -56,7 +56,7 @@ impl AppState {
         let key = (spec.width, spec.height, self.cfg.ui.ui_theme.clone());
         if self.update_panel.as_ref().is_some_and(|u| u.shot.as_ref() != Some(&key)) {
             // Draw the page as it is, keep a picture of it, and blur that.
-            self.backdrop = Image::new(0, 0);
+            self.backdrop_theme.clear();
             self.paint_page(spec)?;
             let shot = self.software();
             self.backdrop = blurred(&shot);
@@ -84,19 +84,18 @@ impl AppState {
         packet.reset(spec, self.seq);
         let mut p = Painter::new(&mut packet, &mut text);
         p.s = s;
+        p.set_wide_font(true);
         p.begin_slot(SLOT_MIDDLE);
         let (fw, fh) = (spec.width as f32 / s, spec.height as f32 / s);
         p.rect(Rect::new(0., 0., fw, fh), BASE.alpha(0.55), 0.);
         let (w, h) = (560., 340_f32.min(CANVAS_H));
         let lift = self.spring(902, 18., 0., SPRING_PAGE);
         let card = Rect::new((fw - w) / 2., (fh - h) / 2. + lift, w, h);
-        p.rect(Rect::new(card.x, card.y + 10., card.w, card.h), BASE.alpha(0.5), 18.);
-        p.rect(card, SURFACE, 18.);
-        p.border(card, LINE, 1.5, 18., None);
+        super::kit::plate(&mut p, card, 20., 24.);
         let cx = card.x + card.w / 2.;
         p.text_center("Update available", cx, card.y + 58., bold(26.), TEXT);
         p.text_center(
-            &format!("Huatweni's Launcher {version}"),
+            &format!("Huatweni Launcher {version}"),
             cx,
             card.y + 96.,
             bold(16.),
@@ -129,6 +128,7 @@ impl AppState {
             let r = [update, later, skip][selected];
             self.mark(&mut p, self.focus, r);
         }
+        self.frame(&mut p, fw, fh);
         let hint = "Esc: ask again next time";
         let width = p.measure(hint, tok(Size::Small), false);
         self.text(&mut p, hint, cx - width / 2., card.bottom() - 14., Size::Small, Ink::Mute);
@@ -332,7 +332,7 @@ mod tests {
         assert!(app.splash.is_none());
         assert_eq!(app.update_offer(), Some("9.9.9"));
         frame(&mut app)?;
-        assert!(app.hits.iter().all(|h| BUTTONS.iter().any(|(id, _)| *id == h.node)));
+        assert!(app.hits.iter().all(|h| BUTTONS.iter().any(|(id, _)| *id == h.node) || (shell::WIN_MIN..=shell::WIN_CLOSE).contains(&h.node)));
         // A held Enter does not answer at once, and tab buttons do nothing.
         app.input(Input::Key(13))?;
         app.input(Input::Pad(512))?;
@@ -342,7 +342,7 @@ mod tests {
         assert!(app.update_offer().is_none());
         assert!(app.update.is_some(), "Later keeps the offer");
         frame(&mut app)?;
-        assert!(app.backdrop.rgba.chunks_exact(4).all(|p| p == [16, 14, 32, 255]));
+        assert_eq!(app.backdrop_theme, app.cfg.ui.ui_theme, "the page has its own background again");
         Ok(())
     }
 

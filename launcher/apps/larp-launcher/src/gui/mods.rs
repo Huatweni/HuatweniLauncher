@@ -171,7 +171,7 @@ impl AppState {
             }
             let state = self.mods.states[i];
             match state {
-                State::Available => self.btn_on(p, id, action, "Install", Tone::Primary, SURFACE),
+                State::Available => self.btn_on(p, id, action, "Install", Tone::Main, SURFACE),
                 State::External => self.text(
                     p,
                     "Local installation",

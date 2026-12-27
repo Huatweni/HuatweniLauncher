@@ -441,13 +441,15 @@ pub fn clamp_match_monitor(screen: &str, series_s: bool) -> String {
         (1664, 936, "1664x936"),
         (1280, 720, "1280x720"),
     ];
-    let is_16_10_mode = w * 10 == h * 16;
+    let is_16_10_mode = u64::from(w) * 10 == u64::from(h) * 16;
     let is_native_16_10 = matches!((w, h), (1920, 1200) | (2560, 1600));
     if !series_s && is_native_16_10 {
         return format!("{w}x{h}");
     }
-    let is_uw = w * 9 > h * 16;
-    if is_16_10_mode || (series_s && is_uw) {
+    let (wide, tall) = (u64::from(w) * 9, u64::from(h) * 16);
+    let is_uw = wide > tall;
+    let nearly_16_9 = wide != tall && wide.abs_diff(tall) * 100 < tall;
+    if is_16_10_mode || nearly_16_9 || (series_s && is_uw) {
         let cap_w = if series_s && is_uw { w.min(2560) } else { w };
         let cap_h = if series_s && is_uw { h.min(1440) } else { h };
         if let Some(&(_, _, mode)) = STANDARD_16_9
@@ -459,6 +461,16 @@ pub fn clamp_match_monitor(screen: &str, series_s: bool) -> String {
         return "1280x720".to_string();
     }
     format!("{w}x{h}")
+}
+
+#[test]
+fn nearly_widescreen_panels_choose_a_supported_mode() {
+    for s in [false, true] {
+        assert_eq!(clamp_match_monitor("1366x768", s), "1280x720");
+        assert_eq!(clamp_match_monitor("1921x1080", s), "1920x1080");
+        assert_eq!(clamp_match_monitor("1920x1080", s), "1920x1080");
+    }
+    assert_eq!(clamp_match_monitor("3440x1440", false), "3440x1440");
 }
 
 /// The configured resolution after applying the monitor and console constraints.
@@ -1187,7 +1199,31 @@ pub fn resolved_cache_dir(
     managed_cache_dir(root, cfg, local_app_data)
 }
 
+/// The shader cache beside the settings and saves. What an older version made stays in use until it has been taken along.
 fn managed_cache_dir(root: &Path, cfg: &LmbConfig, local_app_data: Option<&Path>) -> PathBuf {
+    let before = cache_dir_before(root, cfg, local_app_data);
+    let home = crate::saves::home::home(root);
+    if home == root {
+        return before;
+    }
+    cache_at_home(&home, cfg, before)
+}
+
+fn cache_at_home(home: &Path, cfg: &LmbConfig, before: PathBuf) -> PathBuf {
+    let slot = cfg.meta.cache_slot.trim();
+    let here = home.join(if valid_cache_epoch(slot) { format!("cache-{slot}") } else { "cache-v07".into() });
+    if !v06::has_pack(&here, true) && v06::has_pack(&before, true) { before } else { here }
+}
+
+#[test]
+fn a_cache_not_taken_along_yet_stays_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = LmbConfig::default();
+    let old = dir.path().join("old");
+    assert_eq!(cache_at_home(dir.path(), &cfg, old), dir.path().join("cache-v07"));
+}
+
+fn cache_dir_before(root: &Path, cfg: &LmbConfig, local_app_data: Option<&Path>) -> PathBuf {
     let slot = cfg.meta.cache_slot.trim();
     if valid_cache_epoch(slot) {
         let name = format!("cache-{slot}");
@@ -1291,7 +1327,7 @@ fn cleanable_cache(root: &Path, local_app_data: Option<&Path>, dir: &Path) -> bo
     named
         && dir
             .parent()
-            .is_some_and(|parent| parent == root || managed.as_deref() == Some(parent))
+            .is_some_and(|parent| parent == root || parent == crate::saves::home::home(root) || managed.as_deref() == Some(parent))
 }
 
 pub fn old_cache_dir(
@@ -1497,6 +1533,83 @@ pub const MUSIC_VOLUME: &str = "15";
 ///   `LARP_FRAME_WARP`, `LARP_DLSS_NR`, `LARP_MFG_UNLOCKER`, `LARP_CONTROLS`, `LARP_PROMPTS`,
 ///   or `LARP_DS_TRIGGERS` from normal `lmb.toml` settings so F10 stays 100% live and unlocked!
 /// - Only exports process bootstrap vars + explicit `[overrides]` (which ARE locking).
+/// Whether the player wants the longer view for plants, objects and shadows that Tequila does not have.
+pub fn extras(cfg: &LmbConfig) -> bool {
+    cfg.overrides.get("HUATWENI_EXTRAS").is_some_and(|v| v.trim() == "1")
+}
+
+/// Tequila moves the end of the grass with the view distance and leaves plants, lone objects and the sun's shadows to the game.
+fn tequila_distances(view: &str) -> [(&'static str, String); 5] {
+    let view = view.trim().parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(1.);
+    let grass = if view > 1. { view.min(4.).to_string() } else { "0".into() };
+    [
+        ("LARP_GRASS_DISTANCE", grass),
+        ("LARP_PLANT_DISTANCE", "0".into()),
+        ("LARP_PLANT_MODELS", "0".into()),
+        ("LARP_OBJECT_ALONE", "0".into()),
+        ("LARP_CSM_REACH", "0".into()),
+    ]
+}
+
+/// The standard engine's own changes to the picture that Tequila does not have: the sun's shadows held at the top level however busy
+/// the card is, softer lamp shadows, finer shade between things and calmer roads at night. Without the extras they are out.
+/// (Native has its own switch for them and does not take a 0 for a request.)
+const TEQUILA_PICTURE: [&str; 5] =
+    ["LARP_CSM_NO_HALFRES", "LARP_CSM_FULL_FRUSTUM", "LARP_LAMP_SHADOW_TAPS", "LARP_SHADE_TAPS", "LARP_ROAD_NORMALS"];
+
+/// Native without the extras runs Tequila's own code for all of these, and a number for one of them would put ours in: 0 does not.
+/// What the player set in `[overrides]` goes along.
+pub(crate) fn without_classic_distances(vars: &mut Map<String>, overrides: &Map<String>) {
+    let on = |of: &Map<String>| of.iter().any(|(k, v)| k.trim().eq_ignore_ascii_case("HUATWENI_EXTRAS") && v.trim() == "1");
+    if on(vars) || on(overrides) {
+        return;
+    }
+    for (name, _) in tequila_distances("1") {
+        if !overrides.keys().any(|k| k.trim().eq_ignore_ascii_case(name)) {
+            vars.insert(name.into(), "0".into());
+        }
+    }
+}
+
+#[test]
+fn native_gets_no_distances_nobody_asked_for() {
+    let sent = || tequila_distances("1.5").into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<Map<String>>();
+    let mut vars = sent();
+    without_classic_distances(&mut vars, &Map::new());
+    assert!(vars.len() == 5 && vars.values().all(|v| v == "0"));
+    let mut vars = sent();
+    without_classic_distances(&mut vars, &Map::from([("larp_csm_reach".to_owned(), "2".to_owned())]));
+    // (Its own value comes with the overrides. The others stay the game's own, not the defaults of ours.)
+    assert_eq!(vars["LARP_GRASS_DISTANCE"], "0");
+    let mut vars = sent();
+    without_classic_distances(&mut vars, &Map::from([("HUATWENI_EXTRAS".to_owned(), "1".to_owned())]));
+    assert_eq!(vars["LARP_GRASS_DISTANCE"], "1.5");
+}
+
+#[test]
+fn the_picture_is_tequilas_without_the_extras_and_an_override_stands() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cfg = LmbConfig::default();
+    let of = |cfg: &LmbConfig, name: &str| v07_env(root.path(), cfg, &Host::default()).unwrap().0.get(name).cloned();
+    assert!(TEQUILA_PICTURE.iter().all(|name| of(&cfg, name).as_deref() == Some("0")));
+    cfg.overrides.insert("LARP_CSM_NO_HALFRES".into(), "1".into());
+    assert_eq!(of(&cfg, "LARP_CSM_NO_HALFRES").as_deref(), Some("1"));
+    cfg.overrides.clear();
+    cfg.overrides.insert("HUATWENI_EXTRAS".into(), "1".into());
+    assert!(TEQUILA_PICTURE.iter().all(|name| of(&cfg, name).is_none()));
+}
+
+#[test]
+fn distances_are_the_games_own_without_the_extras() {
+    let of = |view: &str| tequila_distances(view).map(|(_, v)| v);
+    assert_eq!(of("1.50"), ["1.5", "0", "0", "0", "0"]);
+    assert_eq!(of("1.00")[0], "0");
+    let mut cfg = LmbConfig::default();
+    assert!(!extras(&cfg));
+    cfg.overrides.insert("HUATWENI_EXTRAS".into(), "1".into());
+    assert!(extras(&cfg));
+}
+
 pub fn v07_env(root: &Path, cfg: &LmbConfig, host: &Host) -> Result<(Map<String>, Vec<String>)> {
     let mut out = Map::new();
     let mut warnings = Vec::new();
@@ -1509,7 +1622,7 @@ pub fn v07_env(root: &Path, cfg: &LmbConfig, host: &Host) -> Result<(Map<String>
     );
     out.insert(
         "LARP_DATA_DIR".into(),
-        root.join("data").to_string_lossy().into_owned(),
+        crate::saves::home::home(root).join("data").to_string_lossy().into_owned(),
     );
 
     out.insert("LARP_LOADING_SONG_VOLUME".into(), MUSIC_VOLUME.into());
@@ -1639,6 +1752,16 @@ pub fn v07_env(root: &Path, cfg: &LmbConfig, host: &Host) -> Result<(Map<String>
             if let Some(cap) = crate::launch::vrr_rate(hz, &fg_map) {
                 out.insert("LARP_FRAME_RATE".into(), cap.to_string());
             }
+        }
+    }
+
+    // Distances as the game and Tequila have them; our longer ones with `HUATWENI_EXTRAS = "1"` or by a variable of their own.
+    if !extras(cfg) {
+        for (name, value) in tequila_distances(&cfg.graphics.view_distance) {
+            out.insert(name.into(), value);
+        }
+        for name in TEQUILA_PICTURE {
+            out.insert(name.into(), "0".into());
         }
     }
 

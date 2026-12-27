@@ -1,4 +1,4 @@
-use super::kit::{bold, hatch, primary_fill};
+use super::kit::{bold, primary_fill};
 use super::paint::{BASE, CYAN, DARK, SUB, WHITE};
 use super::*;
 
@@ -6,7 +6,7 @@ mod sound;
 
 // Seconds from the first splash frame until the glare runs over the title.
 fn glare_start() -> f32 {
-    total_chars() as f32 * STEP_MS as f32 / 1000. + 0.25
+    DRAW_MS as f32 / 1000. + total_chars() as f32 * STEP_MS as f32 / 1000. + 0.25
 }
 
 // The startup sound starts once, and not at all if the first glare is already over.
@@ -24,7 +24,7 @@ fn sound_starts_once_and_only_with_the_intro() {
     assert!(!first_sound(GLARE_EVERY + glare_start(), &mut false));
 }
 
-const TITLE: &str = "Huatweni's Launcher";
+const TITLE: &str = "HUATWENI LAUNCHER";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub(super) const START: u32 = 0x53544152;
 // Milliseconds per typed character (title, then version).
@@ -73,7 +73,7 @@ fn reveal_text(elapsed: Duration, reduced: bool) -> (&'static str, &'static str)
     let n = if reduced {
         total
     } else {
-        (elapsed.as_millis() / STEP_MS) as usize
+        (elapsed.as_millis().saturating_sub(DRAW_MS) / STEP_MS) as usize
     };
     let n = n.min(total);
     let title = &TITLE[..n.min(TITLE.len())];
@@ -86,8 +86,57 @@ fn fade_alpha(elapsed: Duration, reduced: bool) -> f32 {
     if reduced {
         return 1.0;
     }
-    let done = total_chars() as u128 * STEP_MS + HOLD_MS;
+    let done = DRAW_MS + total_chars() as u128 * STEP_MS + HOLD_MS;
     ease(elapsed.as_millis().saturating_sub(done) as f32 / FADE_MS as f32)
+}
+
+// The symbol uses the source mark's 622 by 604 coordinate space. Each
+// scanline is clipped to the V so the rising disc never covers its edges.
+const DRAW_MS: u128 = 1220;
+fn sunrise(p: &mut Painter, cx: f32, top: f32, size: f32, t: f32, opacity: f32) {
+    let s = size / 622.;
+    let rise = ease((t - 0.79) / 0.41);
+    let pivot = top + 158. * s;
+    let violet = Rgba::hex(0xc810ff);
+    let blue = Rgba::hex(0x4488ff);
+    let pink = Rgba::hex(0xff009f);
+    let gold = Rgba::hex(0xffa63f);
+    for i in (1..=12).rev() {
+        let r = size * (0.32 + i as f32 * 0.032);
+        p.rect(Rect::new(cx-r,pivot-r,r*2.,r*2.),pink.alpha(0.013*opacity*rise),r);
+    }
+    let rows = size.ceil() as usize;
+    for row in 0..rows {
+        let y = row as f32 / s;
+        let h = y - 355. * (1.-rise);
+        if !(0. ..357.).contains(&h) || (210. ..230.).contains(&h)
+            || (259. ..279.).contains(&h) || (308. ..329.).contains(&h) { continue; }
+        let radius = 196. * (1.-((h-167.)/167.).min(0.).powi(2)).max(0.).sqrt();
+        let half = radius.min(222.-(y-158.)*0.71);
+        if half > 0. {
+            p.rect(Rect::new(cx-half*s,top+row as f32,half*2.*s,1.1),
+                gold.mix_srgb(pink,(h/239.).min(1.)).alpha(opacity*rise),0.);
+        }
+    }
+    let pen = ease(t/0.93)*3.;
+    for layer in [1.,0.] {
+        for row in 0..(446.*s).ceil() as usize {
+            let f = row as f32 / (446.*s);
+            let hue = violet.mix_srgb(blue,f);
+            let color = hue.mix_srgb(Rgba::hex(0x230052),0.63*layer).alpha(opacity);
+            let y = pivot + row as f32 + 5.*layer;
+            let mut stroke = |left:f32,right:f32,at:f32| {
+                if right <= left || at > pen { return; }
+                let shine = (1.-(pen-at)*11.).max(0.)*(1.-layer)*(1.-ease(t-0.92));
+                p.rect(Rect::new(cx+left*s+2.*layer,y,(right-left)*s,1.15),
+                       color.mix_srgb(WHITE.alpha(opacity),shine),0.);
+            };
+            let edge = (311.*(1.-f)).max(0.);
+            stroke(-edge, (85.-edge).min(0.),f);
+            stroke((edge-85.).max(0.),if pen >= 2. {edge.min(241.)} else {edge},2.-f);
+            if pen >= 2. { stroke(241.,311.,2.+f); }
+        }
+    }
 }
 
 impl AppState {
@@ -123,33 +172,27 @@ impl AppState {
             splash.sound = sound::play(sound::file(&self.root, sound), t, rows::music_volume(&self.cfg));
         }
 
-        // Cinematic titles: letterbox bars slide in, the name types out in wide capitals over a
-        // rule that grows from the centre, a light sweeps across, then START fades up.
         let keep = 1.0 - out;
         let lift = -10. * out;
         let (cx, cy) = (width / 2., height / 2.);
         p.rect(Rect::new(0., 0., width, height), BASE.with_alpha((keep * 255.) as u8), 0.);
-        // Letterbox bars.
-        let bars = if reduced { 1.0 } else { ease(t / 0.6) } * (1.0 - out);
-        let bh = height * 0.11 * bars;
-        p.rect(Rect::new(0., 0., width, bh), Rgba::hex(0x000000).alpha(keep), 0.);
-        p.rect(Rect::new(0., height - bh, width, bh), Rgba::hex(0x000000).alpha(keep), 0.);
-
-        // Title in tracked capitals; the full width is measured first so nothing shifts.
-        let font = bold(46.);
-        let track = 9.;
+        let size = (height*0.365).min(width*0.46);
+        let y = cy - size*0.5 + 6. + lift;
+        sunrise(p, cx, y - 77., size, if reduced { 3. } else { t }, keep);
+        let font = bold(32_f32.min(width / 24.));
+        let track = 5_f32.min(width / 150.);
         let upper: Vec<String> = TITLE.chars().map(|c| c.to_uppercase().collect()).collect();
         let widths: Vec<f32> = upper.iter().map(|c| p.measure(c, font, false) + track).collect();
         let full: f32 = widths.iter().sum::<f32>() - track;
         let left = cx - full / 2.;
-        let base_y = cy - 18. + lift;
+        let base_y = y + size - 28.;
         let mut x = left;
         let mut glyphs = Vec::with_capacity(upper.len());
         for (i, c) in upper.iter().enumerate().take(title.len()) {
             // Each letter settles from slightly below as it is typed.
-            let age = if reduced { 1.0 } else { ((t * 1000. - (i as f32 * STEP_MS as f32)) / 160.).clamp(0., 1.) };
+            let age = if reduced { 1.0 } else { ((t * 1000. - DRAW_MS as f32 - (i as f32 * STEP_MS as f32)) / 160.).clamp(0., 1.) };
             let dy = (1. - ease(age)) * 6.;
-            p.text(c, x, base_y + dy, font, WHITE.alpha(keep * (0.35 + 0.33 * ease(age))), false);
+            p.text(c, x, base_y + dy, font, WHITE.alpha(keep * (0.35 + 0.65 * ease(age))), false);
             glyphs.push((c.as_str(), x));
             x += widths[i];
         }
@@ -176,7 +219,7 @@ impl AppState {
             } else {
                 (vx + 1., base_y + 37., 16.)
             };
-            if on {
+            if on && t >= DRAW_MS as f32 / 1000. {
                 p.rect(Rect::new(x, y, 3., h), WHITE, 1.);
             }
         } else if !reduced && !leaving {
@@ -195,16 +238,15 @@ impl AppState {
         if typing_done && alpha * 255. >= 1.0 {
             // START rises a few pixels into place while it fades in, and fades out with the rest.
             let a = alpha * keep;
-            let r = Rect::new(cx - 100., cy + 74. + (1.0 - alpha) * 12. + lift, 200., 50.);
+            let r = Rect::new(cx - 100., base_y + 74. + (1.0 - alpha) * 12., 200., 50.);
             // Pointing at START (or having it focused without a mouse) makes it glow.
             let glow = self.hover_t(START);
             let breath = if glow > 0.01 && !reduced { 0.85 + 0.15 * (t * 3.2).sin() } else { 1. };
             if a >= 0.999 {
                 primary_fill(p, r, glow * breath);
             } else {
-                p.slant(r, super::kit::lean(r.h), WHITE.alpha(a));
+                p.gradient(r, super::paint::GRAD.map(|c| c.alpha(a)), 90., 14.);
             }
-            hatch(p, r, DARK, 0.6, 0.14 * a);
             p.heavy = true;
             let label = "START";
             let w = p.measure(label, bold(17.), false) + 3. * 4.;
@@ -302,7 +344,7 @@ fn start_gates_input_and_preserves_destination() -> Result<()> {
         assert!(app.splash.is_some());
         app.cfg.ui.reduce_motion = true;
         smoke::frame(&mut app)?;
-        assert_eq!(app.hits.iter().count(), 1);
+        assert_eq!(app.hits.iter().filter(|h| h.node == START).count(), 1);
         if page == Page::Home {
             smoke::click(&mut app, START)?;
         } else {
@@ -357,11 +399,11 @@ fn animated_exit_reaches_the_page_for_every_input() -> Result<()> {
 #[test]
 fn title_reveal_is_timed_and_respects_reduced_motion() {
     assert_eq!(reveal_text(Duration::ZERO, false), ("", ""));
-    assert_eq!(reveal_text(Duration::from_millis(45 * 3), false), ("Hua", ""));
-    let typing_title = TITLE.len() as u128 * STEP_MS;
+    assert_eq!(reveal_text(Duration::from_millis(DRAW_MS as u64 + 45 * 3), false), ("HUA", ""));
+    let typing_title = DRAW_MS + TITLE.len() as u128 * STEP_MS;
     let (t, v) = reveal_text(Duration::from_millis((typing_title + 45 * 2) as u64), false);
     assert_eq!((t, v), (TITLE, &VERSION[..2]));
-    assert_eq!(reveal_text(Duration::from_secs(2), false), (TITLE, VERSION));
+    assert_eq!(reveal_text(Duration::from_secs(3), false), (TITLE, VERSION));
     assert_eq!(reveal_text(Duration::ZERO, true), (TITLE, VERSION));
 }
 

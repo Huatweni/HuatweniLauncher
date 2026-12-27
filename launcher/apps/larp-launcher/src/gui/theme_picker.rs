@@ -26,7 +26,7 @@ fn tint(color: Rgba, theme: &Palette) -> Rgba {
         BASE => theme.bg,
         ALERT => {
             return Rgba::hex(theme.surface)
-                .mix_srgb(Rgba::hex(theme.secondary), 0.12)
+                .mix_srgb(BAD, 0.16)
                 .with_alpha(color.a);
         }
         c if GRAD.contains(&c) => {
@@ -48,7 +48,9 @@ fn tint(color: Rgba, theme: &Palette) -> Rgba {
         {
             theme.raised
         }
-        c if c == Rgba::hex(0x5be49b) && theme.id == "light" => 0x13794d,
+        c if c == OK && theme.id == "light" => 0x13794d,
+        c if c == WARN && theme.id == "light" => 0x8a5200,
+        c if c == BAD && theme.id == "light" => 0xb8143c,
         _ => return color,
     };
     Rgba::hex(rgb).with_alpha(color.a)
@@ -69,7 +71,7 @@ pub(crate) fn grid_height() -> f32 {
 /// Colours inside a preview must not be recoloured by the active theme, so nudge any that
 /// happen to equal a paint token by one step.
 fn raw(c: u32) -> Rgba {
-    let tokens = [WHITE, SUB, CYAN, PINK, DARK, PANEL, LINE, BASE, ALERT, AMBER];
+    let tokens = [WHITE, SUB, CYAN, PINK, DARK, PANEL, LINE, BASE, ALERT];
     let mut v = Rgba::hex(c);
     if tokens.contains(&v) || GRAD.contains(&v) || v == SURFACE_HI || v == OK {
         v.b = v.b.wrapping_add(1);
@@ -149,9 +151,9 @@ impl AppState {
 
     /// The theme grid, `top` is where its header starts.
     pub(crate) fn theme_grid(&mut self, p: &mut Painter, x: f32, top: f32, w: f32) {
-        p.text("Look", x + 4., top + 26., bold(18.), TEXT, false);
+        p.text("Theme", x + 4., top + 26., bold(18.), TEXT, false);
         p.text(
-            "Pick a colour theme. Every theme is a small file in the themes folder — share them or drop new ones in.",
+            "Colours of the launcher, the counter and the menu in the game. Themes are small files you can share.",
             x + 4.,
             top + 48.,
             tok(Size::Small),
@@ -171,26 +173,14 @@ impl AppState {
         let name = palette(&self.cfg.ui.ui_theme).name;
         let custom = format!("Customize “{name}”");
         let cw1 = (p.measure(&custom, bold(14.), false) + 56.).min(330.);
-        self.btn(p, THEME_CUSTOM, Rect::new(x + 4., by, cw1, 40.), &custom, Tone::Primary);
+        self.btn(p, THEME_CUSTOM, Rect::new(x + 4., by, cw1, 40.), &custom, Tone::Main);
         self.btn(p, THEME_IMPORT, Rect::new(x + cw1 + 16., by, 200., 40.), "Import theme file…", Tone::Secondary);
         self.btn(p, THEME_FOLDER, Rect::new(x + cw1 + 228., by, 200., 40.), "Open themes folder", Tone::Ghost);
     }
 
     fn theme_card(&mut self, p: &mut Painter, id: u32, r: Rect, t: &Palette, on: bool) {
-        let h = self.hover_t(id);
-        let lift = -2. * h;
-        let r = Rect::new(r.x, r.y + lift, r.w, r.h);
-        p.rect(r, SURFACE, 10.);
-        p.border(
-            r,
-            if on { TEXT } else { LINE },
-            if on { 2. } else { 1. },
-            10.,
-            if on { Some((TEXT.alpha(0.16), 6.)) } else { None },
-        );
-        if h > 0.01 && !on {
-            p.border(r, TEXT_DIM.alpha(0.6 * h), 1., 10., None);
-        }
+        let hit = r;
+        let r = self.live_card(p, id, r, on);
         // The mini preview: a sidebar with three bars, two message bubbles and a colour strip.
         let pv = Rect::new(r.x + 10., r.y + 10., r.w - 20., 88.);
         p.rect(pv, raw(t.bg), 6.);
@@ -224,11 +214,11 @@ impl AppState {
         p.text(&blurb, r.x + 12., r.y + 140., tok(Size::Small), TEXT_MUTE, false);
         if on {
             let d = Rect::new(r.right() - 34., r.y + 16., 18., 18.);
-            p.rect(d, TEXT, 8.);
+            p.rect(d, ACCENT, 9.);
             p.check(d.x + 4., d.y + 4., 10., ON_ACCENT);
         }
-        p.hit(id, Part::Button, r);
-        self.ring(p, id, r);
+        // Over the preview's own shapes, so that the whole card stays one button.
+        self.ring(p, id, hit);
     }
 }
 

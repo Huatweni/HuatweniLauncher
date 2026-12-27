@@ -30,7 +30,7 @@ pub const VRAM_AMBER: f32 = 0.85;
 pub const VRAM_CORAL: f32 = 0.93;
 /// The HUD glass: the v0.6.3 look, tinted deep enough that white text keeps
 /// 4.5:1 over a 1000-nit HDR sky.
-pub const HUD_GLASS: Rgba = Rgba::hex(0x07141A).with_alpha(252);
+pub const HUD_GLASS: Rgba = Rgba::hex(0x0d0714).with_alpha(252);
 const PAD_CHORD: &str = " / Start+Select";
 const PAD: f32 = 28.0;
 const FOOTER_H: f32 = 60.0;
@@ -42,7 +42,7 @@ const BUTTON_W: f32 = 118.0;
 pub const FULL_MENU_LABEL: &str = "Full Menu";
 pub const EXIT_GAME_LABEL: &str = "Exit Game";
 const FOOTER_TYPE: TypeToken = TypeToken {
-    size: 15.0,
+    size: 13.0,
     line: 20.0,
     semibold: true,
 };
@@ -231,6 +231,8 @@ pub fn overlay_with(
     extras: &Extras,
 ) {
     p.set_screen_origin();
+    // Names, buttons and figures in the lettering of the logo, as in the launcher.
+    p.set_wide_font(true);
     let fw = p.full_w();
     let boot = v.prewarm.filter(|w| w.look == PrewarmLook::Boot && w.level > VISIBLE);
     let banner = v.prewarm.filter(|w| w.look == PrewarmLook::Banner && w.level > VISIBLE);
@@ -268,6 +270,7 @@ pub fn overlay_with(
             achievement_toast(p, v, notice, lane, 0.0, other_top);
         }
     }
+    p.set_wide_font(false);
     p.set_opacity(1.0);
 }
 
@@ -294,7 +297,7 @@ fn sheet(p: &mut Painter, v: &View, achievements: Option<&AchievementsSnapshot>,
     // The glass pass dims its backdrop even for light themes. Tint the surface separately.
     p.glass(win, OBSIDIAN, [radius; 4], 0.08);
     p.rect(win, OBSIDIAN, radius);
-    p.border(win, vd::BORDER_HAIRLINE, 1.0, radius, None);
+    p.border(win, vd::ACCENT_CYAN.with_alpha(136), 1.0, radius, Some((vd::ACCENT_CYAN.with_alpha(67), 12.0)));
     p.hit(node::SHEET, Part::Row, win);
     p.push_clip(win);
     // Between the rounded corners.
@@ -354,18 +357,14 @@ fn footer_button(p: &mut Painter, v: &View, r: Rect, slot: usize, label: &str, n
     let fill = if focused { vd::TEXT_PRIMARY } else { vd::SURFACE_RAISED };
     p.slant(r, lean, fill);
     p.slant_frame(r, lean, 1.0, vd::BORDER_HAIRLINE);
-    for row in (2..r.h as usize).step_by(4) {
-        let y = row as f32;
-        let x = r.x + lean * (1.0 - y / r.h);
-        p.rect(Rect::new(x, r.y + y, r.w - lean - 1.0, 1.0), faded(vd::TEXT_SECONDARY, 0.08), 0.0);
-    }
     let ink = if focused { vd::SURFACE_VOID } else { vd::TEXT_PRIMARY };
     p.text_center(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 5.0, FOOTER_TYPE, ink);
     p.hit(node, Part::Button, r);
 }
 
 fn header(p: &mut Painter, v: &View, top: f32, x: f32, right: f32) {
-    p.text("HUATWENI'S LAUNCHER", x, top + 32.0, ty::OVERLINE, vd::ACCENT_CYAN, false);
+    p.logo(Rect::new(x, top + 10.0, 20.0, 20.0), 1.0);
+    p.text(HUD_TITLE, x + 26.0, top + 25.0, ty::OVERLINE, vd::ACCENT_CYAN, false);
     p.text(v.tab.label(), x, top + 62.0, ty::TITLE_L, vd::TEXT_PRIMARY, false);
     let y = top + 18.0;
     let close = Rect::new(right - 38.0, y, 38.0, 38.0);
@@ -388,7 +387,7 @@ fn header(p: &mut Painter, v: &View, top: f32, x: f32, right: f32) {
         seg.h - 6.0,
     );
     p.rect(knob, vd::SURFACE_HOVER, vd::RADIUS_PILL);
-    p.border(knob, vd::BORDER_STRONG, 1.0, vd::RADIUS_PILL, None);
+    p.border(knob, vd::ACCENT_CYAN.with_alpha(145), 1.0, vd::RADIUS_PILL, Some((vd::ACCENT_CYAN.with_alpha(64), 5.0)));
     for (i, label) in labels.iter().enumerate() {
         let active = (i == 1) == (v.mode == ViewMode::Advanced);
         let color = if active { vd::TEXT_PRIMARY } else { vd::TEXT_SECONDARY };
@@ -1206,7 +1205,7 @@ fn draw_chips(p: &mut Painter, c: &Chips, x: f32, y: f32) {
 }
 
 /// The HUD's heading, top left, as the F10 sheet's overline.
-pub const HUD_TITLE: &str = "HUATWENI'S LAUNCHER";
+pub const HUD_TITLE: &str = "HUATWENI LAUNCHER";
 /// The HUD's sheet: the F10 overlay's liquid glass.
 const HUD_SHEET: Rgba = vd::SURFACE_VOID.with_alpha(236);
 const HUD_PAD: f32 = 12.0;
@@ -1309,7 +1308,8 @@ fn hud(p: &mut Painter, v: &View) {
     // The F10 sheet: dark glass, a hairline rim, light falling down the left edge.
     p.glass(r, HUD_SHEET, [radius; 4], 0.08);
     p.rect(r, HUD_SHEET, radius);
-    p.border(r, vd::BORDER_HAIRLINE, 1.0, radius, None);
+    p.border(r, vd::ACCENT_CYAN.with_alpha(125), 1.0, radius, Some((vd::ACCENT_CYAN.with_alpha(54), 5.0)));
+    p.gradient(Rect::new(r.x + radius, r.y, r.w - radius * 2.0, 2.0), vd::SUNSET_STOPS, 90.0, 0.0);
     p.push_clip(r);
     let compact_alpha = (1.0 - morph * 2.5).clamp(0.0, 1.0) * vis;
     if compact_alpha > VISIBLE && classic_counter() {
@@ -1606,10 +1606,16 @@ fn hint_toast(p: &mut Painter, v: &View, lane: ToastLane) {
 
 fn notice_message(kind: ToastKind, first_fixed: Option<(SettingId, u8, u8)>, fixed_len: usize, settings: &Settings) -> Line<224> {
     match (kind, first_fixed, fixed_len) {
+        (ToastKind::Screenshot(ScreenshotNotice::ViewChanged(first)), _, _) =>
+            Line::format(format_args!("{}", if first { "First person" } else { "Third person" })),
         (ToastKind::Screenshot(ScreenshotNotice::Saved(path)), _, _) =>
-            Line::format(format_args!("Screenshot saved to {}", path.as_str())),
+            Line::format(format_args!("Screenshot    {}", path.as_str().rsplit(['/', '\\']).next().unwrap_or_default())),
         (ToastKind::Screenshot(ScreenshotNotice::Failed(error)), _, _) =>
-            Line::format(format_args!("Couldn't save screenshot: {}", error.as_str())),
+            Line::format(format_args!("Screenshot    not taken: {}", error.as_str())),
+        (ToastKind::Screenshot(ScreenshotNotice::PhotoSaved(path)), _, _) =>
+            Line::format(format_args!("Photo saved    {}", path.as_str())),
+        (ToastKind::Screenshot(ScreenshotNotice::PhotoFailed(error)), _, _) =>
+            Line::format(format_args!("Photo    not saved: {}", error.as_str())),
         (ToastKind::SettingSaved(SettingId::FrameGen, When::Start), _, _) =>
             Line::format(format_args!("Saved — restart the game to start Streamline Frame Generation")),
         (ToastKind::SettingSaved(_, When::Start), _, _) => Line::format(format_args!("Saved — restart to apply")),
@@ -1671,7 +1677,7 @@ fn notice_toast(p: &mut Painter, v: &View, lane: ToastLane) {
             | ToastKind::Cooling(..)
             | ToastKind::SaveFailed(_)
             | ToastKind::ExtraFailed(_)
-            | ToastKind::Screenshot(ScreenshotNotice::Failed(_))
+            | ToastKind::Screenshot(ScreenshotNotice::Failed(_) | ScreenshotNotice::PhotoFailed(_))
     ) || matches!(v.notice_kind, ToastKind::Bundle(n) if !n.is_saved())
     {
         octagon(p, r.x + 17.0, cy, 16.0);

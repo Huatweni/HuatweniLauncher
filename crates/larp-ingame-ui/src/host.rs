@@ -53,6 +53,9 @@ pub enum ToastKind {
 pub enum ScreenshotNotice {
     Saved(Line<192>),
     Failed(Line<192>),
+    PhotoSaved(Line<192>),
+    PhotoFailed(Line<192>),
+    ViewChanged(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

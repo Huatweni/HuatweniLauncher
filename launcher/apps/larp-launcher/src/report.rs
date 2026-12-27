@@ -277,9 +277,10 @@ pub fn runtime_canaries(root: &Path, steam: &[PathBuf]) -> Vec<String> {
     }
     for steam in steam {
         values.push(steam.to_string_lossy().into_owned());
-        if let Ok(ids) = steam_shortcut::accounts(steam) {
-            values.extend(ids.into_iter().flat_map(account_canaries))
-        }
+        // (0 is Steam's folder for nobody signed in: no account to add a shortcut to, but a name to look for all the same.)
+        let nobody = steam.join("userdata/0").is_dir().then_some(0);
+        let ids = steam_shortcut::accounts(steam).unwrap_or_default();
+        values.extend(ids.into_iter().chain(nobody).flat_map(account_canaries));
     }
     values
 }
@@ -327,7 +328,7 @@ fn metrics(path: &Path, fields: &[&str]) -> Result<Value> {
 pub fn build(plan: ReportPlan<'_>) -> Result<PathBuf> {
     let root = plan.root;
     clean(root)?;
-    let logs = inside(root, Path::new("logs"))?;
+    let logs = inside(&crate::saves::home::home(root), Path::new("logs"))?;
     let mut entries = Map::<Vec<u8>>::new();
     let mut crash = None;
     for name in [

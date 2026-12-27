@@ -1,7 +1,34 @@
 use super::*;
 use art::SLOTS;
 const MAX: u64 = 16 << 20;
-const NAME: &str = "Huatweni's Launcher";
+const NAME: &str = "Huatweni Launcher";
+const OLD: &str = "Huatweni's Launcher";
+
+// A move or upgrade should reuse the appid (including Steam Input and playtime).
+// Adopt only our own launcher executable, never an unrelated user shortcut.
+fn launcher_entry(nodes: &[Node], quoted: &str) -> Result<bool> {
+    let Some(Data::Raw(1, bytes)) = get(nodes, "Exe")? else {
+        return Ok(false);
+    };
+    let path = String::from_utf8_lossy(bytes);
+    let path = path.trim_matches('"');
+    let target = quoted.trim_matches('"');
+    if if cfg!(windows) {
+        path.eq_ignore_ascii_case(target)
+    } else {
+        path == target
+    } {
+        return Ok(true);
+    }
+    let ours = [NAME, OLD]
+        .iter()
+        .any(|name| get(nodes, "AppName").ok().flatten() == Some(&strval(name)));
+    Ok(ours
+        && path
+            .rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|p| p.eq_ignore_ascii_case("huatweni-launcher.exe")))
+}
 #[derive(Clone, Debug, PartialEq)]
 enum Data {
     Object(Vec<Node>),
@@ -115,7 +142,7 @@ impl VdfDoc {
         write(&self.nodes, &mut v);
         v
     }
-    fn upsert(&mut self, exe: &Path, grid: &Path, proton: bool) -> Result<u32> {
+    fn upsert(&mut self, exe: &Path, _grid: &Path, proton: bool) -> Result<u32> {
         ensure!(
             exe.is_absolute()
                 && exe
@@ -147,17 +174,7 @@ impl VdfDoc {
             if let Some(a) = app {
                 ensure!(ids.insert(a), "duplicate Steam id")
             }
-            let same = match get(v, "Exe")? {
-                Some(Data::Raw(1, b)) => {
-                    if cfg!(windows) {
-                        b.eq_ignore_ascii_case(quoted.as_bytes())
-                    } else {
-                        b == quoted.as_bytes()
-                    }
-                }
-                _ => false,
-            };
-            if same {
+            if launcher_entry(v, &quoted)? {
                 ensure!(found.is_none(), "multiple entries");
                 found = Some((index, app))
             } else {
@@ -203,6 +220,14 @@ impl VdfDoc {
                 "custom options require review"
             )
         }
+        if get(nodes, "AppName")? == Some(&strval(OLD)) {
+            put(nodes, "AppName", strval(NAME));
+        }
+        // Keep custom artwork, but replace the stale launcher icon reference.
+        if get(nodes, "AppName")? == Some(&strval(NAME)) {
+            put(nodes, "icon", strval(path));
+            put(nodes, "IsHidden", int(0));
+        }
         for (k, v) in [
             ("appid", int(id)),
             ("AppName", strval(NAME)),
@@ -212,10 +237,7 @@ impl VdfDoc {
             ("AllowOverlay", int(1)),
             ("AllowDesktopConfig", int(1)),
             ("IsHidden", int(0)),
-            (
-                "icon",
-                strval(&grid.join(format!("{id}_icon.png")).to_string_lossy()),
-            ),
+            ("icon", strval(path)),
             ("tags", Data::Object(vec![])),
             ("LastPlayTime", int(0)),
             ("ShortcutPath", strval("")),
@@ -231,15 +253,28 @@ pub fn accounts(root: &Path) -> Result<Vec<u32>> {
     let p = root.join("userdata");
     clean(&p)?;
     let mut v = vec![];
-    for entry in fs::read_dir(p)? {
+    for entry in fs::read_dir(&p)? {
         let d = entry?;
         if d.file_type()?.is_dir()
             && let Ok(n) = d.file_name().to_string_lossy().parse::<u32>()
         {
-            v.push(n)
+            if n != 0 {
+                v.push(n)
+            }
         }
     }
-    v.sort();
+    v.sort_by_key(|n| {
+        (
+            std::cmp::Reverse(
+                p.join(n.to_string())
+                    .join("config/localconfig.vdf")
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok(),
+            ),
+            *n,
+        )
+    });
     Ok(v)
 }
 fn client() -> Vec<PathBuf> {
@@ -581,6 +616,77 @@ mod tests {
         let b = d.encode();
         assert_eq!(d.upsert(&exe, &r, false).unwrap(), 42);
         assert_eq!(b, d.encode())
+    }
+    #[test]
+    fn copied_steam_file() -> Result<()> {
+        let Some(copy) = std::env::var_os("HUATWENI_TEST_SHORTCUT_COPY") else {
+            return Ok(());
+        };
+        let original = fs::read(copy)?;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let config = root.join("userdata/2/config");
+        fs::create_dir_all(&config)?;
+        fs::create_dir_all(root.join("userdata/1/config"))?;
+        fs::write(config.join("localconfig.vdf"), "")?;
+        assert_eq!(accounts(root)?, [2, 1]);
+        let vdf = config.join("shortcuts.vdf");
+        fs::write(&vdf, &original)?;
+        let exe = root.join("New install/huatweni-launcher.exe");
+        let install = || {
+            apply_with_state(
+                Install {
+                    steam: root,
+                    account: 2,
+                    exe: &exe,
+                    art: &[],
+                    proton: false,
+                },
+                || Ok(()),
+                &root.join("state"),
+            )
+        };
+        let id = install()?;
+        assert!(installed(root, 2, &exe)?);
+        assert!(
+            fs::read_dir(root.join("state"))?.flatten().any(|e| e
+                .path()
+                .extension()
+                .is_some_and(|x| x == "bak")
+                && fs::read(e.path()).unwrap() == original)
+        );
+        assert_eq!(install()?, id);
+        assert!(!root.join("userdata/1/config/shortcuts.vdf").exists());
+        Ok(())
+    }
+    #[test]
+    fn moved_launcher() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let mut doc = VdfDoc::parse(EMPTY)?;
+        let id = doc.upsert(&root.join("Old Dir/huatweni-launcher.exe"), root, false)?;
+        let Data::Object(v) = &mut doc.nodes[0].value else {
+            panic!()
+        };
+        let Data::Object(e) = &mut v[0].value else {
+            panic!()
+        };
+        put(e, "AppName", strval(OLD));
+        let path = root.join("New Dir/huatweni-launcher.exe");
+        assert_eq!(doc.upsert(&path, root, false)?, id);
+        let Data::Object(v) = &doc.nodes[0].value else {
+            panic!()
+        };
+        assert_eq!(v.len(), 1);
+        let Data::Object(e) = &v[0].value else {
+            panic!()
+        };
+        assert_eq!(get(e, "AppName")?, Some(&strval(NAME)));
+        assert_eq!(
+            get(e, "Exe")?,
+            Some(&strval(&format!("\"{}\"", path.display())))
+        );
+        Ok(())
     }
     #[test]
     fn user_art_and_backup() {

@@ -1,6 +1,6 @@
-# Huatweni's Launcher Setup
+# Huatweni Launcher Setup
 
-`Huatweni-Launcher-Setup-<Version>.exe` installs, updates and removes Huatweni's Launcher.
+`Huatweni-Launcher-Setup-<Version>.exe` installs, updates and removes Huatweni Launcher.
 It is a small Rust program (`huatweni-setup.exe`) with the release `-full.zip` appended.
 It needs no admin rights and installs for the current Windows account only.
 

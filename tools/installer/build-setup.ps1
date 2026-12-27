@@ -19,7 +19,7 @@ param(
     [string] $Out = ".",
     [string] $Channel = "",
     [string] $Stub = "",
-    [string] $Title = "Huatweni's Launcher"
+    [string] $Title = "Huatweni Launcher"
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path

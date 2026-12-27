@@ -1,6 +1,7 @@
 use larp_settings::lmb_config::{LmbConfig, TomlValue};
 
 use super::Page;
+pub(crate) use super::words::{Effect, effects, hint, title};
 
 /// The headings of the Settings pages, in the order [`LAYOUT`] shows them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -88,7 +89,7 @@ pub(crate) const LAYOUT: &[(Page, Section, &[&str])] = &[
     ),
     (Page::Upscaling, Section::InputDelay, &["reflex", "frame_warp"]),
     (Page::Graphics, Section::RayTracing, &["rt_ultra", "rt_gi_ultra"]),
-    (Page::Graphics, Section::Distance, &["view_distance", "plant_distance", "plant_models", "grass_distance", "object_alone", "shadow_reach", "crowd_density", "traffic_density"]),
+    (Page::Graphics, Section::Distance, &["view_distance", "extras", "plant_distance", "plant_models", "grass_distance", "object_alone", "shadow_reach", "crowd_density", "traffic_density"]),
     (
         Page::Graphics,
         Section::Textures,
@@ -361,6 +362,17 @@ const PLANT_MODELS: &str = "1.5";
 const GRASS_DISTANCE: &str = "1.6";
 const OBJECT_ALONE: &str = "2";
 const SHADOW_REACH: &str = "320";
+/// What one of these distances is when nobody chose it: ours with Extra view distance on, the
+/// game's own without it (grass then ends where the view distance does, as in Tequila).
+fn distance(c: &LmbConfig, key: &str, ours: &'static str) -> String {
+    if ov_get(c, "HUATWENI_EXTRAS", "0") == "1" {
+        return ours.into();
+    }
+    match c.graphics.view_distance.trim().parse::<f32>() {
+        Ok(v) if key == "LARP_GRASS_DISTANCE" && v > 1. => v.min(4.).to_string(),
+        _ => "0".into(),
+    }
+}
 
 /// Rows stored in `[graphics.game]`, as the F10 menu keeps them: the default takes the key out.
 fn game_get(c: &LmbConfig, key: &str, default: &str) -> String {
@@ -688,44 +700,67 @@ pub(crate) const ROWS: &[Row] = &[
         set: |c, v| c.graphics.view_distance = v.into(),
     },
     Row {
+        key: "extras",
+        title: "Extra view distance",
+        help: "Trees, grass, small objects and sun shadows reach further, sun shadows stay at full quality, and lamp shadows are softer and roads calmer at night. Costs fps and card memory. Off is the picture of Tequila.",
+        kind: Kind::Toggle,
+        get: |c| if ov_get(c, "HUATWENI_EXTRAS", "0") == "1" { "on".into() } else { "off".into() },
+        set: |c, v| ov_set(c, "HUATWENI_EXTRAS", "0", if v == "on" { "1" } else { "0" }),
+    },
+    Row {
         key: "plant_distance",
         title: "Trees in 3D",
         help: "How far away trees, palms and bushes are 3D models and not flat pictures, so they do not change as you come closer. Among many trees this and the next one cost about 3 ms per picture. Restart the game.",
         kind: Kind::Choice(&[("0", "Game's own"), ("1.5", "1.5×"), ("2", "2×"), ("3", "3×"), ("4", "4×"), ("6", "6×")]),
-        get: |c| ov_get(c, "LARP_PLANT_DISTANCE", PLANT_DISTANCE),
-        set: |c, v| ov_set(c, "LARP_PLANT_DISTANCE", PLANT_DISTANCE, v),
+        get: |c| ov_get(c, "LARP_PLANT_DISTANCE", &distance(c, "LARP_PLANT_DISTANCE", PLANT_DISTANCE)),
+        set: |c, v| {
+            let own = distance(c, "LARP_PLANT_DISTANCE", PLANT_DISTANCE);
+            ov_set(c, "LARP_PLANT_DISTANCE", &own, v)
+        },
     },
     Row {
         key: "plant_models",
         title: "Fine tree and plant models",
         help: "How much farther trees and bushes keep their finer 3D model. Among many plants 3× costs about a tenth of the frame rate more and Full about a third. Restart the game.",
         kind: Kind::Choice(&[("0", "Game's own"), ("1.5", "1.5×"), ("2", "2×"), ("3", "3×"), ("full", "Full")]),
-        get: |c| ov_get(c, "LARP_PLANT_MODELS", PLANT_MODELS),
-        set: |c, v| ov_set(c, "LARP_PLANT_MODELS", PLANT_MODELS, v),
+        get: |c| ov_get(c, "LARP_PLANT_MODELS", &distance(c, "LARP_PLANT_MODELS", PLANT_MODELS)),
+        set: |c, v| {
+            let own = distance(c, "LARP_PLANT_MODELS", PLANT_MODELS);
+            ov_set(c, "LARP_PLANT_MODELS", &own, v)
+        },
     },
     Row {
         key: "grass_distance",
         title: "Grass distance",
         help: "How far away grass, small plants and leaves on the ground are there. 1.6× is the distance of a Series X. Where there is much grass, 2× costs about 3 ms a picture and 3× about 6. Restart the game.",
         kind: Kind::Choice(&[("0", "Game's own"), ("1.6", "1.6×"), ("2", "2×"), ("3", "3×")]),
-        get: |c| ov_get(c, "LARP_GRASS_DISTANCE", GRASS_DISTANCE),
-        set: |c, v| ov_set(c, "LARP_GRASS_DISTANCE", GRASS_DISTANCE, v),
+        get: |c| ov_get(c, "LARP_GRASS_DISTANCE", &distance(c, "LARP_GRASS_DISTANCE", GRASS_DISTANCE)),
+        set: |c, v| {
+            let own = distance(c, "LARP_GRASS_DISTANCE", GRASS_DISTANCE);
+            ov_set(c, "LARP_GRASS_DISTANCE", &own, v)
+        },
     },
     Row {
         key: "object_alone",
         title: "Small objects",
         help: "How far away small things without a distant model are there: fountains, benches, signs. Other small things come as early as on a Series X. Goes back while card memory is short. Restart the game.",
         kind: Kind::Choice(&[("0", "Game's own"), ("1.5", "1.5×"), ("2", "2×"), ("3", "3×")]),
-        get: |c| ov_get(c, "LARP_OBJECT_ALONE", OBJECT_ALONE),
-        set: |c, v| ov_set(c, "LARP_OBJECT_ALONE", OBJECT_ALONE, v),
+        get: |c| ov_get(c, "LARP_OBJECT_ALONE", &distance(c, "LARP_OBJECT_ALONE", OBJECT_ALONE)),
+        set: |c, v| {
+            let own = distance(c, "LARP_OBJECT_ALONE", OBJECT_ALONE);
+            ov_set(c, "LARP_OBJECT_ALONE", &own, v)
+        },
     },
     Row {
         key: "shadow_reach",
         title: "Sun shadow distance",
         help: "How far away the sun's shadows are drawn. With the game's own, shaded places in the distance are light at sunset and go dark as you come closer. Restart the game.",
         kind: Kind::Choice(&[("0", "Game's own"), ("240", "240 m"), ("320", "320 m"), ("480", "480 m")]),
-        get: |c| ov_get(c, "LARP_CSM_REACH", SHADOW_REACH),
-        set: |c, v| ov_set(c, "LARP_CSM_REACH", SHADOW_REACH, v),
+        get: |c| ov_get(c, "LARP_CSM_REACH", &distance(c, "LARP_CSM_REACH", SHADOW_REACH)),
+        set: |c, v| {
+            let own = distance(c, "LARP_CSM_REACH", SHADOW_REACH);
+            ov_set(c, "LARP_CSM_REACH", &own, v)
+        },
     },
     Row {
         key: "driving_detail",
@@ -793,7 +828,13 @@ pub(crate) const ROWS: &[Row] = &[
             ("off", "Disable all (breaks TVs)"),
         ]),
         get: |c| c.graphics.movies.clone(),
-        set: |c, v| c.graphics.movies = v.into(),
+        set: |c, v| {
+            c.graphics.movies = v.into();
+            // The old switch for the same thing must not win over this one.
+            if v == "all" {
+                c.overrides.remove("LARP_SKIP_INTRO");
+            }
+        },
     },
     Row {
         key: "ultimate_edition",
@@ -1345,8 +1386,8 @@ pub(crate) const ROWS: &[Row] = &[
     },
     Row {
         key: "native_renderer",
-        title: "Experimental: Native PC renderer",
-        help: "RTX only. First setup takes 30+ minutes and needs 11 GB free. Uses separate graphics settings. May stutter or fail on 8 GB cards. Falls back to Classic.",
+        title: "Native PC renderer (experimental)",
+        help: "RTX only. First start takes several minutes (about 7 on a fast PC, longer on others). The rest finishes in the background after you close the game. May stutter or fail on 8 GB cards. Falls back to Classic.",
         kind: Kind::Toggle,
         get: |c| flag(c.ui.native_renderer),
         set: |c, v| c.ui.native_renderer = on(v),
@@ -1943,4 +1984,20 @@ fn settings_stand_as_in_the_f10_window() {
         }
     }
     assert_eq!(seen.len(), ROWS.len());
+}
+
+#[test]
+fn distances_follow_the_extras_switch() {
+    let mut c = LmbConfig::default();
+    c.graphics.view_distance = "1.00".into();
+    let row = ROWS[index("plant_distance")];
+    assert_eq!((row.get)(&c), "0");
+    (row.set)(&mut c, "3");
+    assert_eq!((row.get)(&c), "3");
+    (row.set)(&mut c, "0");
+    assert_eq!((row.get)(&c), "0");
+    (ROWS[index("extras")].set)(&mut c, "on");
+    assert_eq!((row.get)(&c), "3");
+    (row.set)(&mut c, "0");
+    assert_eq!((row.get)(&c), "0");
 }

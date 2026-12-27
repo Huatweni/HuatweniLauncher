@@ -1,5 +1,11 @@
-//! The 2.0 widget kit: slanted textured buttons, switches, steppers, sliders, segmented
+//! The 3.0 widget kit: raised, softly lit buttons, switches, steppers, sliders, segmented
 //! choices, cards, menus and status marks. Every widget registers its own hit and focus ring.
+//!
+//! Quiet on purpose: plain dark surfaces, one accent, and the logo's two colours only on START,
+//! PLAY and progress. The depth is small: a face standing on a thin base. Under the pointer a
+//! control rises by a pixel and glows softly, pressed it goes down and dark, and keyboard or
+//! controller focus is a bright double ring. All of it is drawn from springs that settle, so a
+//! window nobody touches draws nothing.
 //!
 //! Colours: use only the tokens below. The active theme recolours them after layout
 //! (`theme_picker::apply`), so a page painted with them follows every theme.
@@ -18,15 +24,20 @@ pub(crate) const ACCENT: Rgba = CYAN;
 pub(crate) const ON_ACCENT: Rgba = DARK;
 pub(crate) const OK: Rgba = Rgba::hex(0x5be49b);
 pub(crate) const WARN: Rgba = AMBER;
-pub(crate) const BAD: Rgba = PINK;
-
-/// How far a slanted edge leans, as a share of the height.
-const SLANT: f32 = 0.24;
+/// Errors and removing things. Fixed, so no theme can make an error look friendly.
+pub(crate) const BAD: Rgba = Rgba::hex(0xff5c7c);
+/// Light and shade on raised things. No theme changes them.
+pub(crate) const LIGHT: Rgba = Rgba::hex(0xffffff);
+pub(crate) const SHADE: Rgba = Rgba::hex(0x040006);
+/// How far a button's face stands above its base.
+const RISE: f32 = 2.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tone {
-    /// Solid light fill, dark label: the one action that matters on a page.
+    /// Solid bright fill, dark label: START, PLAY, the next step of the setup and an update.
     Primary,
+    /// The main action of a page: raised like the others, with a line in the accent.
+    Main,
     /// Raised fill.
     Secondary,
     /// Outline only.
@@ -36,7 +47,6 @@ pub(crate) enum Tone {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Size {
-    Display,
     Title,
     H,
     Body,
@@ -51,7 +61,6 @@ pub(crate) enum Ink {
     Ok,
     Warn,
     Bad,
-    OnAccent,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Check {
@@ -63,7 +72,6 @@ pub(crate) enum Check {
 
 pub(crate) fn tok(size: Size) -> TypeToken {
     let (size, semibold) = match size {
-        Size::Display => (32., true),
         Size::Title => (23., true),
         Size::H => (17., true),
         Size::Body => (14.5, false),
@@ -76,8 +84,9 @@ pub(crate) fn tok(size: Size) -> TypeToken {
     }
 }
 pub(crate) fn bold(size: f32) -> TypeToken {
+    // The wide lettering takes more room than its height says.
     TypeToken {
-        size,
+        size: size * 0.94,
         line: size * 1.4,
         semibold: true,
     }
@@ -91,7 +100,6 @@ pub(crate) fn ink(i: Ink) -> Rgba {
         Ink::Ok => OK,
         Ink::Warn => WARN,
         Ink::Bad => BAD,
-        Ink::OnAccent => ON_ACCENT,
     }
 }
 /// Cut `s` with an ellipsis so it fits `w`.
@@ -107,34 +115,60 @@ pub(crate) fn clip_text(p: &mut Painter, s: &str, w: f32, token: TypeToken) -> S
     t
 }
 
-/// The lean of a slanted shape `h` tall.
-pub(crate) fn lean(h: f32) -> f32 {
-    (h * SLANT).round()
-}
-/// The fine diagonal hatch that gives buttons their texture, parallel to the slanted edges.
-/// `from` is where (0..1 across the width) the hatch starts; it fades in towards the right.
-pub(crate) fn hatch(p: &mut Painter, r: Rect, color: Rgba, from: f32, strength: f32) {
-    let k = (r.h * SLANT).round();
-    let pitch = 4.;
-    let start = r.x + r.w * from;
-    let mut x = start;
-    while x + k < r.right() - k * 0.5 {
-        let t = ((x - start) / (r.right() - start)).clamp(0., 1.);
-        let a = strength * (0.25 + 0.75 * t);
-        p.segment([x, r.bottom() - 1.], [x + k, r.y + 1.], 1., color.alpha(a));
-        x += pitch;
+/// A soft halo of `px` around `r`, nothing inside it.
+pub(crate) fn halo(p: &mut Painter, r: Rect, radius: f32, c: Rgba, px: f32) {
+    if c.a > 0 {
+        p.border(r, c.with_alpha(0), 1., radius, Some((c, px)));
     }
 }
-/// The solid light fill of a primary action: shaded towards its foot, hatched, and glowing by
-/// `glow` (0..1). Only tokens with changed opacity are used, so every theme recolours it.
+/// The shadow of something standing `height` above the page.
+pub(crate) fn shadow(p: &mut Painter, r: Rect, radius: f32, height: f32) {
+    let r = Rect::new(r.x + 2., r.y + height * 0.55, (r.w - 4.).max(1.), r.h);
+    halo(p, r, radius, SHADE.alpha(0.40), height * 1.5);
+}
+/// A plain panel standing a little above the page.
+pub(crate) fn plate(p: &mut Painter, r: Rect, radius: f32, height: f32) {
+    if height > 0. {
+        shadow(p, r, radius, height);
+    }
+    p.rect(r, SURFACE, radius);
+    p.border(r, LINE.alpha(0.55), 1., radius, None);
+}
+/// The thin line of light on an upper edge.
+pub(crate) fn edge(p: &mut Painter, r: Rect, radius: f32, a: f32) {
+    let w = r.w - radius * 2.;
+    if w > 4. {
+        let l = LIGHT.alpha(0.);
+        p.gradient(Rect::new(r.x + radius, r.y + 0.5, w, 1.), [l, LIGHT.alpha(a), l], 90., 0.);
+    }
+}
+/// A hollow in the page, for fields and tracks.
+pub(crate) fn well(p: &mut Painter, r: Rect, radius: f32) {
+    p.rect(r, BG.alpha(0.8), radius);
+    p.border(r, LINE.alpha(0.7), 1., radius, None);
+}
+/// The one bright face on a page: START and PLAY, in the logo's colours. `glow` 0..1.
 pub(crate) fn primary_fill(p: &mut Painter, r: Rect, glow: f32) {
-    let k = lean(r.h);
-    if glow > 0.01 {
-        p.slant_glow(r, k, r.h * 0.62, TEXT.alpha(0.20 * glow));
-        p.slant_glow(r, k, r.h * 0.24, TEXT.alpha(0.42 * glow));
+    let radius = (r.h * 0.26).min(12.);
+    halo(p, r, radius, ACCENT.alpha(0.12 + 0.24 * glow), 8. + 8. * glow);
+    face(p, r, radius, 1., true);
+}
+/// An accent face over its darker base, `up` 0..1 standing.
+fn face(p: &mut Painter, r: Rect, radius: f32, up: f32, bright: bool) {
+    p.rect(r, ACCENT, radius);
+    p.rect(r, SHADE.alpha(0.45), radius);
+    let top = Rect::new(r.x, r.y + RISE * (1. - up), r.w, r.h - RISE);
+    if bright {
+        p.gradient(top, GRAD, 90., radius);
+    } else {
+        p.rect(top, ACCENT, radius);
     }
-    p.slant(r, k, TEXT);
-    p.slant_shaded(r, k, ON_ACCENT.alpha(0.), ON_ACCENT.alpha(0.16 - 0.10 * glow));
+    edge(p, top, radius, 0.30);
+}
+/// 0..1 with a soft start and end.
+pub(crate) fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 impl AppState {
@@ -142,16 +176,23 @@ impl AppState {
         let key = 0x4000_0000 + (ch << 24) + (id & 0x00ff_ffff);
         self.spring(key, target, target, token)
     }
-    pub(crate) fn hot(&self, id: u32) -> bool {
-        self.highlighted(id)
-    }
     fn pressed(&self, id: u32) -> bool {
         self.down.is_some_and(|(d, _)| d == id)
     }
+    /// A 0..1 amount that fades. The springs stop within half a unit, so they run to 100.
+    pub(crate) fn fade(&mut self, id: u32, ch: u32, on: bool, token: SpringToken) -> f32 {
+        (self.kspring(id, ch, if on { 100. } else { 0. }, token) / 100.).clamp(0., 1.)
+    }
     /// 0..1 hover amount, eased.
     pub(crate) fn hover_t(&mut self, id: u32) -> f32 {
-        let on = if self.highlighted(id) { 1. } else { 0. };
-        self.kspring(id, 1, on, SPRING_FOCUS)
+        let on = self.highlighted(id);
+        self.fade(id, 1, on, SPRING_SHEET)
+    }
+    /// 0..1 how far a control is pushed in.
+    pub(crate) fn press_t(&mut self, id: u32) -> f32 {
+        let on = id != 0 && self.pressed(id);
+        // (Channels 6 and 7 are the menus' and the tabs' own springs.)
+        self.fade(id, 9, on, SPRING_FOCUS)
     }
     pub(crate) fn text(&mut self, p: &mut Painter, s: &str, x: f32, y: f32, size: Size, i: Ink) {
         p.text(s, x, y, tok(size), ink(i), false);
@@ -159,70 +200,88 @@ impl AppState {
     pub(crate) fn heading(&mut self, p: &mut Painter, x: f32, y: f32, s: &str) {
         p.text(s, x, y, tok(Size::Title), TEXT, false);
     }
-    /// A slanted, textured button.
+    /// A raised button.
     pub(crate) fn btn(&mut self, p: &mut Painter, id: u32, r: Rect, label: &str, tone: Tone) {
         self.btn_on(p, id, r, label, tone, BG)
     }
-    pub(crate) fn btn_on(
-        &mut self,
-        p: &mut Painter,
-        id: u32,
-        r: Rect,
-        label: &str,
-        tone: Tone,
-        _under: Rgba,
-    ) {
-        let h = self.hover_t(id);
-        let k = lean(r.h);
-        let text = match tone {
-            Tone::Primary => {
-                primary_fill(p, r, h);
-                ON_ACCENT
-            }
-            Tone::Secondary => {
-                p.slant(r, k, SURFACE_HI);
-                p.slant_shaded(r, k, TEXT.alpha(0.055 + 0.08 * h), TEXT.alpha(0.01 + 0.06 * h));
-                TEXT
-            }
-            Tone::Ghost => {
-                p.slant(r, k, TEXT.alpha(0.02 + 0.06 * h));
-                p.slant_frame(r, k, 1.5, LINE);
-                p.slant_frame(r, k, 1.5, TEXT.alpha(0.35 * h));
-                TEXT
-            }
-            Tone::Danger => {
-                p.slant(r, k, BAD.alpha(0.20 + 0.12 * h));
-                BAD
-            }
-        };
-        if tone != Tone::Ghost && r.w >= 90. {
-            let c = if tone == Tone::Primary { ON_ACCENT } else { TEXT };
-            let a = if tone == Tone::Primary { 0.10 } else { 0.05 };
-            hatch(p, r, c, 0.62, a + 0.05 * h);
-        }
-        if self.pressed(id) {
-            p.slant(r, k, BG.alpha(0.18));
-        }
-        let size = (r.h * 0.36).clamp(13., 24.);
+    pub(crate) fn btn_on(&mut self, p: &mut Painter, id: u32, r: Rect, label: &str, tone: Tone, _under: Rgba) {
+        let top = self.btn_body(p, id, r, tone);
+        let size = (r.h * 0.36).clamp(12.5, 23.);
         let token = bold(size);
+        let ink = match tone {
+            Tone::Primary => ON_ACCENT,
+            Tone::Danger => BAD,
+            _ => TEXT,
+        };
         p.heavy = tone == Tone::Primary;
         // Little square buttons (− and +) keep most of their width for the sign.
-        let t = clip_text(p, label, r.w - (r.h * 0.9).min(r.w * 0.4), token);
-        p.text_center(&t, r.x + r.w * 0.5, r.y + r.h * 0.5 + size * 0.36, token, text);
+        let t = clip_text(p, label, r.w - (r.h * 0.7).min(r.w * 0.4), token);
+        p.text_center(&t, top.x + top.w * 0.5, top.y + top.h * 0.5 + size * 0.36, token, ink);
         p.heavy = false;
+    }
+    /// A button without its label: returns the face to draw on, which moves when it is pressed.
+    pub(crate) fn btn_body(&mut self, p: &mut Painter, id: u32, r: Rect, tone: Tone) -> Rect {
+        let h = ease(self.hover_t(id));
+        let down = self.press_t(id);
+        let up = 1. - down;
+        let radius = (r.h * 0.30).min(13.);
+        // Under the pointer it rises by a pixel; pressed it stands on its base.
+        let r2 = Rect::new(r.x, r.y - h * up, r.w, r.h + h * up);
+        let top = Rect::new(r2.x, r2.y + RISE * down, r2.w, r2.h - RISE);
+        match tone {
+            Tone::Primary => {
+                halo(p, r2, radius, ACCENT.alpha((0.10 + 0.24 * h) * up), 8. + 8. * h);
+                face(p, r2, radius, up, matches!(id, PLAY | PLAY_CARET));
+                if h > 0.01 {
+                    p.rect(top, LIGHT.alpha(0.10 * h), radius);
+                }
+            }
+            Tone::Main | Tone::Secondary | Tone::Danger => {
+                let c = if tone == Tone::Danger { BAD } else { ACCENT };
+                halo(p, r2, radius, c.alpha(0.20 * h * up), 4. + 6. * h);
+                p.rect(r2, SURFACE_HI, radius);
+                p.rect(r2, SHADE.alpha(0.40), radius);
+                p.rect(top, SURFACE_HI, radius);
+                if h > 0.01 {
+                    p.rect(top, c.alpha(0.10 * h), radius);
+                }
+                let line = if tone == Tone::Main { ACCENT.alpha(0.75) } else { LINE };
+                p.border(top, line, 1., radius, None);
+                if h > 0.01 {
+                    p.border(top, c.alpha(0.7 * h), 1., radius, None);
+                }
+            }
+            Tone::Ghost => {
+                if h > 0.01 {
+                    p.rect(top, SURFACE_HI.alpha(0.8 * h), radius);
+                }
+                p.border(top, LINE, 1., radius, None);
+                if h > 0.01 {
+                    p.border(top, ACCENT.alpha(0.6 * h), 1., radius, None);
+                }
+            }
+        }
+        if down > 0.01 {
+            // Pressed: it goes dark.
+            p.rect(top, SHADE.alpha(0.25 * down), radius);
+        }
         if id != 0 {
             p.hit(id, Part::Button, r);
-            self.slant_ring(p, id, r);
+            self.ring(p, id, r);
         }
+        top
     }
-    /// A plain rounded button for dense rows (menus, list actions).
+    /// A flat pill for dense rows (tags, small choices).
     pub(crate) fn chip(&mut self, p: &mut Painter, id: u32, r: Rect, label: &str, on: bool) {
-        let h = self.hover_t(id);
-        p.rect(r, if on { TEXT } else { SURFACE_HI }, 6.);
-        if !on {
-            p.rect(r, TEXT.alpha(0.05 + 0.07 * h), 6.);
+        let h = ease(self.hover_t(id));
+        let radius = r.h * 0.5;
+        if on {
+            p.rect(r, ACCENT, radius);
+        } else {
+            p.rect(r, SURFACE_HI.alpha(0.6 + 0.4 * h), radius);
+            p.border(r, LINE, 1., radius, None);
         }
-        let token = bold(13.5);
+        let token = bold(13.);
         let t = clip_text(p, label, r.w - 16., token);
         p.text_center(&t, r.x + r.w * 0.5, r.y + r.h * 0.5 + 5., token, if on { ON_ACCENT } else { TEXT });
         if id != 0 {
@@ -230,20 +289,14 @@ impl AppState {
             self.ring(p, id, r);
         }
     }
-    /// Keyboard and gamepad focus ring (pointer hover is shown by the widgets themselves).
+    /// Keyboard and controller focus: a bright double ring (the pointer has its own effects).
     pub(crate) fn ring(&mut self, p: &mut Painter, id: u32, r: Rect) {
         if self.mode == InputMode::Pointer || !self.highlighted(id) {
             return;
         }
-        p.border(r.inset(-3., -3.), ACCENT, 2., 8., Some((ACCENT.alpha(0.22), 6.)));
-    }
-    /// The focus ring of a slanted button, following its edges.
-    pub(crate) fn slant_ring(&mut self, p: &mut Painter, id: u32, r: Rect) {
-        if self.mode == InputMode::Pointer || !self.highlighted(id) {
-            return;
-        }
-        let o = r.inset(-5., -4.);
-        p.slant_frame(o, lean(o.h), 2., ACCENT);
+        let radius = (r.h * 0.30).min(13.);
+        p.border(r.inset(-3., -3.), GRAD[2], 2., radius + 3., Some((GRAD[2].alpha(0.25), 8.)));
+        p.border(r.inset(-1., -1.), TEXT, 1.5, radius + 1., None);
     }
     /// An on/off switch, 46 x 24.
     pub(crate) fn switch(&mut self, p: &mut Painter, id: u32, x: f32, y: f32, on: bool) {
@@ -256,20 +309,29 @@ impl AppState {
     }
     /// The switch without its hit (for rows that register the whole row).
     pub(crate) fn switch_draw(&mut self, p: &mut Painter, id: u32, x: f32, y: f32, on: bool) {
-        let t = self.kspring(id, 2, if on { 1. } else { 0. }, SPRING_TOGGLE);
-        let h = self.hover_t(id);
+        let t = self.fade(id, 2, on, SPRING_SHEET);
+        let h = ease(self.hover_t(id));
         let r = Rect::new(x, y, 46., 24.);
-        p.rect(r, SURFACE_HI, 12.);
-        p.rect(r, TEXT.alpha(0.08 * h * (1. - t)), 12.);
-        p.border(r, LINE, 1., 12., None);
-        p.rect(r, TEXT.alpha(t), 12.);
-        let kx = x + 3. + t * 22.;
-        let knob = Rect::new(kx, y + 3., 18., 18.);
+        well(p, r, 12.);
+        if t > 0.01 {
+            p.rect(r, ACCENT.alpha(t), 12.);
+        }
+        if h > 0.01 {
+            p.border(r, ACCENT.alpha(0.8 * h), 1., 12., None);
+        }
+        let knob = Rect::new(x + 3. + t * 22., y + 3., 18., 18.);
+        halo(p, Rect::new(knob.x, knob.y + 1.5, 18., 18.), 9., SHADE.alpha(0.6), 4.);
         p.rect(knob, TEXT_DIM.alpha(1. - t), 9.);
-        p.rect(knob, BG.alpha(t), 9.);
+        p.rect(knob, ON_ACCENT.alpha(t), 9.);
     }
-    /// `‹ value ›` with one dot per choice under the value; the click's `dir` is -1 or +1.
-    pub(crate) fn stepper(
+    /// `‹ value ›` whose click arrives as `id`.
+    pub(crate) fn stepper(&mut self, p: &mut Painter, id: u32, r: Rect, value: &str, idx: usize, count: usize) {
+        self.stepper_draw(p, id, r, value, idx, count);
+        p.hit_stepper(id, r, r.x + r.w * 0.5);
+        self.ring(p, id, r);
+    }
+    /// The same without its hit (a settings row has its own). With one dot per choice under the value; the click's `dir` is -1 or +1.
+    pub(crate) fn stepper_draw(
         &mut self,
         p: &mut Painter,
         id: u32,
@@ -278,18 +340,21 @@ impl AppState {
         idx: usize,
         count: usize,
     ) {
-        let h = self.hover_t(id);
-        p.rect(r, SURFACE, 6.);
-        p.rect(r, TEXT.alpha(0.03 + 0.04 * h), 6.);
+        let h = ease(self.hover_t(id));
+        let radius = (r.h * 0.3).min(10.);
+        well(p, r, radius);
+        if h > 0.01 {
+            p.border(r, ACCENT.alpha(0.6 * h), 1., radius, None);
+        }
         let cy = r.y + r.h * 0.5;
         let dim = |on: bool| if on { TEXT_DIM } else { TEXT_MUTE.alpha(0.35) };
         p.text("‹", r.x + 14., cy + 6., bold(17.), dim(idx > 0 || count > 2), false);
         p.text_right("›", r.right() - 14., cy + 6., bold(17.), dim(idx + 1 < count || count > 2), false);
-        let token = bold(14.5);
-        let t = clip_text(p, value, r.w - 64., token);
+        let token = bold(13.5);
+        let t = clip_text(p, value, r.w - 56., token);
         let slide = self.kspring(id, 3, idx as f32, SPRING_SNAP);
         let off = (slide - idx as f32).clamp(-1., 1.) * 10.;
-        p.text_center(&t, r.x + r.w * 0.5 - off, cy + if count > 1 { 2. } else { 5. }, token, TEXT);
+        p.text_center(&t, r.x + r.w * 0.5 - off, cy + if count > 1 && count <= 12 { 3. } else { 5. }, token, TEXT);
         if count > 1 && count <= 12 {
             let dw = 7.;
             let gap = 3.;
@@ -297,67 +362,88 @@ impl AppState {
             let x0 = r.x + (r.w - total) * 0.5;
             let pos = slide.clamp(0., (count - 1) as f32);
             for i in 0..count {
-                p.rect(Rect::new(x0 + i as f32 * (dw + gap), r.bottom() - 9., dw, 2.), TEXT_MUTE.alpha(0.45), 1.);
+                p.rect(Rect::new(x0 + i as f32 * (dw + gap), r.bottom() - 7., dw, 2.), TEXT_MUTE.alpha(0.45), 1.);
             }
-            p.rect(Rect::new(x0 + pos * (dw + gap), r.bottom() - 9., dw, 2.), TEXT, 1.);
-        }
-        if id != 0 {
-            p.hit_stepper(id, r, r.x + r.w * 0.5);
-            self.ring(p, id, r);
+            p.rect(Rect::new(x0 + pos * (dw + gap), r.bottom() - 7., dw, 2.), ACCENT, 1.);
         }
     }
     /// A slider: `t` in 0..1, the value text to the right of the track.
     pub(crate) fn slider(&mut self, p: &mut Painter, id: u32, track: Rect, t: f32, value: &str) {
-        let t = self.kspring(id, 4, t.clamp(0., 1.), SPRING_SNAP);
-        let h = self.hover_t(id);
+        let t = (self.kspring(id, 4, t.clamp(0., 1.) * 100., SPRING_SNAP) / 100.).clamp(0., 1.);
+        let h = ease(self.hover_t(id));
         let cy = track.y + track.h * 0.5;
-        p.rect(Rect::new(track.x, cy - 2., track.w, 4.), SURFACE_HI, 2.);
-        p.rect(Rect::new(track.x, cy - 2., track.w * t, 4.), TEXT, 2.);
+        well(p, Rect::new(track.x, cy - 3.5, track.w, 7.), 3.5);
         let kx = track.x + track.w * t;
-        let kr = 8. + 1.5 * h;
-        p.rect(Rect::new(kx - kr, cy - kr, kr * 2., kr * 2.), TEXT, kr);
-        p.text(value, track.right() + 16., cy + 5., bold(14.5), TEXT, true);
-        if id != 0 {
-            p.hit_slider(id, track.inset(0., -8.), kx);
-            self.ring(p, id, track.inset(-6., -8.));
+        if t > 0.005 {
+            let fill = Rect::new(track.x, cy - 3.5, (track.w * t).max(7.), 7.);
+            p.rect(fill, ACCENT, 3.5);
         }
+        let kr = 8. + 1.5 * h;
+        halo(p, Rect::new(kx - kr, cy - kr + 1.5, kr * 2., kr * 2.), kr, SHADE.alpha(0.6), 5.);
+        halo(p, Rect::new(kx - kr, cy - kr, kr * 2., kr * 2.), kr, ACCENT.alpha(0.30 * h), 8.);
+        let knob = Rect::new(kx - kr, cy - kr, kr * 2., kr * 2.);
+        p.rect(knob, TEXT, kr);
+        p.text(value, track.right() + 16., cy + 5., bold(13.5), TEXT, true);
     }
-    /// Joined choices; the selected one is filled. Clicks arrive as `base_id + i`.
+    /// Joined choices; the selected one is raised. Clicks arrive as `base_id + i`.
     pub(crate) fn segmented(&mut self, p: &mut Painter, base_id: u32, r: Rect, items: &[&str], sel: usize) {
         if items.is_empty() {
             return;
         }
         let w = r.w / items.len() as f32;
-        let pos = self.kspring(base_id, 5, sel as f32, SPRING_SNAP);
-        p.rect(r, SURFACE, 6.);
-        p.rect(Rect::new(r.x + pos * w + 2., r.y + 2., w - 4., r.h - 4.), TEXT, 5.);
+        let pos = self.kspring(base_id, 5, sel as f32 * 100., SPRING_SNAP) / 100.;
+        let radius = (r.h * 0.3).min(12.);
+        well(p, r, radius);
+        let cell = Rect::new(r.x + pos * w + 3., r.y + 3., w - 6., r.h - 6.);
+        p.rect(cell, SURFACE_HI, radius - 2.);
+        p.border(cell, ACCENT.alpha(0.8), 1., radius - 2., None);
         for (i, s) in items.iter().enumerate() {
             let cell = Rect::new(r.x + i as f32 * w, r.y, w, r.h);
             let id = base_id + i as u32;
-            let h = self.hover_t(id);
+            let h = ease(self.hover_t(id));
             let on = (pos - i as f32).abs() < 0.5;
-            let token = bold(14.);
+            if !on && h > 0.01 {
+                p.rect(cell.inset(3., 3.), SURFACE_HI.alpha(0.8 * h), radius - 2.);
+            }
+            let token = bold(13.5);
             let t = clip_text(p, s, w - 12., token);
-            let c = if on { ON_ACCENT } else if h > 0.5 { TEXT } else { TEXT_DIM };
-            p.text_center(&t, cell.x + w * 0.5, cell.y + cell.h * 0.5 + 5., token, c);
+            let c = if on || h > 0.5 { TEXT } else { TEXT_DIM };
+            p.text_center(&t, cell.x + w * 0.5, cell.y + cell.h * 0.5 + 4., token, c);
             p.hit(id, Part::Button, cell);
             self.ring(p, id, cell);
         }
     }
-    /// A panel. `selected` draws it light with a bright edge.
+    /// A panel. `selected` gives it a lit edge and a glow.
     pub(crate) fn card(&mut self, p: &mut Painter, r: Rect, selected: bool) {
-        p.rect(r, SURFACE, 10.);
-        p.border(r, if selected { TEXT } else { LINE }, if selected { 1.5 } else { 1. }, 10., None);
-    }
-    /// A label and description on the left; returns the control rectangle on the right.
-    pub(crate) fn setting_row(&mut self, p: &mut Painter, area: Rect, y: f32, label: &str, desc: &str) -> Rect {
-        let control_w = 300.;
-        p.text(label, area.x + 16., y + 24., bold(15.5), TEXT, false);
-        if !desc.is_empty() {
-            let d = clip_text(p, desc, area.w - control_w - 60., tok(Size::Small));
-            p.text(&d, area.x + 16., y + 44., tok(Size::Small), TEXT_MUTE, false);
+        plate(p, r, 14., 0.);
+        if selected {
+            p.rect(r, ACCENT.alpha(0.03), 14.);
+            p.border(r, ACCENT, 1.5, 14., None);
         }
-        Rect::new(area.right() - control_w - 16., y + 8., control_w, 40.)
+    }
+    /// A card that can be clicked: it rises and glows under the pointer and sinks when pressed.
+    /// Returns where its content goes.
+    pub(crate) fn live_card(&mut self, p: &mut Painter, id: u32, r: Rect, selected: bool) -> Rect {
+        let h = ease(self.hover_t(id));
+        let down = self.press_t(id);
+        let r2 = Rect::new(r.x, r.y - 3. * h * (1. - down) + 1.5 * down, r.w, r.h);
+        halo(p, r2, 14., ACCENT.alpha(0.18 * h * (1. - 0.6 * down)), 4. + 8. * h);
+        plate(p, r2, 14., 8. * h * (1. - 0.7 * down));
+        let tint = if selected { 0.03 } else { 0. } + 0.015 * h;
+        if tint > 0.005 {
+            p.rect(r2, ACCENT.alpha(tint), 14.);
+        }
+        if selected {
+            p.border(r2, ACCENT, 1.5, 14., None);
+        } else if h > 0.01 {
+            p.border(r2, ACCENT.alpha(0.7 * h), 1., 14., None);
+        }
+        if down > 0.01 {
+            p.rect(r2, SHADE.alpha(0.18 * down), 14.);
+        }
+        p.hit(id, Part::Button, r);
+        self.ring(p, id, r);
+        r2
     }
     /// A round status mark: tick, warning, cross or a pulsing dot while checking.
     pub(crate) fn status(&mut self, p: &mut Painter, x: f32, y: f32, c: Check) {
@@ -385,42 +471,55 @@ impl AppState {
     }
     /// A thin progress bar; `t` in 0..1, or negative for an indeterminate sweep.
     pub(crate) fn progress(&mut self, p: &mut Painter, r: Rect, t: f32) {
-        p.rect(r, SURFACE_HI, r.h * 0.5);
-        if t < 0. {
+        let radius = r.h * 0.5;
+        well(p, r, radius);
+        let fill = if t < 0. {
             self.animate = true;
-            let ph = (self.now() * 0.7).fract() as f32;
+            let ph = (self.now() * 0.55).fract() as f32;
             let w = r.w * 0.28;
-            let x = r.x - w + (r.w + w) * ph;
-            p.push_clip(r);
-            p.rect(Rect::new(x, r.y, w, r.h), TEXT, r.h * 0.5);
-            p.pop_clip();
+            Rect::new(r.x + (r.w - w) * (0.5 - 0.5 * (ph * std::f32::consts::TAU).cos()), r.y, w, r.h)
         } else {
-            let t = t.clamp(0., 1.);
-            p.rect(Rect::new(r.x, r.y, r.w * t, r.h), TEXT, r.h * 0.5);
+            Rect::new(r.x, r.y, (r.w * t.clamp(0., 1.)).max(r.h), r.h)
+        };
+        if t != 0. {
+            p.gradient(fill, GRAD, 90., radius);
         }
     }
     /// A pop-up list under (or above, near the bottom) `anchor`. Clicks arrive as `base_id + i`.
     /// Draw it last so it sits on top.
     pub(crate) fn menu(&mut self, p: &mut Painter, base_id: u32, anchor: Rect, items: &[&str]) -> Rect {
-        let row = 38.;
+        let hints = vec![""; items.len()];
+        self.menu_hints(p, base_id, anchor, items, &hints)
+    }
+    /// The same with a small line of help under each entry that has one.
+    pub(crate) fn menu_hints(&mut self, p: &mut Painter, base_id: u32, anchor: Rect, items: &[&str], hints: &[&str]) -> Rect {
+        let row = if hints.iter().any(|h| !h.is_empty()) { 52. } else { 36. };
         let w = anchor.w.max(220.);
         let h = items.len() as f32 * row + 12.;
-        let open = self.kspring(base_id, 6, 1., SPRING_TOAST).clamp(0., 1.);
+        let key = 0x4600_0000 + (base_id & 0x00ff_ffff);
+        let open = ease(self.spring(key, 0., 100., SPRING_FOCUS) / 100.);
         let below = anchor.bottom() + 6. + h < super::paint::CANVAS_H - 10.;
-        let y = if below { anchor.bottom() + 6. } else { anchor.y - 6. - h };
-        let drift = (1. - open) * if below { -8. } else { 8. };
+        let y = if below { anchor.bottom() + 8. } else { anchor.y - 8. - h };
+        let drift = (1. - open) * if below { -10. } else { 10. };
         let r = Rect::new(anchor.x, y + drift, w, h);
-        p.rect(Rect::new(r.x - 1., r.y + 3., r.w + 2., r.h + 2.), BG.alpha(0.5), 12.);
-        p.rect(r, SURFACE_HI, 10.);
-        p.border(r, LINE, 1., 10., None);
+        shadow(p, r, 14., 16. * open);
+        p.rect(r, SURFACE_HI, 14.);
+        p.border(r, LINE, 1., 14., None);
         for (i, s) in items.iter().enumerate() {
             let id = base_id + i as u32;
             let cell = Rect::new(r.x + 6., r.y + 6. + i as f32 * row, w - 12., row);
-            let h = self.hover_t(id);
+            let h = ease(self.hover_t(id));
             if h > 0.01 {
-                p.rect(cell, TEXT.alpha(0.08 * h), 6.);
+                p.rect(cell, ACCENT.alpha(0.16 * h), 9.);
             }
-            p.text(s, cell.x + 12., cell.y + 25., bold(14.5), TEXT, false);
+            let hint = hints.get(i).copied().unwrap_or("");
+            let y = if hint.is_empty() { cell.y + row * 0.5 + 5. } else { cell.y + 22. };
+            let name = clip_text(p, s, w - 36., bold(14.));
+            p.text(&name, cell.x + 12., y, bold(14.), TEXT, false);
+            if !hint.is_empty() {
+                let hint = clip_text(p, hint, w - 36., tok(Size::Small));
+                p.text(&hint, cell.x + 12., cell.y + 40., tok(Size::Small), TEXT_DIM, false);
+            }
             p.hit(id, Part::Button, cell);
             self.ring(p, id, cell);
         }

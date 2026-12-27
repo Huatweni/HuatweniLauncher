@@ -1,6 +1,15 @@
 use super::*;
 use larp_settings::{lmb_config::LmbConfig, store::Ini};
 use serde::{Deserialize, Serialize};
+// Route the settings journal and its payloads together, including recovery.
+// Files inside a snapshot already have their final parent.
+fn inside(root: &Path, relative: &Path) -> Result<PathBuf> {
+    if relative.starts_with("settings-backup") || relative == Path::new("lmb.toml") {
+        crate::inside(&saves::home::ready(root)?, relative)
+    } else {
+        crate::inside(root, relative)
+    }
+}
 const MAX_RECORDS: usize = 3;
 
 fn allowed(path: &str) -> bool {
@@ -190,7 +199,7 @@ pub fn archive_legacy(root: &Path) -> Result<Vec<Edit>> {
     Ok(edits)
 }
 fn journal(root: &Path) -> PathBuf {
-    root.join("settings-backup/pending.json")
+    saves::home::home(root).join("settings-backup/pending.json")
 }
 fn recover_locked(root: &Path) -> Result<()> {
     let path = inside(root, Path::new("settings-backup/pending.json"))?;
@@ -231,7 +240,7 @@ fn recover_locked(root: &Path) -> Result<()> {
 fn remove_pending(root: &Path) -> Result<()> {
     fs::remove_file(journal(root))?;
     #[cfg(unix)]
-    fs::File::open(root.join("settings-backup"))?.sync_all()?;
+    fs::File::open(saves::home::home(root).join("settings-backup"))?.sync_all()?;
     Ok(())
 }
 pub(crate) fn recover_for_play(root: &Path) -> Result<()> {

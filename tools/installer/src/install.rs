@@ -18,7 +18,7 @@ use crate::shell::{self, RegVal};
 pub const LAUNCHER_EXE: &str = "huatweni-launcher.exe";
 pub const UNINSTALL_EXE: &str = "uninstall.exe";
 pub const RECORD: &str = "setup-installed.json";
-pub const APP_NAME: &str = "Huatweni's Launcher";
+pub const APP_NAME: &str = "Huatweni Launcher";
 
 /// Files the game or the launcher may have open; checked before writing.
 const BUSY_CHECK: &[&str] = &[
@@ -428,18 +428,29 @@ pub fn install(payload: &Payload, opts: &Options, mut step: impl FnMut(Step)) ->
     }
     written.insert(UNINSTALL_EXE.into());
 
+    const PREVIOUS: &str = "Huatweni's Launcher";
     let launcher = dir.join(LAUNCHER_EXE);
     if let Some(programs) = shell::programs_dir() {
         let folder = programs.join(APP_NAME);
         if shell::make_shortcut(&folder.join(format!("{APP_NAME}.lnk")), &launcher, "", APP_NAME).is_err() {
             sum.warnings.push("The Start menu shortcut could not be created.".into());
+        } else {
+            let old = programs.join(PREVIOUS);
+            let _ = fs::remove_file(old.join(format!("{PREVIOUS}.lnk")));
         }
-        let _ = shell::make_shortcut(&folder.join(format!("Uninstall {APP_NAME}.lnk")), &un, "/UNINSTALL", "Remove Huatweni's Launcher");
+        if shell::make_shortcut(&folder.join(format!("Uninstall {APP_NAME}.lnk")), &un, "/UNINSTALL", "Remove Huatweni Launcher").is_ok() {
+            let old = programs.join(PREVIOUS);
+            let _ = fs::remove_file(old.join(format!("Uninstall {PREVIOUS}.lnk")));
+            let _ = fs::remove_dir(old);
+        }
     }
-    if opts.desktop_shortcut
-        && let Some(desk) = shell::desktop_dir()
-    {
-        let _ = shell::make_shortcut(&desk.join(format!("{APP_NAME}.lnk")), &launcher, "", APP_NAME);
+    if let Some(desk) = shell::desktop_dir() {
+        let old = desk.join(format!("{PREVIOUS}.lnk"));
+        if (opts.desktop_shortcut || old.is_file())
+            && shell::make_shortcut(&desk.join(format!("{APP_NAME}.lnk")), &launcher, "", APP_NAME).is_ok()
+        {
+            let _ = fs::remove_file(old);
+        }
     }
 
     // Record + registry.
@@ -456,6 +467,11 @@ pub fn install(payload: &Payload, opts: &Options, mut step: impl FnMut(Step)) ->
     let un_cmd = format!("\"{}\" /UNINSTALL", un.display());
     let icon = launcher.to_string_lossy().to_string();
     let size = dir_size_kb(&dir.join("bin")) + dir_size_kb(&dir.join("mods")) + 9000;
+    // An install into another folder: the launcher's first start brings settings, saves and presets over from this one.
+    let before = shell::reg_read(shell::APP_KEY, "InstallDir").map(PathBuf::from);
+    if let Some(old) = before.filter(|old| replaced(old, dir)) {
+        shell::reg_write(shell::APP_KEY, &[("PreviousDir", RegVal::Str(&old.to_string_lossy()))]);
+    }
     shell::reg_write(shell::APP_KEY, &[("InstallDir", RegVal::Str(&dir_s)), ("Version", RegVal::Str(&meta.version)), ("Channel", RegVal::Str(&meta.channel))]);
     shell::reg_write(
         shell::UNINSTALL_KEY,
@@ -466,7 +482,7 @@ pub fn install(payload: &Payload, opts: &Options, mut step: impl FnMut(Step)) ->
             ("InstallLocation", RegVal::Str(&dir_s)),
             ("DisplayIcon", RegVal::Str(&icon)),
             ("UninstallString", RegVal::Str(&un_cmd)),
-            ("URLInfoAbout", RegVal::Str("https://github.com/Huatweni/HuatwenisLauncher")),
+            ("URLInfoAbout", RegVal::Str("https://github.com/Huatweni/HuatweniLauncher")),
             ("NoModify", RegVal::Dword(1)),
             ("NoRepair", RegVal::Dword(1)),
             ("EstimatedSize", RegVal::Dword(size.min(u32::MAX as u64) as u32)),
@@ -474,6 +490,30 @@ pub fn install(payload: &Payload, opts: &Options, mut step: impl FnMut(Step)) ->
     );
     shell::notify_shell();
     Ok(sum)
+}
+
+/// Whether `old` is an install of its own, and not the folder installed into.
+fn replaced(old: &Path, dir: &Path) -> bool {
+    let same = match (old.canonicalize(), dir.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => old == dir,
+    };
+    !same && old.is_absolute() && old.join(LAUNCHER_EXE).is_file()
+}
+
+#[test]
+fn only_another_install_counts_as_the_one_before() {
+    let base = std::env::temp_dir().join(format!("huatweni-previous-{}", std::process::id()));
+    let (old, new) = (base.join("old"), base.join("new"));
+    for dir in [&old, &new] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    assert!(!replaced(&old, &new));
+    for dir in [&old, &new] {
+        fs::write(dir.join(LAUNCHER_EXE), "x").unwrap();
+    }
+    assert!(replaced(&old, &new) && !replaced(&new, &new));
+    fs::remove_dir_all(base).unwrap();
 }
 
 fn fg_owned(rel: &str) -> bool {

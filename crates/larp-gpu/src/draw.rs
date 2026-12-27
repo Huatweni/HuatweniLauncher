@@ -602,6 +602,8 @@ pub(crate) struct State {
     null_flat_table: (u32, u64),
     promo_deltas: u32,
     promo_deltas_wide: [u32; 4],
+    /// The stage's `USER_RAW_SHIFTS` dword ([`State::stage_lists`]).
+    raw_shifts: u32,
     promo_kept: KeepCache,
     promo_fast_use_at: PromoFastUseAt,
     pipeline: usize,
@@ -4126,6 +4128,7 @@ impl State {
             null_flat_table,
             promo_deltas,
             promo_deltas_wide,
+            raw_shifts,
             promo_kept,
             promo_fast_use_at: _,
             pipeline,
@@ -4218,6 +4221,7 @@ impl State {
         *null_flat_table = (0, 0);
         *promo_deltas = 0;
         *promo_deltas_wide = [0; 4];
+        *raw_shifts = 0;
         *promo_kept = KeepCache::default();
         *pipeline = 0;
         *heaps = [0; 2];
@@ -5019,6 +5023,9 @@ impl State {
         if kind == USER_PROMO_DELTAS {
             return self.promo_deltas;
         }
+        if kind & !0xf == crate::pipeline::host::USER_RAW_SHIFTS {
+            return self.raw_shifts;
+        }
         if kind == USER_PROMO_DELTAS_WIDE {
             return self.promo_deltas_wide.get(dword as usize).copied().unwrap_or(0);
         }
@@ -5724,12 +5731,14 @@ impl State {
             self.promo_deltas = 0;
             self.promo_deltas_wide = [0; 4];
             if !stage.promo_cbvs.is_empty() {
-                let wide = stage.promo_window;
+                // A built-in program reads its constants from the view's first byte.
+                let exact = plan.replaced;
+                let wide = stage.promo_window && !exact;
                 let max_delta = if wide { 4096u32 } else { 16u32 };
                 let fast_use_at = self.promo_fast_use_at.0;
                 let mut ok = true;
                 for &(cbv, param) in &stage.promo_cbvs {
-                    let Some((va, delta)) = self.resolve_promo_cbv(list, compute, &table_ats, cbv, param, wide, fast_use_at) else {
+                    let Some((va, delta)) = self.resolve_promo_cbv(list, compute, &table_ats, cbv, param, wide, fast_use_at, exact) else {
                         ok = false;
                         break;
                     };
@@ -5960,6 +5969,9 @@ impl State {
                 }
                 UserDataStep::PromoDeltasWide { index, dword } => {
                     values[index as usize] = self.promo_deltas_wide.get(dword as usize).copied().unwrap_or(0);
+                }
+                UserDataStep::RawShifts { index } => {
+                    values[index as usize] = self.raw_shifts;
                 }
                 UserDataStep::QuadMask { index } => {
                     values[index as usize] = self.quad_bits;
@@ -8620,6 +8632,7 @@ impl State {
         param: u32,
         wide_window: bool,
         fast_use_at: bool,
+        exact: bool,
     ) -> Option<(u64, u32)> {
         let zero = || zero_cb().map(|&(_, va)| (va, 0u32));
         if cbv.reg >= 8 || cbv.max_bytes == 0 || cbv.max_bytes > larp_shader::emit::PROMO_CBV_MAX_BYTES {
@@ -8652,7 +8665,7 @@ impl State {
                 } else {
                     promoted_va(card_va + offset)
                 };
-                if u64::from(delta) * PROMO_ROW + reach <= ZERO_CB_BYTES {
+                if u64::from(delta) * PROMO_ROW + reach <= ZERO_CB_BYTES && !(exact && delta != 0) {
                     return Some((va, delta));
                 }
             }
@@ -9186,6 +9199,29 @@ impl State {
         } else {
             None
         };
+        if !plan.raw_shifts.is_empty() || !plan.plain_slots.is_empty() {
+            let word_of = |slot: u8, entry: u32| {
+                let p = starts.iter().find(|p| p.slot == slot)?;
+                let k = entry as usize;
+                match p.source {
+                    Source::Table(at) => self.built_ref(compute, at).words.get(k).copied(),
+                    Source::Own(start) => words[start..start + p.len].get(k).copied(),
+                }
+            };
+            // The program takes these as view slots without a look: bytes named by their place would be another view.
+            if plan.plain_slots.iter().any(|&(slot, entry)| {
+                word_of(slot, entry).is_some_and(|w| w & larp_shader::emit::BYTES_IN_HEAP != 0)
+            }) {
+                once!("draw: dropped, a built-in program's view is named by its bytes' place");
+                return None;
+            }
+            self.raw_shifts = plan.raw_shifts.iter().fold(0, |all, &(slot, entry, field)| {
+                let shift = word_of(slot, entry)
+                    .filter(|w| w & larp_shader::emit::BYTES_IN_HEAP == 0)
+                    .map_or(0, |w| host.shift_of(table_word_slot(w)));
+                all | ((shift >> 2) & 3) << (2 * field)
+            });
+        }
         if !lone {
             made.extend(starts.iter().map(|p| (p.slot, (p.offset * 8) as u32)));
             if has_flat {
@@ -11696,7 +11732,10 @@ impl State {
             split_param
                 .and(p.stages.first())
                 .and_then(|stage| crate::indirect::split_parts(stage.shader.hash.as_str()))
+                // Pairs need the clamp to halve their count.
+                .or((split_param.is_some() && p.paired_groups).then_some(1))
         };
+        let paired = p.paired_groups && water_split.is_none();
         let parts = split_param
             .zip(split_n)
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
@@ -11719,7 +11758,7 @@ impl State {
             // records into a place of a scratch buffer.
             let unclamped = parts.is_none();
             let (clamped, at) = if parts.is_some() {
-                match indirect_bound_split(list, (&args.buffer, offset)) {
+                match indirect_bound_split(list, (&args.buffer, offset), paired) {
                     Some((buf, at)) => (Some(buf), at),
                     None => {
                         why("not bounded (no clamp, or arguments not 4-byte aligned)");
@@ -11836,9 +11875,10 @@ impl State {
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         if let Some((((param, dword), n_parts), signature)) = &parts {
+            let (n_parts, pairs) = crate::indirect::parts_to_run(*n_parts, paired);
             unsafe {
-                for part in 0..*n_parts {
-                    list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
+                for part in 0..n_parts {
+                    list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART | pairs, *dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
                     list.list.ExecuteIndirect(signature, 1, bounded, at, None, 0);
                     #[cfg(test)]
@@ -12008,8 +12048,8 @@ fn stage_heap_structures(list: &HostList, hash: &str) -> bool {
 }
 
 #[inline(never)]
-fn indirect_bound_split(list: &HostList, source: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
-    crate::indirect::bound_split(list, source)
+fn indirect_bound_split(list: &HostList, source: (&ID3D12Resource, u64), paired: bool) -> Option<(ID3D12Resource, u64)> {
+    crate::indirect::bound_split(list, source, paired)
 }
 
 #[inline(never)]

@@ -3,7 +3,10 @@ mod combinatorial_tests;
 
 use super::*;
 use smoke::{click, fixture, frame};
-use std::sync::{Mutex, atomic::AtomicBool};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 #[test]
 fn driving_switches_roundtrip_independently() {
@@ -85,14 +88,18 @@ fn settings_tab(a: &mut AppState, sub: u32) -> Result<Action> {
     click(a, SUB_NAV + sub)
 }
 
-/// A main tab is active when its slanted highlight (the theme's text colour) fills it.
+/// A main tab is active when the bright bar stands at its left: closer to the accent than to the panel.
 fn tab_active(a: &AppState, i: usize) -> bool {
     let Some(r) = a.hits.iter().find(|h| h.node == NAV + i as u32).map(|h| h.rect) else {
         return false;
     };
-    let [red, green, blue, _] = pixel(a, r.x + r.w * 0.12, r.y + r.h * 0.12);
-    let fill = Rgba::hex(larp_settings::theme::palette(&a.cfg.ui.ui_theme).text);
-    red.abs_diff(fill.r) <= 6 && green.abs_diff(fill.g) <= 6 && blue.abs_diff(fill.b) <= 6
+    let [red, green, blue, _] = pixel(a, r.x + 2., r.y + r.h * 0.5);
+    let theme = larp_settings::theme::palette(&a.cfg.ui.ui_theme);
+    let far = |c: u32| {
+        let c = Rgba::hex(c);
+        u32::from(red.abs_diff(c.r)) + u32::from(green.abs_diff(c.g)) + u32::from(blue.abs_diff(c.b))
+    };
+    far(theme.accent) < far(theme.surface)
 }
 
 struct Fake {
@@ -213,9 +220,9 @@ fn five_main_tabs_with_settings_highlight_on_every_sub_view() -> Result<()> {
         assert_eq!(place(&a, NAV + i).x, place(&a, NAV).x);
         assert!(place(&a, NAV + i).y >= place(&a, NAV + i - 1).bottom());
     }
-    // PLAY and its menu button touch but never overlap.
+    // PLAY and its menu button stand close together but never overlap.
     let (play, caret) = (place(&a, PLAY), place(&a, PLAY_CARET));
-    assert!((caret.x - play.right()).abs() <= 1. && caret.y == play.y && caret.h == play.h);
+    assert!((0. ..=8.).contains(&(caret.x - play.right())) && caret.y == play.y && caret.h == play.h);
     assert!(tab_active(&a, 0) && !tab_active(&a, 1));
     click(&mut a, NAV + 1)?;
     frame(&mut a)?;
@@ -390,13 +397,67 @@ fn section_keys(a: &AppState, section: Section) -> Vec<&'static str> {
 }
 
 #[test]
+fn game_volume_drag_and_navigation_stop_at_the_ends() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    a.goto(Page::Audio);
+    frame(&mut a)?;
+    let id = row_id("game_volume");
+    let r = a.hits.iter().find(|h| h.node == id && h.part == Part::SliderTrack).unwrap().rect;
+    let y = r.y + r.h / 2.;
+    a.input(Input::Down(r.x + 0.8 * r.w, y))?;
+    assert_eq!(a.cfg.overrides["LARP_AUDIO_VOLUME"], "240");
+    a.input(Input::Move(r.right() + 40., y))?;
+    a.input(Input::Up(r.right() + 40., y))?;
+    for (mode, input) in [(InputMode::Keyboard, Input::Key(39)), (InputMode::Gamepad, Input::Pad(8))] {
+        a.mode = mode;
+        a.focus = id;
+        a.input(input)?;
+        assert_eq!(a.cfg.overrides["LARP_AUDIO_VOLUME"], "300");
+    }
+    a.input(Input::Down(r.right() - 1., y))?;
+    a.input(Input::Up(r.x - 20., y))?;
+    assert_eq!(a.cfg.overrides["LARP_AUDIO_VOLUME"], "0");
+    Ok(())
+}
+
+#[test]
+fn native_controls_reflect_installation_and_keep_delete_separate() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut a = app(root)?;
+    a.hw.vendor = Some(0x10de);
+    a.hw.gpu = Some("NVIDIA GeForce RTX 3080".into());
+    a.goto(Page::Expert);
+    let Some(m) = updater::native::manifest() else { return Ok(()) };
+    frame(&mut a)?;
+    assert!(a.hits.iter().any(|h| h.node == INSTALL_NATIVE));
+    fs::create_dir_all(root.join("bin"))?;
+    fs::File::create(root.join("bin/huatweni-native.exe"))?.set_len(m.size as u64)?;
+    assert!(!a.native_buttons().iter().any(|b| b.0 == PREP_NATIVE));
+    fs::write(root.join("bin/huatweni-native.json"), serde_json::to_vec(&m)?)?;
+    fs::create_dir_all(root.join("data/native"))?;
+    fs::write(root.join("data/native/render.pack"), b"fixture")?;
+    frame(&mut a)?;
+    for id in INSTALL_NATIVE..=CLEAR_NATIVE {
+        assert!(a.hits.iter().any(|h| h.node == id), "missing button {id}");
+    }
+    click(&mut a, REMOVE_NATIVE)?;
+    assert_eq!(a.native_confirm, Some(REMOVE_NATIVE));
+    click(&mut a, CLEAR_NATIVE)?;
+    assert_eq!(a.native_confirm, Some(CLEAR_NATIVE));
+    assert!(a.task.is_none());
+    Ok(())
+}
+
+#[test]
 fn native_renderer_requires_local_helper_and_rtx() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut a = app(dir.path())?;
     let i = key("native_renderer");
     a.hw.vendor = Some(0x10de);
     a.hw.gpu = Some("NVIDIA GeForce RTX 3080".into());
-    assert!(!a.visible(i));
+    assert_eq!(a.visible(i), updater::native::manifest().is_some());
     fs::create_dir_all(dir.path().join("bin"))?;
     fs::write(dir.path().join("bin/huatweni-native.exe"), b"fixture")?;
     assert!(a.visible(i));
@@ -882,7 +943,7 @@ fn recomplauncher_suppresses_the_startup_update_check() -> Result<()> {
     a.passive_update_check(Some(OsStr::new("1")));
     assert!(a.update_job.is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(a.cfg.ui.update_feed, "github:Huatweni/HuatwenisLauncher");
+    assert_eq!(update_feed::github_repo(&a.cfg.ui.update_feed), update_feed::github_repo(DEFAULT_FEED));
     a.cfg.ui.update_feed.clear();
     for allowed in [Some(OsStr::new("0")), None] {
         a.passive_update_check(allowed);
@@ -1094,7 +1155,7 @@ fn launching_hides_on_window_ready_and_restores_on_exit() -> Result<()> {
     assert_eq!(poll_now(&mut a)?, Action::None);
     let l = a.launch.as_ref().unwrap();
     assert_eq!(l.fraction(), Some(0.5));
-    assert_eq!(l.phase(), "Compiling shaders");
+    assert_eq!(l.phase(), "Getting ready");
     frame(&mut a)?;
     write_logs(d.path(), "prewarm-progress.json", r#"{"phase":"window_ready","done":10,"total":10}"#)?;
     assert_eq!(poll_now(&mut a)?, Action::Hide);
@@ -1315,7 +1376,7 @@ fn tools_open_files_and_folders() -> Result<()> {
         bail!("lmb.toml not opened")
     };
     assert!(path.ends_with("lmb.toml") && path.is_file());
-    assert!(matches!(click(&mut a, LOGS)?, Action::Open(p) if p.ends_with("logs")));
+    assert!(matches!(a.activate(LOGS, 1, None)?, Action::Open(p) if p.ends_with("logs")));
     click(&mut a, SHADERS)?;
     frame(&mut a)?;
     let Action::Open(cache) = click(&mut a, CACHE_OPEN)? else {
@@ -1653,7 +1714,8 @@ fn the_performance_page_reads_the_last_session_and_saves_a_report() -> Result<()
     larp_launcher::perf::remember(&logs, &old.summary("older", "Xbox Series S · DLSS quality · FG 2x · draw 80%"))?;
     fs::write(logs.join("play.log.err"), newer)?;
     fs::write(logs.join("play.log"), "settings       lmb.toml: LARP_UPSCALER=dlss\nsettings       lmb.toml: LARP_UPSCALER_SCALE=quality\nsettings       lmb.toml: LARP_FRAME_GENERATION=2x\nsettings       lmb.toml: LARP_LOD_SCALE_DEFAULT=0.80\nconsole        Xbox Series S\n")?;
-    settings_tab(&mut a, 7)?;
+    a.goto(Page::System);
+    a.sub = 3;
     frame(&mut a)?;
     click(&mut a, PERF_PAGE)?;
     assert_eq!(a.page, Page::Performance);
@@ -1906,4 +1968,110 @@ fn rows_kept_as_overrides_move_to_their_own_keys() -> Result<()> {
     assert!(text.contains("sensitivity = 1.50") && text.contains("invert_y = true"));
     assert_eq!(LmbConfig::parse(&text)?, cfg);
     Ok(())
+}
+
+/// Every setting stands in one place: on one page, once, and nowhere else.
+#[test]
+fn no_setting_is_on_two_pages() {
+    let mut seen = std::collections::HashSet::new();
+    for (_, _, keys) in rows::layout() {
+        for key in keys {
+            assert!(seen.insert(*key), "{} is there twice", ROWS[*key].key);
+        }
+    }
+    assert_eq!(seen.len(), ROWS.len());
+}
+
+/// A page nobody touches settles and then draws nothing more.
+#[test]
+fn pages_come_to_rest() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = app(d.path())?;
+    // Real movement, not the still pictures of the other tests.
+    a.smoke = false;
+    a.cfg.ui.reduce_motion = false;
+    for page in [Page::Home, Page::Graphics, Page::Tools, Page::System, Page::Saves] {
+        a.goto(page);
+        a.until = 0.;
+        frame(&mut a)?;
+        let start = Instant::now();
+        // (Home looks at the PC first, in a thread of its own.)
+        while a.animate && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(30));
+            a.poll()?;
+            frame(&mut a)?;
+        }
+        assert!(!a.animate, "{page:?} never rests");
+    }
+    Ok(())
+}
+
+/// Pages with the window's own buttons: they answer everywhere, and the empty bar moves it.
+#[test]
+fn the_windows_own_buttons_answer_on_every_screen() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = app(d.path())?;
+    for page in [Page::Home, Page::Setup(1), Page::Tools, Page::Upscaling] {
+        a.goto(page);
+        frame(&mut a)?;
+        for (id, want) in [
+            (shell::WIN_MIN, Action::Hide),
+            (shell::WIN_MAX, Action::Maximize),
+            (shell::WIN_CLOSE, Action::Quit),
+        ] {
+            let r = a.hits.iter().find(|h| h.node == id).context("window button")?.rect;
+            let (x, y) = (r.x + r.w / 2., r.y + r.h / 2.);
+            assert_eq!(a.input(Input::Down(x, y))?, Action::None);
+            assert_eq!(a.input(Input::Up(x, y))?, want);
+            // Let go somewhere else: nothing happens.
+            a.input(Input::Down(x, y))?;
+            assert_eq!(a.input(Input::Up(x, y + 300.))?, Action::None);
+        }
+        assert_eq!(a.frame_part(700., 2.), FramePart::Caption);
+        assert_eq!(a.frame_part(700., 400.), FramePart::Page);
+    }
+    Ok(())
+}
+
+/// The screens the smoke run cannot reach, drawn once. `LARP_SHOTS` names a folder for them.
+#[test]
+fn pictures_of_the_other_screens() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = app(d.path())?;
+    let out = std::env::var_os("LARP_SHOTS").map(PathBuf::from);
+    let shot = |a: &mut AppState, name: &str| -> Result<()> {
+        frame(a)?;
+        if let Some(out) = &out {
+            larp_ui::soft::write_png(&a.software(), &out.join(format!("{name}.png")))?;
+        }
+        Ok(())
+    };
+    let game = d.path().join("game");
+    fs::create_dir_all(&game)?;
+    fs::write(game.join("truekeys.ini"), "[native]\nSpace = JUMP\nV = VEH_HORN\n\n[mouse]\nsensitivity = 1.00\n")?;
+    a.game = Some(game.join("game.exe"));
+    settings_tab(&mut a, 3)?;
+    a.hk_load();
+    shot(&mut a, "keys")?;
+    a.goto(Page::Changelog);
+    shot(&mut a, "changelog")?;
+    a.goto(Page::Shader);
+    shot(&mut a, "shader")?;
+    a.goto(Page::Tools);
+    a.hover = Some(DESKTOP);
+    a.down = Some((STEAM, Part::Button));
+    shot(&mut a, "hover")?;
+    (a.hover, a.down) = (None, None);
+    a.goto(Page::Graphics);
+    a.mode = InputMode::Keyboard;
+    a.focus = ROW + rows::index("view_distance") as u32;
+    a.maximized = true;
+    shot(&mut a, "focus")?;
+    a.cfg.ui.ui_theme = "light".into();
+    shot(&mut a, "light")?;
+    a.cfg.ui.ui_theme = "graphite".into();
+    let _keep = launch(&mut a);
+    write_logs(d.path(), "prewarm-progress.json", r#"{"phase":"compiling_shaders","done":37,"total":100,"message":"Pipelines"}"#)?;
+    poll_now(&mut a)?;
+    shot(&mut a, "starting")
 }

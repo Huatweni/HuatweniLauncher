@@ -370,13 +370,45 @@ pub fn chosen_walk(env: &std::collections::BTreeMap<String, String>) -> Option<(
 
 /// Applies [`split`], [`pickup`], [`settle`] and [`walk`] to the game folder's file, keeping a copy of the
 /// file from before. Returns whether it changed. No truekeys, nothing to do.
+fn aircraft(text: &str) -> String {
+    let mut native = false;
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let body = line.split('#').next().unwrap_or("").trim();
+        if body.starts_with('[') {
+            native = body.eq_ignore_ascii_case("[native]");
+        }
+        let replacement = match body {
+            "Num7 = VEH_FLY_SELECT_TARGET_LEFT" => Some(("A", "VEH_FLY_YAW_LEFT VEH_PLANE_YAW_LEFT")),
+            "Num9 = VEH_FLY_SELECT_TARGET_RIGHT" => Some(("D", "VEH_FLY_YAW_RIGHT VEH_PLANE_YAW_RIGHT")),
+            _ => None,
+        };
+        if native && let Some((key, action)) = replacement
+            && text.lines().any(|s| s.split('#').next().unwrap_or("").trim() == format!("{key} = {action}"))
+        {
+            out.push_str(&line.replace(body, &format!("{} = {action}", &body[..4])));
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+#[test]
+fn aircraft_keeps_custom_keys() {
+    let text = "[native]\nA = VEH_FLY_YAW_LEFT VEH_PLANE_YAW_LEFT\nNum7 = VEH_FLY_SELECT_TARGET_LEFT\nNum9 = OTHER\n[heli]\nNum8 = @PITCH_DOWN";
+    let moved = aircraft(text);
+    assert!(moved.contains("Num7 = VEH_FLY_YAW_LEFT VEH_PLANE_YAW_LEFT\nNum9 = OTHER"));
+    assert_eq!(aircraft(&moved), moved);
+}
+
 pub fn apply(game_dir: &Path, on: bool, weapons: bool, walk_key: Option<(&str, f32)>) -> Result<bool> {
     let path = game_dir.join(FILE);
     if !path.is_file() {
         return Ok(false);
     }
     let text = fs::read_to_string(&path).context("Could not read truekeys.ini")?;
-    let mut new = text.clone();
+    let mut new = aircraft(&text);
     for step in [&|t: &str| split(t, on) as Option<String>, &|t: &str| pickup(t, weapons), &settle, &|t: &str| walk(t, walk_key)] as [&dyn Fn(&str) -> Option<String>; 4] {
         new = step(&new).unwrap_or(new);
     }

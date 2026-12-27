@@ -1,5 +1,5 @@
-//! HDR screenshots for the launcher's HDR calibration (F11 in play): the scene before the tone mapping,
-//! saved so that the launcher can tone map it again with any calibration, live, as the game would.
+//! Async native-style PNG screenshots. Set LARP_CAPTURE_CALIBRATION=1
+//! to use the screenshot key for the launcher's HDR calibration instead.
 //!
 //! The tone mapping's replacement (`7c649c422f6208e4.pixel.hdr.hlsl`) draws, while a shot is taken, the
 //! scene it would tone map instead of its picture: tone mapper 10 the ungraded scene, 11 the scene through
@@ -15,11 +15,6 @@
 //! The two marked frames flash on the screen. Only where the tone mapping runs (HDR on, the tone mapper
 //! not off, at the start) and the picture is HDR10.
 //!
-//! Before them, the same press saves the frame as it is shown (the HUD in it, the tone mapping as set) to
-//! `LARP_SCREENSHOTS` as `larp <date> <time>`: in HDR a `.jxr` (JPEG XR, scRGB half floats, as Windows'
-//! Game Bar saves HDR captures: Photos, browsers and editors show it in HDR) and a `.png` tone mapped to SDR
-//! beside it; in SDR the `.png` alone.
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
 
@@ -33,7 +28,7 @@ const MAX_WIDTH: u32 = 1280;
 /// Frames a shot waits for its marked frames before falling back to a direct HUD-less capture.
 const PATIENCE: u32 = 30;
 
-/// 0 none, 3 the frame as shown wanted (the screenshot), 1 the ungraded marked scene,
+/// 0 none, 1 the ungraded marked scene,
 /// 2 the graded marked scene, 4 a direct unmarked HDR10 HUD-less calibration capture.
 static STAGE: AtomicU8 = AtomicU8::new(0);
 static WAITED: AtomicU32 = AtomicU32::new(0);
@@ -114,47 +109,30 @@ pub fn key_state(held: bool) {
 
 use larp_ingame_ui::{host::ScreenshotNotice, line::Line};
 
-static CAPTURE_ERROR: AtomicU8 = AtomicU8::new(0);
 static WRITE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static WRITE_NOTICE: Mutex<Option<ScreenshotNotice>> = Mutex::new(None);
 
-const BAD_FORMAT: u8 = 1;
-const READBACK_FAILED: u8 = 2;
-const WRITER_UNAVAILABLE: u8 = 3;
+// Keep a completed screenshot ahead of the latest view change.
+static VIEW: AtomicU8 = AtomicU8::new(0);
+
+pub fn view_changed(first: bool) {
+    VIEW.store(if first { 1 } else { 2 }, Release);
+}
 
 pub(crate) fn notice_pending() -> bool {
-    CAPTURE_ERROR.load(Relaxed) != 0 || WRITE_READY.load(std::sync::atomic::Ordering::Acquire)
+    WRITE_READY.load(Acquire) || VIEW.load(Acquire) != 0
 }
 
 pub fn take_notice() -> Option<ScreenshotNotice> {
-    let error = match CAPTURE_ERROR.swap(0, Relaxed) {
-        BAD_FORMAT => Some("Unsupported frame format"),
-        READBACK_FAILED => Some("Could not read the frame"),
-        WRITER_UNAVAILABLE => Some("Screenshot writer could not start"),
-        _ => None,
-    };
-    if let Some(message) = error {
-        return Some(ScreenshotNotice::Failed(Line::format(format_args!("{message}"))));
-    }
-    if !WRITE_READY.load(std::sync::atomic::Ordering::Acquire) {
-        return None;
+    if !WRITE_READY.load(Acquire) {
+        return match VIEW.swap(0, Acquire) {
+            0 => None,
+            view => Some(ScreenshotNotice::ViewChanged(view == 1)),
+        };
     }
     let mut notice = WRITE_NOTICE.lock().unwrap_or_else(|e| e.into_inner());
     WRITE_READY.store(false, Relaxed);
     notice.take()
-}
-
-fn screenshot_notice(path: &std::path::Path, result: std::io::Result<()>) -> ScreenshotNotice {
-    match result {
-        Ok(()) => {
-            tracing::info!(path = %path.display(), "screenshot: saved");
-            ScreenshotNotice::Saved(Line::format(format_args!("{}", path.display())))
-        }
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "screenshot: not saved");
-            ScreenshotNotice::Failed(Line::format(format_args!("{error}")))
-        }
-    }
 }
 
 fn publish_screenshot(notice: ScreenshotNotice) {
@@ -163,19 +141,6 @@ fn publish_screenshot(notice: ScreenshotNotice) {
     WRITE_READY.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// The shot key: an SDR or HDR screenshot over the next frames.
-pub fn key() {
-    if STAGE.load(Relaxed) != 0 {
-        return;
-    }
-    WAITED.store(0, Relaxed);
-    *FIRST.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *FALLBACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    STAGE.store(3, Relaxed);
-}
-
-/// After the screenshot: arm the calibration capture whenever HDR or tone mapping
-/// is active and a calibration folder can be resolved (#94).
 fn calibration_next() {
     let tonemap = crate::tonemap::wanted();
     let hdr = crate::hdr::hdr_active();
@@ -211,8 +176,6 @@ pub(crate) struct Reads {
     pub(crate) now: bool,
     /// The picture before the planes, for the calibration's scene.
     pub(crate) scene: bool,
-    /// The frame as shown, for the synchronous F11 calibration screenshot.
-    pub(crate) shot: bool,
     /// Non-perturbing `Ctrl+F12` burst request id; 0 when idle.
     pub(crate) bundle_gen: u64,
     /// Zero-based frame index inside the `Ctrl+F12` 8-frame burst (`0..8`).
@@ -220,9 +183,8 @@ pub(crate) struct Reads {
 }
 
 impl Reads {
-    /// Whether the frame as shown is read back synchronously (F11 calibration only).
-    pub(crate) fn shown(self) -> bool {
-        self.shot
+    pub(crate) fn picture(self) -> bool {
+        self.bundle_gen != 0 && self.bundle_slot == PICTURE_SLOT
     }
 
     /// Whether this present participates in an async, non-perturbing `Ctrl+F12` burst.
@@ -238,7 +200,6 @@ pub(crate) fn decide(stage: u8, wanted: bool, arm: &crate::bug_bundle::Arm) -> R
     Reads {
         now: wanted || stage != 0,
         scene: matches!(stage, 1 | 2 | 4),
-        shot: stage == 3,
         bundle_gen,
         bundle_slot,
     }
@@ -246,7 +207,16 @@ pub(crate) fn decide(stage: u8, wanted: bool, arm: &crate::bug_bundle::Arm) -> R
 
 /// This present's read-back decision, `wanted` when the frame is saved or listed.
 pub(crate) fn reads(wanted: bool) -> Reads {
-    decide(STAGE.load(Relaxed), wanted, &crate::bug_bundle::ARM)
+    let reads = decide(STAGE.load(Relaxed), wanted, &crate::bug_bundle::ARM);
+    with_picture(reads, REQUEST.load(Acquire))
+}
+
+fn with_picture(mut reads: Reads, id: u64) -> Reads {
+    if id != 0 && !reads.bundle_burst() {
+        reads.bundle_gen = id;
+        reads.bundle_slot = PICTURE_SLOT;
+    }
+    reads
 }
 
 /// The tone mapper the replacement draws with while a shot is taken.
@@ -466,37 +436,6 @@ fn save(first: (u32, u32, Vec<f32>), second: (u32, u32, Vec<f32>), game_nits: f3
 
 // ---------------------------------------------------------------- the screenshot (the frame as shown)
 
-/// The folder screenshots go to: `LARP_SCREENSHOTS`, or `<install_root>\screenshots` beside `bin\larp.exe`.
-fn shots_folder() -> Option<std::path::PathBuf> {
-    non_empty_path(std::env::var_os("LARP_SCREENSHOTS")).or_else(|| {
-        let exe = std::env::current_exe().ok()?;
-        let bin = exe.parent()?;
-        let root = if bin.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
-            bin.parent().unwrap_or(bin)
-        } else {
-            bin
-        };
-        Some(root.join("screenshots"))
-    })
-}
-
-/// `larp 2026-12-09 01-02-03` (UTC) for the file names.
-fn stamp() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
-    // Days to a civil date (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("larp {y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}", rem / 3600, rem / 60 % 60, rem % 60)
-}
-
 /// BT.2020 to BT.709, both linear.
 const BT2020_TO_709: [[f32; 3]; 3] = [
     [1.660_49, -0.587_64, -0.072_85],
@@ -534,7 +473,7 @@ pub(crate) fn readable(format: DXGI_FORMAT) -> bool {
 }
 
 /// A frame read back as 8-bit sRGB RGB rows, downsampled to at most `max_width` wide:
-/// SDR as shown, HDR10 tone mapped as the screenshot's SDR picture is. `None` for any other format.
+/// SDR as shown, HDR10 tone mapped for a diagnostic thumbnail. `None` for any other format.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sdr_picture(
     rows: &[u8],
@@ -592,140 +531,222 @@ pub(crate) fn sdr_picture(
     Some((w as u32, h as u32, out))
 }
 
-/// Takes the frame as shown, read back at a present (the copy done): saved, and the calibration next.
-#[inline(never)]
-pub(crate) fn take_final(buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT, reads: Reads) {
-    // `Ctrl+F12` bursts now use the async non-perturbing readback ring (`bug_bundle::submit_burst_frame`)
-    // instead of synchronous `take_final`. Keep this path strictly for F11 calibration screenshots.
-    if !reads.shot {
+// Tequila 0.7.1 screenshot.rs and render/screen.rs (GPL-3.0-or-later).
+// Use the async copy ring for both ordinary presents and generated frames.
+// Reserve a slot *index* outside the diagnostic burst range, not a GPU buffer.
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Release}};
+use std::sync::{OnceLock, mpsc};
+use crate::bug_bundle::ScreenshotFrame;
+
+pub(crate) const PICTURE_SLOT: u32 = u32::MAX;
+static BUSY: AtomicBool = AtomicBool::new(false);
+static NEXT: AtomicU64 = AtomicU64::new(1);
+static REQUEST: AtomicU64 = AtomicU64::new(0);
+static MAIL: Mutex<Option<(u64, mpsc::SyncSender<ScreenshotFrame>)>> = Mutex::new(None);
+static HOME: OnceLock<(PathBuf, Option<String>)> = OnceLock::new();
+
+pub fn configure(home: PathBuf, choice: Option<String>) {
+    let choice = choice.map(|v| v.trim().to_ascii_lowercase()).filter(|v| matches!(v.as_str(), "pictures" | "captures" | "tequila"));
+    let _ = HOME.set((home, choice));
+}
+
+pub fn key() {
+    if std::env::var("LARP_CAPTURE_CALIBRATION").as_deref() == Ok("1") {
+        if STAGE.load(Relaxed) == 0 {
+            WAITED.store(0, Relaxed);
+            *FIRST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *FALLBACK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            calibration_next();
+        }
         return;
     }
-    calibration_next();
+    request(None);
+}
+
+type Photo = (String, fn() -> PathBuf);
+
+pub fn photo(name: String, folder: fn() -> PathBuf) -> bool {
+    request(Some((name, folder)))
+}
+
+fn request(photo: Option<Photo>) -> bool {
+    if BUSY.swap(true, Acquire) {
+        return false;
+    }
+    let id = NEXT.fetch_add(1, Relaxed);
+    let (tx, rx) = mpsc::sync_channel(1);
+    *MAIL.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, tx));
+    REQUEST.store(id, Release);
+    let is_photo = photo.is_some();
+    let worker = move || {
+        let frame = rx.recv_timeout(std::time::Duration::from_secs(10));
+        REQUEST.store(0, Release);
+        *MAIL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let result = frame.map_err(|_| "no picture came".to_owned()).and_then(|frame| save_picture(frame, photo));
+        report(is_photo, result);
+        BUSY.store(false, Release);
+    };
+    if let Err(e) = std::thread::Builder::new().name("screenshot".into()).spawn(worker) {
+        REQUEST.store(0, Release);
+        *MAIL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        report(is_photo, Err(e.to_string()));
+        BUSY.store(false, Release);
+        return false;
+    }
+    true
+}
+
+pub(crate) fn deliver(id: u64, picture: ScreenshotFrame) {
+    if REQUEST.compare_exchange(id, 0, Acquire, Relaxed).is_ok() {
+        let mail = MAIL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((wanted, tx)) = mail.as_ref() && id == *wanted {
+            let _ = tx.try_send(picture);
+        }
+    }
+}
+
+fn report(photo: bool, result: Result<PathBuf, String>) {
+    let notice = match result {
+        Ok(path) => {
+            tracing::info!(path = %path.display(), "screenshot: saved");
+            if photo {
+                let profile = std::env::var_os("USERPROFILE").unwrap_or_default();
+                let short = path.strip_prefix(profile).unwrap_or(&path);
+                ScreenshotNotice::PhotoSaved(Line::format(format_args!("{}", short.display())))
+            } else {
+                ScreenshotNotice::Saved(Line::format(format_args!("{}", path.file_name().unwrap_or_default().to_string_lossy())))
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "screenshot: not saved");
+            let why = Line::format(format_args!("{error}"));
+            if photo { ScreenshotNotice::PhotoFailed(why) } else { ScreenshotNotice::Failed(why) }
+        }
+    };
+    publish_screenshot(notice);
+}
+
+fn shots_folder() -> Option<PathBuf> {
+    let set = std::env::var("LARP_SCREENSHOT_DIR").ok().filter(|v| !v.trim().is_empty());
+    let (home, choice) = HOME.get()?;
+    folder_for(set.as_deref().or(choice.as_deref()), std::env::var_os("USERPROFILE").map(PathBuf::from), Some(home.clone()))
+}
+
+
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+fn folder_for(set: Option<&str>, profile: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    match set.map(str::trim).unwrap_or_default() {
+        "" | "default" | "tequila" => home.map(|home| home.join("screenshots")),
+        "pictures" => profile.map(|own| own.join("Pictures").join("Huatweni Launcher")),
+        "captures" => profile.map(|own| own.join("Videos").join("Captures")),
+        path => Some(PathBuf::from(path)),
+    }
+}
+
+fn time() -> String {
+    // SAFETY: plain numbers, filled in by a plain question.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+fn save_picture(frame: ScreenshotFrame, photo: Option<Photo>) -> Result<PathBuf, String> {
+    let (buffer, footprint) = frame.ready().ok_or("GPU readback timed out")?;
     let f = footprint.Footprint;
     let (w, h, pitch) = (f.Width as usize, f.Height as usize, f.RowPitch as usize);
-    let hdr = is_hdr10_format(f.Format);
-    let sdr8 = is_sdr8_format(f.Format);
-    if !hdr && !sdr8 {
-        CAPTURE_ERROR.store(BAD_FORMAT, Relaxed);
-        return;
+    let stride = pixel_size(f.Format);
+    if stride == 0 || w == 0 || h == 0 || pitch < w * stride {
+        return Err("unsupported frame format".into());
     }
-    let bgr = is_bgr8_format(f.Format);
+    let white = if crate::hdr::hdr_active() { crate::hdr::paper_white().clamp(80.0, 500.0) } else { 0.0 };
     let mut data = std::ptr::null_mut();
-    // SAFETY: the copy finished (the present's list is waited for when read back); the mapping spans the rows.
-    let rows: Vec<u8> = unsafe {
-        if buffer.Map(0, None, Some(&mut data)).is_err() {
-            CAPTURE_ERROR.store(READBACK_FAILED, Relaxed);
-            return;
-        }
-        let v = std::slice::from_raw_parts(data.cast::<u8>(), pitch * h).to_vec();
+    // SAFETY: the queue fence has completed and the ring slot stays ours until
+    // frame drops. The last row need not have trailing pitch padding.
+    let rgb = unsafe {
+        buffer.Map(0, None, Some(&mut data)).map_err(|e| e.to_string())?;
+        let rows = std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), pitch * (h - 1) + w * stride);
+        let rgb = pixels(rows, [w, h], pitch, f.Format, white, photo.is_some());
         buffer.Unmap(0, None);
-        v
+        rgb
     };
-    let values = crate::tonemap::constants();
-    let paper = f32::from_bits(values[crate::tonemap::Field::GameNits as usize]).max(80.0);
-    let peak = f32::from_bits(values[crate::tonemap::Field::PeakNits as usize]).max(paper);
-    if std::thread::Builder::new().name("screenshot".into()).spawn(move || {
-        let Some(dir) = shots_folder() else {
-            publish_screenshot(ScreenshotNotice::Failed(Line::format(format_args!("No screenshot folder (LARP_SCREENSHOTS)"))));
-            return;
+    drop(frame);
+    let (dir, stem) = match photo {
+        Some((stem, folder)) => (folder(), stem),
+        None => (shots_folder().ok_or("there is no folder for it")?, format!("Huatweni_{}", time())),
+    };
+    let png = crate::capture::png_bytes(w as u32, h as u32, &rgb);
+    save_unique(&dir, &stem, &png).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+fn save_unique(dir: &Path, stem: &str, png: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    for n in 0..1000 {
+        let path = dir.join(if n == 0 { format!("{stem}.png") } else { format!("{stem}_{n}.png") });
+        let mut file = match std::fs::File::create_new(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            other => other?,
         };
-        let base = dir.join(stamp());
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            publish_screenshot(screenshot_notice(&dir, Err(error)));
-            return;
-        }
-        let png_path = base.with_extension("png");
-        let word = |x: usize, y: usize| {
-            let at = y * pitch + x * 4;
-            u32::from_le_bytes([rows[at], rows[at + 1], rows[at + 2], rows[at + 3]])
-        };
-        let mut png = Vec::with_capacity(w * h * 3);
-        if !hdr {
-            for y in 0..h {
-                for x in 0..w {
-                    let p = &rows[y * pitch + x * 4..][..3];
-                    if bgr { png.extend([p[2], p[1], p[0]]) } else { png.extend_from_slice(p) }
-                }
-            }
-            let saved = crate::capture::write_png(&png_path, w as u32, h as u32, png);
-            publish_screenshot(screenshot_notice(&png_path, saved));
-            return;
-        }
-        // HDR10: PQ BT.2020 to linear BT.709 nits; scRGB (1.0 = 80 nits) for the JPEG XR, and an SDR picture
-        // (the brightest channel through an extended Reinhard: paper white at half, the peak at white, hue kept).
-        let wr = peak / paper;
-        let mut scrgb = Vec::with_capacity(w * h * 8);
-        for y in 0..h {
-            for x in 0..w {
-                let n = hdr10_nits(word(x, y));
-                for ch in n {
-                    scrgb.extend_from_slice(&half_signed(ch / 80.0).to_le_bytes());
-                }
-                scrgb.extend_from_slice(&0x3c00u16.to_le_bytes());
-                png.extend(sdr_from_nits(n, paper, wr));
-            }
-        }
-        let png_result = crate::capture::write_png(&png_path, w as u32, h as u32, png);
-        let hdr_path = base.with_extension("jxr");
-        match write_jxr(&hdr_path, w as u32, h as u32, &scrgb) {
-            Ok(()) => {
-                let _ = screenshot_notice(&png_path, png_result);
-                publish_screenshot(screenshot_notice(&hdr_path, Ok(())));
-            }
-            Err(error) => {
-                tracing::warn!(%error, path = %hdr_path.display(), "screenshot: JPEG XR encoding failed");
-                publish_screenshot(screenshot_notice(&png_path, png_result));
-            }
-        }
-    }).is_err() {
-        CAPTURE_ERROR.store(WRITER_UNAVAILABLE, Relaxed);
+        file.write_all(png)?;
+        return Ok(path);
     }
+    Err(std::io::Error::other("every name for it is taken"))
 }
 
-/// A half float of `v`, its sign kept (scRGB holds colours outside BT.709 as negatives).
-fn half_signed(v: f32) -> u16 {
-    if v < 0.0 { 0x8000 | half(-v) } else { half(v) }
+fn pixel_size(format: DXGI_FORMAT) -> usize {
+    if format == DXGI_FORMAT_R16G16B16A16_FLOAT { 8 } else if readable(format) { 4 } else { 0 }
 }
 
-/// Writes 64bpp RGBA half-float scRGB pixels as a JPEG XR file, through Windows' imaging component.
-fn write_jxr(path: &std::path::Path, w: u32, h: u32, pixels: &[u8]) -> windows::core::Result<()> {
-    use windows::Win32::Graphics::Imaging::*;
-    use windows::Win32::System::Com::*;
-    let wide: Vec<u16> = path.as_os_str().encode_wide_nul();
-    // SAFETY: COM on this thread of ours; the factory's own objects; `pixels` is h rows of w * 8 bytes.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let stream = factory.CreateStream()?;
-        stream.InitializeFromFilename(windows::core::PCWSTR(wide.as_ptr()), windows::Win32::Foundation::GENERIC_WRITE.0)?;
-        let encoder = factory.CreateEncoder(&GUID_ContainerFormatWmp, std::ptr::null())?;
-        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
-        let mut frame: Option<IWICBitmapFrameEncode> = None;
-        let mut props: Option<windows::Win32::System::Com::StructuredStorage::IPropertyBag2> = None;
-        encoder.CreateNewFrame(&mut frame, &mut props)?;
-        let frame = frame.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-        frame.Initialize(props.as_ref())?;
-        frame.SetSize(w, h)?;
-        let mut format = GUID_WICPixelFormat64bppRGBAHalf;
-        frame.SetPixelFormat(&mut format)?;
-        if format != GUID_WICPixelFormat64bppRGBAHalf {
-            return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+fn pixels(rows: &[u8], [w, h]: [usize; 2], pitch: usize, format: DXGI_FORMAT, white: f32, photo: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(w * h * 3);
+    for row in rows.chunks(pitch).take(h) {
+        let stride = pixel_size(format);
+        for p in row[..w * stride].chunks_exact(stride) {
+            if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+                // scRGB is linear BT.709, where 1.0 corresponds to 80 nits.
+                out.extend([0, 2, 4].map(|i| {
+                    let light = crate::capture::half(u16::from_le_bytes([p[i], p[i + 1]])).max(0.0);
+                    if white <= 0.0 {
+                        return srgb(light);
+                    }
+                    let light = f64::from(light * 80.0 / white);
+                    let mapped = if photo { bent(light) } else { light };
+                    (mapped.min(1.0).powf(1.0 / 2.2) * 255.0).round() as u8
+                }));
+            } else if is_hdr10_format(format) {
+                let word = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                let c = [0, 10, 20].map(|shift| f64::from((word >> shift) & 1023u32) / 1023.0);
+                let rgb = if white > 0.0 { dimmed(c, f64::from(white), photo) } else { c };
+                out.extend(rgb.map(|v| (v * 255.0).round() as u8));
+            } else if is_bgr8_format(format) {
+                out.extend([p[2], p[1], p[0]]);
+            } else {
+                out.extend_from_slice(&p[..3]);
+            }
         }
-        frame.WritePixels(h, w * 8, pixels)?;
-        frame.Commit()?;
-        encoder.Commit()?;
     }
-    Ok(())
+    out
 }
 
-trait WideNul {
-    fn encode_wide_nul(&self) -> Vec<u16>;
+/// Light of a picture in HDR, 1 being white, for one that has no more than that: as it is up to half of it, then bent. (Tequila's, `larp-gpu/src/capture.rs`.)
+fn bent(light: f64) -> f64 {
+    const KNEE: f64 = 0.5;
+    if light <= KNEE { light } else { KNEE + (1.0 - KNEE) * (light - KNEE) / (1.0 - 2.0 * KNEE + light) }
 }
-impl WideNul for std::ffi::OsStr {
-    fn encode_wide_nul(&self) -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        self.encode_wide().chain(Some(0)).collect()
-    }
+
+/// A colour for a screen in HDR as an ordinary one shows it, where white is `white` nits: brighter ones are white, unless they are to `bend`.
+fn dimmed(c: [f64; 3], white: f64, bend: bool) -> [f64; 3] {
+    let nits = c.map(|c| {
+        let p = c.powf(1.0 / 78.84375);
+        10000.0 * ((p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p)).powf(1.0 / 0.1593017578125)
+    });
+    // BT.2020 to BT.709.
+    const NARROW: [[f64; 3]; 3] = [[1.6604910, -0.5876411, -0.0728499], [-0.1245505, 1.1328999, -0.0083494], [-0.0181508, -0.1005789, 1.1187297]];
+    NARROW.map(|row| (row.iter().zip(nits).map(|(m, n)| m * n).sum::<f64>() / white).max(0.0)).map(|light| if bend { bent(light) } else { light }.min(1.0).powf(1.0 / 2.2))
 }
 
 #[cfg(test)]
@@ -795,15 +816,60 @@ mod screenshot_notice_tests {
     #[test]
     fn writer_returns_the_path_or_error_to_input_tick() {
         let path = std::path::Path::new("screenshots/test.png");
-        publish_screenshot(screenshot_notice(path, Ok(())));
+        report(false, Ok(path.to_owned()));
+        view_changed(true);
         assert!(notice_pending());
         let Some(ScreenshotNotice::Saved(saved)) = take_notice() else { panic!("missing path") };
-        assert_eq!(saved.as_str(), "screenshots/test.png");
+        assert_eq!(saved.as_str(), "test.png");
+        assert_eq!(take_notice(), Some(ScreenshotNotice::ViewChanged(true)));
         assert!(take_notice().is_none());
+        report(true, Err("disk full".into()));
+        assert_eq!(take_notice(), Some(ScreenshotNotice::PhotoFailed(Line::format(format_args!("disk full")))));
+    }
 
-        let notice = screenshot_notice(path, Err(std::io::Error::other("disk full")));
-        assert_eq!(notice, ScreenshotNotice::Failed(Line::format(format_args!("disk full"))));
-        CAPTURE_ERROR.store(READBACK_FAILED, Relaxed);
-        assert!(matches!(take_notice(), Some(ScreenshotNotice::Failed(_))));
+    #[test]
+    fn default_folder_follows_the_shared_saves() {
+        let home = PathBuf::from("shared");
+        assert_eq!(folder_for(Some("default"), None, Some(home.clone())), Some(home.join("screenshots")));
+        assert_eq!(folder_for(Some("captures"), Some(home.clone()), None), Some(home.join("Videos/Captures")));
+        assert_eq!(folder_for(Some("D:/shots"), None, None), Some(PathBuf::from("D:/shots")));
+    }
+
+    #[test]
+    fn picture_uses_plain_composition_without_waiting_and_yields_to_diagnostics() {
+        let shot = with_picture(Reads::default(), 8);
+        assert!(shot.picture() && !shot.now && !shot.scene);
+        assert_eq!((shot.bundle_gen, shot.bundle_slot), (8, PICTURE_SLOT));
+        let diagnostic = Reads { bundle_gen: 4, bundle_slot: 1, ..Reads::default() };
+        assert_eq!(with_picture(diagnostic, 8), diagnostic);
+        assert!(!diagnostic.picture());
+    }
+
+    #[test]
+    fn png_rows_and_photo_highlights_match_native() {
+        let sc = [0, 0x3c, 0, 0x38, 0, 0xbc, 0, 0];
+        let linear = |white| pixels(&sc, [1, 1], 8, DXGI_FORMAT_R16G16B16A16_FLOAT, white, false);
+        assert_eq!(linear(0.), [255, 188, 0]);
+        assert_eq!(linear(160.), [186, 136, 0]);
+        let padded = [1,2,3,4,0,0,0,0,5,6,7,8];
+        assert_eq!(pixels(&padded, [1,2], 8, DXGI_FORMAT_B8G8R8A8_UNORM, 150., false), [3,2,1,7,6,5]);
+        let bright = (700u32 * (1 + 1024 + 1024*1024)).to_le_bytes();
+        let hdr = |photo| pixels(&bright, [1,1], 4, DXGI_FORMAT_R10G10B10A2_UNORM, 150., photo);
+        assert_eq!(pixels(&bright, [1,1], 4, DXGI_FORMAT_R10G10B10A2_UNORM, 0., false), [174; 3]);
+        assert_eq!(hdr(false), [255; 3]);
+        assert!((200..255).contains(&hdr(true)[0]));
+    }
+
+    #[test]
+    fn a_second_picture_in_the_same_second_never_overwrites_the_first() {
+        let dir = std::env::temp_dir().join(format!("huatweni-shot-{}-{:?}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let stem = "Huatweni_2026-01-02_03-04-05";
+        let a = save_unique(&dir, stem, &[1]).unwrap();
+        let b = save_unique(&dir, stem, &[2]).unwrap();
+        assert_eq!(b, dir.join(format!("{stem}_1.png")));
+        assert_eq!(std::fs::read(&a).unwrap(), [1]);
+        std::fs::remove_file(a).unwrap();
+        std::fs::remove_file(b).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

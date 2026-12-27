@@ -14,12 +14,18 @@ pub static MONTSERRAT_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Mont
 pub static MONTSERRAT_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Montserrat-SemiBold.ttf");
 pub static MONTSERRAT_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Montserrat-Bold.ttf");
 
+/// Montserrat SemiBold drawn 15% wider, as the lettering of the logo is: names and buttons
+/// ([`crate::views::Painter::set_wide_font`]). Latin only; Montserrat fills in the rest.
+pub static HUATWENI_WIDE: &[u8] = include_bytes!("../../../assets/fonts/Huatweni-Wide.ttf");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weight {
     Regular,
     Semibold,
     /// Large titles and the PLAY button.
     Bold,
+    /// The logo's wide lettering.
+    Wide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,7 +147,7 @@ impl GlyphAtlas {
 }
 
 pub struct TextSystem {
-    fonts: [Font; 5],
+    fonts: [Font; 6],
     cache: HashMap<(Weight, u32, char), AtlasGlyph>,
     masks: HashMap<Mask, [u16; 4]>,
     atlas: GlyphAtlas,
@@ -178,6 +184,7 @@ impl TextSystem {
                 load(MONTSERRAT_BOLD),
                 load(INTER_REGULAR),
                 load(INTER_SEMIBOLD),
+                load(HUATWENI_WIDE),
             ],
             cache: HashMap::with_capacity(1024),
             masks: HashMap::new(),
@@ -217,6 +224,7 @@ impl TextSystem {
             Weight::Regular => &self.fonts[0],
             Weight::Semibold => &self.fonts[1],
             Weight::Bold => &self.fonts[2],
+            Weight::Wide => &self.fonts[5],
         }
     }
 
@@ -225,6 +233,9 @@ impl TextSystem {
         let font = self.font(weight);
         if c == ' ' || font.lookup_glyph_index(c) != 0 {
             return font;
+        }
+        if weight == Weight::Wide && self.fonts[1].lookup_glyph_index(c) != 0 {
+            return &self.fonts[1];
         }
         let spare = match weight {
             Weight::Regular => &self.fonts[3],

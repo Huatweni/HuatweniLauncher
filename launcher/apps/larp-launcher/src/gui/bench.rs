@@ -29,7 +29,7 @@ impl AppState {
             } else {
                 "Run benchmark"
             },
-            if active { Tone::Ghost } else { Tone::Primary },
+            if active { Tone::Ghost } else { Tone::Main },
         );
         self.segmented(
             p,

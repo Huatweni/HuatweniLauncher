@@ -1,6 +1,7 @@
 //! Tools → Performance: the last session's report (`larp_launcher::perf`), compared with the
 //! one before, plus the recent history. Read from the logs when the page opens; nothing runs.
-use super::paint::{AMBER, CYAN, LINE, PANEL, PINK, SUB, WHITE, boxy, fit, label};
+use super::kit::BAD;
+use super::paint::{AMBER, LINE, PANEL, SUB, WHITE, boxy, fit, label};
 use super::*;
 use larp_launcher::perf::{self, Session, Summary};
 
@@ -23,7 +24,7 @@ pub(crate) struct PerfView {
 impl AppState {
     /// Reads the last session and records it in the history.
     pub(crate) fn perf_load(&mut self) {
-        let logs = self.root.join("logs");
+        let logs = self.home().join("logs");
         let mut view = PerfView::default();
         match fs::read_to_string(logs.join("play.log.err")) {
             Err(_) => view.problem = Some("No game session recorded yet: play once, then open this page again.".into()),
@@ -62,7 +63,7 @@ impl AppState {
         let v = &self.perf;
         let text = v.summary.text(&v.session, v.previous.as_ref());
         let stamp: String = v.summary.started.chars().filter(char::is_ascii_digit).take(14).collect();
-        let path = core::inside(&self.root, Path::new(&format!("logs/performance-report-{stamp}.txt")))?;
+        let path = core::inside(&self.home(), Path::new(&format!("logs/performance-report-{stamp}.txt")))?;
         fs::write(&path, text).context("Could not write the report")?;
         Ok(path)
     }
@@ -103,7 +104,7 @@ impl AppState {
                     let n = if d < 10. { format!("{d:.1}") } else { format!("{d:.0}") };
                     let tone = match higher_better {
                         Some(h) if (now > b) == h => GREEN,
-                        Some(_) => PINK,
+                        Some(_) => BAD,
                         None => SUB,
                     };
                     (format!("{}{n}{unit} vs last", if now > b { "+" } else { "−" }), tone)
@@ -127,7 +128,7 @@ impl AppState {
             let r = Rect::new(x + 48. + i as f32 * (cw + gap), cy, cw, 118.);
             boxy(p, r, PANEL.alpha(0.92));
             label(p, title, r.x + 16., r.y + 26., 12., SUB.alpha(0.8));
-            label(p, value, r.x + 16., r.y + 60., 26., CYAN);
+            label(p, value, r.x + 16., r.y + 60., 26., WHITE);
             let d = fit(p, detail, cw - 28., 13.);
             p.text(&d, r.x + 16., r.y + 84., small, SUB, false);
             let c = fit(p, change, cw - 28., 13.);

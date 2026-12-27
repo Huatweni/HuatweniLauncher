@@ -1,12 +1,12 @@
 //! HOME page: quality presets (built-in and your own), the PC recommendation, and the
 //! "preload shaders, then play" action behind the Play button's menu. IDs 10000-19999.
-use super::kit::{ACCENT, Check, Ink, LINE, SURFACE, SURFACE_HI, Size, Tone};
+use super::kit::{self, ACCENT, Check, Ink, SURFACE, Size, Tone};
 use super::*;
-use larp_launcher::sysinfo;
+use larp_launcher::{preload::Preload, sysinfo};
 use larp_settings::presets::{self as pre, BUILTINS, UserPreset};
 use std::thread::JoinHandle;
 
-pub(crate) const PRESETS_TABS: &[&str] = &["Presets"];
+pub(crate) const PRESETS_TABS: &[&str] = &["Home"];
 
 const BUILTIN: u32 = 10000; // +0..4
 const RECOMMEND_LABEL: &str = "Recommended for this PC";
@@ -63,7 +63,11 @@ pub(crate) struct PresetState {
     undo: Option<(String, Box<LmbConfig>)>,
     probe: Option<JoinHandle<()>>,
     probed: bool,
-    preload: Option<JoinHandle<Result<i32>>>,
+    preload: Option<Preload>,
+    /// How far the preparation is, read a few times a second.
+    prepared: Option<launch::PrewarmProgress>,
+    next_read: Option<Instant>,
+    stopping: bool,
     play_after: bool,
     play_now: bool,
 }
@@ -225,16 +229,14 @@ impl AppState {
         for (i, (_, name, desc)) in BUILTINS.iter().enumerate() {
             let r = Rect::new(a.x + (i % 2) as f32 * (cw + 16.), a.y + 70. + (i / 2) as f32 * (ch + 12.), cw, ch);
             let on = active == Some(i);
-            self.card(p, r, on);
+            let id = BUILTIN + i as u32;
+            let r = self.live_card(p, id, r, on);
             self.text(p, name, r.x + 20., r.y + 34., Size::H, Ink::Main);
             let tag = if on && self.builtin_modified(i) { "Modified" } else if on { "Active" } else { "" };
             if !tag.is_empty() {
                 self.text(p, tag, r.right() - 90., r.y + 34., Size::Small, if tag == "Active" { Ink::Ok } else { Ink::Warn });
             }
             self.text(p, desc, r.x + 20., r.y + 62., Size::Small, Ink::Dim);
-            let id = BUILTIN + i as u32;
-            p.hit(id, Part::Button, r);
-            self.ring(p, id, r);
         }
 
         // Your presets.
@@ -298,8 +300,8 @@ impl AppState {
         self.text(p, &gpu, rec.x + 52., rec.y + 90., Size::Body, Ink::Accent);
         self.text(p, "Based on GPU, video memory, RAM and CPU threads.", rec.x + 20., rec.y + 122., Size::Small, Ink::Dim);
         let recommended_active = active.is_some_and(|i| BUILTINS[i].0 == key);
-        let label = if recommended_active { "Applied" } else { "Apply recommended" };
-        self.btn_on(p, RECOMMEND, Rect::new(rec.x + 24., rec.y + 150., 220., 44.), label, Tone::Primary, SURFACE);
+        let label = if recommended_active { "Applied" } else { "Apply it" };
+        self.btn_on(p, RECOMMEND, Rect::new(rec.x + 24., rec.y + 150., 220., 44.), label, Tone::Main, SURFACE);
         if self.presets.undo.is_some() {
             self.btn_on(p, UNDO, Rect::new(rec.x + 262., rec.y + 150., 120., 44.), "Undo", Tone::Ghost, SURFACE);
         }
@@ -312,8 +314,10 @@ impl AppState {
         let lit = if self.presets.naming { Ink::Main } else { Ink::Mute };
         self.text(p, "Name", field.x, field.y - 2., Size::Small, Ink::Dim);
         let field = Rect::new(field.x, field.y + 6., field.w, field.h);
-        p.rect(field, SURFACE_HI, 6.);
-        p.border(field, if self.presets.naming { ACCENT } else { LINE }, 1.5, 6., None);
+        kit::well(p, field, 10.);
+        if self.presets.naming {
+            p.border(field, ACCENT, 1.5, 10., Some((ACCENT.alpha(0.3), 8.)));
+        }
         let shown_name = if self.presets.name.is_empty() && !self.presets.naming {
             "My preset".to_string()
         } else if self.presets.naming && (self.now() * 2.) as i64 % 2 == 0 {
@@ -327,18 +331,13 @@ impl AppState {
         self.text(p, &shown_name, field.x + 14., field.y + 29., Size::Body, lit);
         p.hit(NAME, Part::Button, field);
         self.ring(p, NAME, field);
-        self.btn_on(p, SAVE, Rect::new(sv.x + 20., sv.y + 148., rw - 40., 44.), "Save as preset", if locked { Tone::Ghost } else { Tone::Primary }, SURFACE);
+        self.btn_on(p, SAVE, Rect::new(sv.x + 20., sv.y + 148., rw - 40., 44.), "Save as preset", if locked { Tone::Ghost } else { Tone::Main }, SURFACE);
         self.text(p, "Share presets", sv.x + 20., sv.y + 220., Size::H, Ink::Main);
         self.text(p, "Export writes a .toml file. To import, drop .toml files", sv.x + 20., sv.y + 246., Size::Small, Ink::Dim);
         self.text(p, "into the import folder, then press Import.", sv.x + 20., sv.y + 264., Size::Small, Ink::Dim);
         let half = (rw - 56.) / 2.;
         self.btn_on(p, IMPORT, Rect::new(sv.x + 24., sv.y + 284., half, 40.), "Import", Tone::Secondary, SURFACE);
         self.btn_on(p, FOLDER, Rect::new(sv.x + 32. + half, sv.y + 284., half, 40.), "Open folder", Tone::Ghost, SURFACE);
-        if self.presets.preload.is_some() {
-            self.animate = true;
-            self.text(p, "Preparing shaders, the game starts after.", sv.x + 20., sv.bottom() - 40., Size::Small, Ink::Warn);
-            self.progress(p, Rect::new(sv.x + 20., sv.bottom() - 24., rw - 40., 6.), -1.);
-        }
     }
 
     pub(crate) fn presets_click(&mut self, id: u32, _dir: i32, _fraction: Option<f32>) -> Result<Action> {
@@ -442,19 +441,30 @@ impl AppState {
             self.presets.probed = true;
             redraw = true;
         }
-        if self.presets.preload.as_ref().is_some_and(|h| h.is_finished()) {
-            let result = self.presets.preload.take().map(|h| h.join());
-            let after = std::mem::take(&mut self.presets.play_after);
-            match result {
-                Some(Ok(Ok(0))) => {
-                    self.toast("Shaders ready".into(), None);
-                    self.presets.play_now = after;
+        if let Some(job) = &mut self.presets.preload {
+            if let Some(result) = job.finish() {
+                self.presets.preload = None;
+                self.presets.prepared = None;
+                self.presets.stopping = false;
+                let after = std::mem::take(&mut self.presets.play_after);
+                match result {
+                    Ok(true) => {
+                        self.toast("Shaders ready".into(), None);
+                        self.presets.play_now = after;
+                    }
+                    Ok(false) => self.toast("Stopped. What is ready is kept".into(), None),
+                    Err(e) => {
+                        self.log(&format!("Preload: {e:#}"));
+                        self.toast(format!("{e:#}"), None)
+                    }
                 }
-                Some(Ok(Ok(code))) => self.toast(format!("Shader preparation stopped (code {code}); not starting the game"), None),
-                Some(Ok(Err(e))) => self.toast(format!("{e:#}"), None),
-                _ => self.toast("Shader preparation stopped unexpectedly".into(), None),
+                redraw = true;
+            } else if self.presets.next_read.is_none_or(|t| Instant::now() >= t) {
+                self.presets.next_read = Some(Instant::now() + Duration::from_millis(250));
+                let now = job.progress();
+                redraw |= now.as_ref().map(|p| p.done) != self.presets.prepared.as_ref().map(|p| p.done);
+                self.presets.prepared = now;
             }
-            redraw = true;
         }
         redraw
     }
@@ -465,20 +475,46 @@ impl AppState {
         std::mem::take(&mut self.presets.play_now)
     }
 
-    /// Play button menu: "Preload shaders, then play". Builds every shader pipeline first
-    /// (`LARP_PRELOAD=1`), then the shell starts the game (see `take_play_request`).
-    pub(crate) fn preload_then_play(&mut self) -> Result<Action> {
+    /// PLAY's menu: prepare every shader with the chosen renderer, and then stay here or play.
+    pub(crate) fn start_preload(&mut self, play: bool) -> Result<()> {
         ensure!(self.presets.preload.is_none(), "Shaders are already being prepared");
         self.commit_edits(false)?;
         self.flush()?;
-        ensure!(self.launch.is_none(), "The game is already starting");
+        ensure!(self.launch.is_none(), "The game is already running");
         if let Some(reason) = &self.banner {
             bail!("{reason}")
         }
-        let root = self.root.clone();
-        self.presets.play_after = true;
-        self.presets.preload = Some(std::thread::spawn(move || launch::preload_shaders(&root, None)));
-        self.toast("Preparing shaders first. The game starts when they are ready.".into(), None);
-        Ok(Action::None)
+        self.presets.preload = Some(Preload::start(&self.root, &self.hw)?);
+        self.presets.play_after = play;
+        self.presets.prepared = None;
+        self.presets.stopping = false;
+        let note = if play { "Preparing shaders. The game starts after" } else { "Preparing shaders. The game does not start" };
+        self.toast(note.into(), None);
+        Ok(())
+    }
+    pub(crate) fn stop_preload(&mut self) {
+        if let Some(job) = &mut self.presets.preload {
+            self.presets.play_after = false;
+            self.presets.stopping = true;
+            job.cancel();
+        }
+    }
+    /// Some while shaders are prepared from PLAY's menu: how far, once that is known.
+    pub(crate) fn preload_progress(&self) -> Option<Option<f32>> {
+        self.presets.preload.as_ref()?;
+        let known = self.presets.prepared.as_ref().filter(|p| p.total > 0);
+        Some(known.map(|p| (p.done as f32 / p.total as f32).clamp(0., 1.)))
+    }
+    /// The same for the bottom bar: a title, a line under it, its colour.
+    pub(crate) fn preload_status(&mut self) -> Option<(String, String, Rgba)> {
+        let known = self.preload_progress()?;
+        let title = match known {
+            _ if self.presets.stopping => "Stopping…".into(),
+            Some(f) => format!("Getting ready  {:.0}%", f * 100.),
+            None => "Getting ready…".into(),
+        };
+        let percent = known.map_or(0, |f| (f * 100.) as u8);
+        let line = self.captions.update(percent, self.now());
+        Some((title, line.into(), kit::TEXT))
     }
 }

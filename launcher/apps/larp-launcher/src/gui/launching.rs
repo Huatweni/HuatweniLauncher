@@ -45,10 +45,12 @@ impl Launch {
             .filter(|p| p.total > 0)
             .map(|p| (p.done as f32 / p.total as f32).clamp(0., 1.))
     }
+    /// What is going on, in a few words. Preparing shaders has its own lines instead.
     pub fn phase(&self) -> String {
         match self.progress.as_ref().map(|p| p.phase.as_str()) {
             None | Some("") => "Starting the game".into(),
             Some("window_ready") => "Game window open".into(),
+            Some(s) if s.contains("compil") || s.contains("shader") || s.contains("pipeline") => "Getting ready".into(),
             Some(other) => {
                 let words = other.replace(['_', '-'], " ");
                 let mut chars = words.chars();
@@ -76,7 +78,8 @@ pub(crate) fn outcome(root: &Path, code: i32, started: i64, canceled: bool) -> O
     if canceled {
         return Outcome::Canceled;
     }
-    let session = fs::read(root.join("logs/session.json"))
+    let home = larp_launcher::saves::home::home(root);
+    let session = fs::read(home.join("logs/session.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     let game_exited = session.as_ref().is_some_and(|s| {
@@ -87,7 +90,7 @@ pub(crate) fn outcome(root: &Path, code: i32, started: i64, canceled: bool) -> O
     if game_exited {
         return Outcome::Crash(preflight::decode_crash(code, root));
     }
-    let reason = fs::read_to_string(root.join("logs/play.log.err"))
+    let reason = fs::read_to_string(home.join("logs/play.log.err"))
         .ok()
         .and_then(|log| {
             log.lines()

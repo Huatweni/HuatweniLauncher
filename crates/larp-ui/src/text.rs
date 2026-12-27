@@ -12,6 +12,9 @@ pub static INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBol
 /// Montserrat (SIL OFL 1.1), the UI face. Inter only fills in glyphs Montserrat lacks.
 pub static MONTSERRAT_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Montserrat-Medium.ttf");
 pub static MONTSERRAT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Montserrat-SemiBold.ttf");
+/// Montserrat SemiBold drawn 15% wider, as the lettering of the logo is: names and buttons of the
+/// launcher ([`crate::views::Painter::set_wide_font`]). Latin only; Montserrat fills in the rest.
+pub static HUATWENI_WIDE: &[u8] = include_bytes!("../assets/fonts/Huatweni-Wide.ttf");
 pub static MONTSERRAT_BOLD: &[u8] = include_bytes!("../assets/fonts/Montserrat-Bold.ttf");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +25,8 @@ pub enum Weight {
     DisplayRegular,
     /// Montserrat Bold.
     DisplayBold,
+    /// The logo's wide lettering.
+    Wide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,6 +149,8 @@ impl GlyphAtlas {
 
 pub struct TextSystem {
     fonts: [Font; 6],
+    /// Loaded by the first text that asks for it.
+    wide: std::cell::OnceCell<Font>,
     cache: HashMap<(Weight, u32, char), AtlasGlyph>,
     masks: HashMap<Mask, [u16; 4]>,
     atlas: GlyphAtlas,
@@ -182,6 +189,7 @@ impl TextSystem {
                 load(INTER_REGULAR),
                 load(INTER_SEMIBOLD),
             ],
+            wide: Default::default(),
             cache: HashMap::with_capacity(1024),
             masks: HashMap::new(),
             atlas: GlyphAtlas::new(),
@@ -221,6 +229,10 @@ impl TextSystem {
             Weight::Semibold => &self.fonts[1],
             Weight::DisplayRegular => &self.fonts[2],
             Weight::DisplayBold => &self.fonts[3],
+            Weight::Wide => self.wide.get_or_init(|| {
+                Font::from_bytes(HUATWENI_WIDE, FontSettings { scale: 64.0, ..Default::default() })
+                    .expect("embedded font parses")
+            }),
         }
     }
 
@@ -229,6 +241,9 @@ impl TextSystem {
         let font = self.font(weight);
         if c == ' ' || font.lookup_glyph_index(c) != 0 {
             return font;
+        }
+        if weight == Weight::Wide && self.fonts[1].lookup_glyph_index(c) != 0 {
+            return &self.fonts[1];
         }
         let spare = match weight {
             Weight::Regular | Weight::DisplayRegular => &self.fonts[4],

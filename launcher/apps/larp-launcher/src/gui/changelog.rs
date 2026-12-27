@@ -1,11 +1,56 @@
-//! The changelog page: what changed in each version of Huatweni's Launcher, newest first.
-use super::paint::{AMBER, CYAN, GRAD, LINE, PANEL, PINK, SUB, WHITE, label};
+//! The changelog page: what changed in each version of Huatweni Launcher, newest first.
+use super::paint::{AMBER, GRAD, LINE, PINK, SUB, WHITE, label};
 use super::*;
 
 pub(crate) const CHANGELOG: u32 = 1070;
 
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
+    (
+        "3.0.0",
+        "27 Dec 2026",
+        &[
+            "Now called Huatweni Launcher, with a new icon and a new start animation.",
+            "New launcher window: its own window buttons, a soft light round the edge, plain dark surfaces and buttons that light up under the pointer.",
+            "Settings are shorter to read: plain names, one line under each that says what it does, and what it costs beside the list. No setting is there twice.",
+            "Play has a new choice: preload the shaders only, with progress and Cancel, without starting the game.",
+            "The picture and distances start out the same as in Tequila. Extra view distance, under Graphics, turns our longer ones on.",
+            "The standard renderer is faster on NVIDIA cards: it now uses Tequila's hand-made shaders and its frame timing.",
+            "The standard renderer has the first person view and the screenshots of the native one.",
+            "Add to Steam works again, and also repairs an entry that points to an old folder.",
+            "Settings, logs and saves are kept in your own app data folder now, so they survive when the launcher's folder goes.",
+            "Runtimes shows every component with its version, what it is for and what is missing. System has a full check of your PC.",
+            "The loading bar has something new to say at every percent.",
+            "Thanks to the developers of Tequila, whose work the game engine and the native renderer build on.",
+        ],
+    ),
+    (
+        "2.2.2-rc.2",
+        "26 Dec 2026",
+        &[
+            "The native PC renderer now uses the same keys as the standard version: every key does the same on foot, in cars, on bikes, in boats, helicopters and planes. The key pictures and the Controls page show these keys.",
+            "Planes and helicopters: the number pad now controls pitch and roll, and W and S control the power.",
+            "F4 opens the mod menu in the native PC renderer too, instead of F7.",
+            "Native PC renderer: trees and plants keep their real shape further away and change more softly, as in the standard version.",
+            "Native PC renderer: the shadow settings of your profile now reach it, and the sun's shadows go further.",
+            "Native PC renderer: more of the shaders are prepared before you play, and it holds back when the card's memory is nearly full.",
+            "Native PC renderer: fixed a crash when first person was switched on and off quickly.",
+            "Known: some flickering and short stutters are still being looked into.",
+        ],
+    ),
+    (
+        "2.2.2-rc.1",
+        "26 Dec 2026",
+        &[
+            "New and experimental: the native PC renderer by Tequila can be installed from the launcher, under Settings, Expert. It is off by default and needs an NVIDIA RTX card.",
+            "The native PC renderer has our menu, overlay, settings window and theme, and uses the same saves, mods and keys.",
+            "Its first start is shorter: it prepares what the game really draws first. The rest is finished in the background after you close the game.",
+            "The volume slider for the game no longer jumps back when it is dragged past the end.",
+            "Restoring saves is safer: if it is interrupted, the next start puts the earlier saves back.",
+            "Downloads that were interrupted go on where they stopped.",
+            "Match Monitor finds the right resolution on screens that are a few pixels off 16:9.",
+        ],
+    ),
     (
         "2.2.1",
         "26 Dec 2026",
@@ -524,17 +569,17 @@ impl AppState {
             line: 22.,
             semibold: false,
         };
-        label(p, "Changelog", x + 48., y + 56., 28., WHITE);
+        label(p, "Changelog", x + 48., y + 116., 24., WHITE);
         p.text(
-            "What changed in each version of Huatweni's Launcher, newest first.",
-            x + 48.,
-            y + 84.,
+            "What changed in each version of Huatweni Launcher, newest first.",
+            x + 210.,
+            y + 115.,
             body,
             SUB,
             false,
         );
         // Two columns, newest top left; each row as tall as its taller card.
-        let (gap, first) = (14., y + 110.);
+        let (gap, first) = (14., y + 134.);
         let w = (1184. - gap) / 2.;
         let changes = listed(self.cfg.ui.test_builds);
         let heights: Vec<f32> = changes
@@ -545,7 +590,7 @@ impl AppState {
             .collect();
         let row_h: Vec<f32> = heights.chunks(2).map(|c| c.iter().copied().fold(0., f32::max)).collect();
         // Older versions sit below the window: the mouse wheel scrolls them in.
-        let bottom = y + 784.;
+        let bottom = y + 770.;
         let total = row_h.iter().map(|h| h + gap).sum::<f32>() - gap;
         self.scroll_max = (first + total - bottom).max(0.);
         self.scroll = self.scroll.clamp(0., self.scroll_max);
@@ -559,10 +604,9 @@ impl AppState {
             if r.bottom() < first - 4. || top > bottom {
                 continue;
             }
-            p.rect(r, PANEL.alpha(0.92), 16.);
-            p.border(r, if latest { CYAN.alpha(0.7) } else { LINE }, if latest { 1.5 } else { 1. }, 16., None);
+            self.card(p, r, latest);
             if latest {
-                p.gradient(Rect::new(cx + 22., top + 50., 64., 3.), GRAD, 0., 2.);
+                p.gradient(Rect::new(cx + 22., top + 50., 64., 3.), GRAD, 90., 2.);
             }
             label(p, &format!("v{}", version.replace('-', " ")), cx + 22., top + 40., 24., WHITE);
             let tag = if latest { "LATEST" } else { "" };

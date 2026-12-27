@@ -345,6 +345,12 @@ pub(crate) fn submit_burst_frame(
     frame_number: u64,
     fg_running: bool,
 ) {
+    // A single user picture borrows a ring slot and its normal queue fence,
+    // never the diagnostic recorder or its output.
+    if slot_index == crate::hdrshot::PICTURE_SLOT {
+        crate::hdrshot::deliver(request, ScreenshotFrame(Flight::new(copy, fence)));
+        return;
+    }
     let fmt = copy.footprint.Footprint.Format;
     let qpc = crate::host::mini_pix_qpc();
     let (fg_backend, fg_generated_each) = current_fg_tag();
@@ -365,6 +371,17 @@ pub(crate) fn submit_burst_frame(
             fg_inputs_valid,
         }
     });
+}
+
+pub(crate) struct ScreenshotFrame(Flight<BurstCopy, BurstFrameFence>);
+
+impl ScreenshotFrame {
+    pub(crate) fn ready(&self) -> Option<(&ID3D12Resource, &D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> {
+        self.0.fence().wait(Duration::from_secs(10)).then(|| {
+            let copy = self.0.copy();
+            (&copy.buffer, &copy.footprint)
+        })
+    }
 }
 
 fn current_fg_tag() -> (String, u32) {
@@ -3360,7 +3377,7 @@ mod tests {
         // Critical Heisenbug fix: Ctrl+F12 burst MUST keep `now: false` so FG stays live and `p.ahead` is never drained!
         assert_eq!(
             next,
-            Reads { now: false, scene: false, shot: false, bundle_gen: request, bundle_slot: 0 }
+            Reads { now: false, scene: false, bundle_gen: request, bundle_slot: 0 }
         );
         assert!(next.bundle_burst());
         assert!(!next.now);
@@ -3379,7 +3396,7 @@ mod tests {
                 for arm in [&Arm::new(), &armed] {
                     let r = decide(stage, wanted, arm);
                     assert_eq!(r.now, wanted || stage != 0, "{stage} {wanted} {r:?}");
-                    assert!(r.now || !(r.shown() || r.scene), "{stage} {wanted} {r:?}: sync readback never goes ahead");
+                    assert!(r.now || !r.scene, "{stage} {wanted} {r:?}: sync readback never goes ahead");
                 }
             }
         }

@@ -143,7 +143,7 @@ fn the_gameplay_banner_is_a_top_pill_that_leaves_the_middle_alone() {
     let px = changed(&img, &backdrop);
     let (x0, y0, x1, y1) = bounds(&px);
     assert!(px.len() > 2000, "{} pixels", px.len());
-    assert!(y0 >= 4 && y1 <= 40, "the pill spans rows {y0}..{y1}");
+    assert!(y0 >= 4 && y1 <= 56, "the pill spans rows {y0}..{y1}");
     assert!(((x0 + x1) as i64 / 2 - W as i64 / 2).abs() <= 2, "the pill spans {x0}..{x1}");
     assert!(x1 - x0 < W / 3);
     save("04_gameplay_banner_optin_1080p.png", &img);

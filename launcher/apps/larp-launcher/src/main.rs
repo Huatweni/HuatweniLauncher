@@ -2,6 +2,8 @@
 mod gui;
 #[cfg(windows)]
 mod window;
+#[cfg(windows)]
+mod importing;
 use anyhow::{Context, Result, bail, ensure};
 use larp_launcher::{atomic, clean, discover, launch, nv_heap, report, steam_shortcut, store};
 use larp_settings::{Map, conflicts::*, legacy, pacing::*, store::Ini};
@@ -199,6 +201,9 @@ fn run() -> Result<()> {
     let root = exe.parent().context("launcher path")?;
     let owned: Vec<_> = env::args().skip(1).collect();
     let refs: Vec<_> = owned.iter().map(String::as_str).collect();
+    if let ["--preload-only", engine, facts] = refs.as_slice() {
+        return larp_launcher::preload::run(root, engine, facts);
+    }
     #[cfg(windows)]
     if let ["--finish-update", pid] = refs.as_slice() {
         let result = larp_launcher::updater::finish_after_exit(root, pid.parse()?);
@@ -209,6 +214,12 @@ fn run() -> Result<()> {
     }
     if larp_launcher::updater::resume_update(root)? {
         return Ok(());
+    }
+    if refs.is_empty() || refs.contains(&"--play") {
+        #[cfg(windows)]
+        importing::run(root)?;
+        #[cfg(not(windows))]
+        larp_launcher::saves::home::initialize(root)?;
     }
     match parse_cli_args(&refs)? {
         CliAction::HardwareJson => {
@@ -306,7 +317,7 @@ fn main() -> ExitCode {
                         "Could not start the game.\n\n{e:#}\n\nSee logs/play.log.err for details."
                     )
                 } else {
-                    format!("Could not open Huatweni's Launcher.\n\n{e:#}")
+                    format!("Could not open Huatweni Launcher.\n\n{e:#}")
                 };
                 if let Ok(path) = env::current_exe()
                     && let Some(root) = path.parent()
@@ -323,7 +334,7 @@ fn main() -> ExitCode {
                         let _ = MessageBoxW(
                             None,
                             &HSTRING::from(message),
-                            w!("Huatweni's Launcher"),
+                            w!("Huatweni Launcher"),
                             MB_OK | MB_ICONERROR,
                         );
                     }

@@ -605,6 +605,8 @@ fn publish_driver(driver: &Driver, before: &Driver, want: Setting, api: Option<&
     ACTIVE.store(driver.active(), Relaxed);
     GIVEN.store(driver.attempted.map_or(NONE, Setting::key), Relaxed);
     if driver.attempted != before.attempted {
+        // What was just given has taken the layer's own hold away ([`give_hold`]).
+        GIVEN_HOLD.store(HOLD_UNSAID, Relaxed);
         match api {
             Some(Err(why)) if want.on() => tracing::info!("Reflex: not available: {why}"),
             Some(Ok(_)) if driver.refused => tracing::warn!(
@@ -722,7 +724,8 @@ static LOW_LATENCY_REASSERTS: AtomicU32 = AtomicU32::new(0);
 const LOW_LATENCY_REASSERTS_MAX: u32 = 3;
 
 fn reassert_low_latency(status: Option<(bool, bool, bool, u32)>) {
-    if status.is_none_or(|s| s.0) || !ACTIVE.load(Relaxed) {
+    // Off is what the layer's own hold told the driver ([`give_hold`]).
+    if status.is_none_or(|s| s.0) || !ACTIVE.load(Relaxed) || GIVEN_HOLD.load(Relaxed) >= HOLD_OWN {
         return;
     }
     let Some(Ok(api)) = API.get() else { return };
@@ -1575,6 +1578,154 @@ fn sleep_left_out(limited: bool) -> bool {
     out
 }
 
+/// Whether the layer holds the ticks itself ([`crate::tickhold`]) in place of the driver's sleep. The rule and what
+/// follows it are Tequila 0.7.1's (GPL-3.0-or-later), where Reflex always runs through Streamline; here also straight
+/// through NVAPI, which is this engine's way without frame generation.
+///
+/// With the driver's low latency mode on, a present stands until the card is nearly done with its frame, and what the
+/// title's thread sends behind it comes too late for the card: 35.9 and 39.5 frames a second standing still, 28.8 and
+/// 35.4 of the title's own with native 2x DLSS-G on top, by Tequila's measurement. So the driver's mode is off while
+/// the layer holds, and the markers go on.
+///
+/// Not with a frame rate limit, a screen's refresh to wait for or a hold that found its presents standing whatever it
+/// did: those are the driver's to pace. Nor with a generator it was not measured with: FSR, XeSS, an RTX 50's own
+/// 3x and more, or DLSS-G unlocked on a card that makes no frame itself.
+const fn own_hold(policy: Hold, other_fg: bool, limited: bool, given_up: bool) -> bool {
+    let wanted = match policy {
+        Hold::Auto => !other_fg,
+        Hold::Always => true,
+        Hold::Never => false,
+    };
+    wanted && !limited && !given_up
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    Auto,
+    Always,
+    Never,
+}
+
+/// `LARP_REFLEX_SLEEP` for the layer's own hold: `hold` whatever generates frames, any other word that names the
+/// driver's sleep (or none) never.
+fn parse_hold(value: Option<&str>) -> Hold {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("" | "auto") => Hold::Auto,
+        Some("hold") => Hold::Always,
+        Some(_) => Hold::Never,
+    }
+}
+
+fn hold_policy() -> Hold {
+    #[cfg(test)]
+    return testing::HOLD.get();
+    #[cfg(not(test))]
+    {
+        static POLICY: OnceLock<Hold> = OnceLock::new();
+        *POLICY.get_or_init(|| parse_hold(std::env::var("LARP_REFLEX_SLEEP").ok().as_deref()))
+    }
+}
+
+/// An RTX 40 with its gate opened is paced in 3x and 4x like in its own 2x. What an RTX 50 makes above 2x stays the
+/// driver's to pace.
+const fn paced_as(each: u32, native: u32) -> u32 {
+    if native == 1 && each > 1 { 1 } else { each }
+}
+
+/// DLSS-G through Streamline, as asked for: the frames to each of the title's.
+fn streamline_fg() -> u32 {
+    if crate::slfg::live() { crate::dlssfg::asked_count() } else { 0 }
+}
+
+/// The frames generated to each of the title's now, whoever makes them.
+pub(crate) fn generated_now() -> u32 {
+    let streamline = if crate::slfg::is_on() { crate::slfg::shown_per_frame().saturating_sub(1) } else { 0 };
+    streamline.max(crate::dlssfg::generated_each())
+}
+
+/// [`own_hold`] as things stand.
+fn own_hold_now() -> bool {
+    let policy = hold_policy();
+    if policy == Hold::Never || crate::pacing::active() || crate::skodar::ready() {
+        return false;
+    }
+    if crate::host::vsync_on() && !crate::tickhold::roomy() {
+        return false;
+    }
+    let native = native_most(crate::mfg::arch());
+    let each = streamline_fg();
+    let others = crate::xefg::on() || crate::dlssfg::running().is_some();
+    let other = others || (each != 0 && (paced_as(each, native) != 1 || native == 0));
+    let generated = each != 0 || others;
+    (policy == Hold::Always || !generated || crate::tickhold::useful())
+        && own_hold(policy, other, false, crate::tickhold::given_up())
+}
+
+/// Who holds the ticks, as last given to the driver ([`give_hold`]).
+const HOLD_UNSAID: u8 = 0;
+const HOLD_DRIVER: u8 = 1;
+const HOLD_OWN: u8 = 2;
+const HOLD_OWN_WITH_FG: u8 = 3;
+static GIVEN_HOLD: AtomicU8 = AtomicU8::new(HOLD_UNSAID);
+
+/// Whether the tick about to begin is the layer's to hold; the driver is told first where that changed. Only the
+/// title's update thread asks.
+fn holds_itself(api: &Api) -> bool {
+    let wanted = match (own_hold_now(), streamline_fg() != 0) {
+        (false, _) => HOLD_DRIVER,
+        (true, false) => HOLD_OWN,
+        (true, true) => HOLD_OWN_WITH_FG,
+    };
+    if GIVEN_HOLD.load(Relaxed) != wanted {
+        give_hold(api, wanted);
+    }
+    wanted != HOLD_DRIVER
+}
+
+/// Tells the driver who holds the ticks. The mode asked for ([`give`]) stays as it is, and so do the markers.
+#[cold]
+fn give_hold(api: &Api, wanted: u8) {
+    // Under the lock a mode is given with, which says [`HOLD_UNSAID`] behind it.
+    let driver = DRIVER.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(setting) = driver.accepted.filter(|a| a.on()) else { return };
+    if GIVEN_HOLD.load(Relaxed) == HOLD_UNSAID && wanted == HOLD_DRIVER {
+        GIVEN_HOLD.store(wanted, Relaxed);
+        return;
+    }
+    let boost = setting.mode == Mode::Boost as u8;
+    let on = wanted != HOLD_OWN;
+    let status = if api.streamline {
+        crate::slfg::reflex_set(if on { streamline_mode(true, boost) } else { 0 }, setting.interval_us)
+    } else {
+        let mut mode = sleep_mode(on, boost, setting.interval_us);
+        // SAFETY: the host device and a structure of the version it names.
+        unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
+    };
+    // DLSS-G wants the mode on from Streamline. The driver itself is told to leave it off, behind Streamline.
+    let behind = (wanted == HOLD_OWN_WITH_FG).then(|| driver_mode_off(boost));
+    GIVEN_HOLD.store(wanted, Relaxed);
+    drop(driver);
+    tracing::info!(
+        own_hold = wanted != HOLD_DRIVER,
+        generated = streamline_fg(),
+        status,
+        ?behind,
+        "Reflex: who holds the game ticks (LARP_REFLEX_SLEEP=1: always the driver's sleep)"
+    );
+}
+
+/// The driver's own low latency mode off, past Streamline.
+fn driver_mode_off(boost: bool) -> Result<i32, String> {
+    let host = crate::host::host().ok_or("no host device")?;
+    crate::nvapi::ensure_initialized()?;
+    let set = crate::nvapi::query_interface(SET_SLEEP_MODE).ok_or("NVAPI has no NvAPI_D3D_SetSleepMode")?;
+    // SAFETY: resolved from `nvapi_QueryInterface`, NVIDIA's C ABI signature.
+    let set = unsafe { std::mem::transmute::<*const c_void, SetSleepMode>(set) };
+    let mut mode = sleep_mode(false, boost, 0);
+    // SAFETY: the host device and a structure of the version it names.
+    Ok(unsafe { set(host.device.as_raw(), &mut mode) })
+}
+
 fn say_unpaced_boot() {
     if crate::pacing::boot_said() || given_mode().is_none() {
         return;
@@ -1609,7 +1760,15 @@ fn begin_tick(api: Option<&Api>) {
         return;
     };
     let frame = number();
-    let slept_us = sleep_before_tick(api, frame).inspect(|&us| slept(us)).unwrap_or(0);
+    let own = holds_itself(api);
+    let slept_us = if own {
+        arm_after_sleep(crate::pacing::active(), None);
+        0
+    } else {
+        sleep_before_tick(api, frame).inspect(|&us| slept(us)).unwrap_or(0)
+    };
+    // Followed with the driver's sleep too, for the moment it becomes the layer's.
+    let slept_us = slept_us + crate::tickhold::tick(frame, own, slept_us);
     LAST_TICK_SLEEP_US.store(slept_us, Relaxed);
     record_sleep_sample(slept_us);
     larp_core::phase::tick_begin(slept_us);
@@ -1701,8 +1860,11 @@ pub fn frame_built() {
                 mark(api, frame, Kind::SimulationEnd);
             }
         }
-        if FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
-            NOT_BEGUN.fetch_add(1, Relaxed);
+        if FLIPPED.swap(frame, Relaxed) != frame {
+            if BUILT.swap(frame, Relaxed) != 0 {
+                NOT_BEGUN.fetch_add(1, Relaxed);
+            }
+            crate::tickhold::built(frame);
         }
     }
 }
@@ -1727,6 +1889,10 @@ pub fn frame_posted(token: u64) {
     while submitting.posted.len() > POSTED {
         submitting.posted.pop_front();
         NOT_RUN.fetch_add(1, Relaxed);
+    }
+    drop(submitting);
+    if built != 0 {
+        crate::tickhold::taken(built);
     }
 }
 
@@ -2294,6 +2460,11 @@ pub(crate) fn line() {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::{ACTIVE, LONGEST_US, Relaxed, SLEEPS, SLEPT_US};
+
+    thread_local! {
+        /// Whose the ticks are; the driver's but in the tests of the hold.
+        pub(super) static HOLD: std::cell::Cell<super::Hold> = const { std::cell::Cell::new(super::Hold::Never) };
+    }
 
     /// The mode on, as if the driver had taken it, until dropped; then off
     /// with no sleeps counted.
@@ -3723,6 +3894,40 @@ mod gb202_silicon {
         if swap_chain.is_some() {
             assert!(after_frames.1, "GetSleepStatus.bLowLatencyMode must be on after markers and presents");
             assert!(timed > 0, "GetLatency must report timed frames");
+        }
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn the_layers_own_hold_leaves_limits_and_other_generators_to_the_driver() {
+        assert!(own_hold(Hold::Auto, false, false, false));
+        assert!(!own_hold(Hold::Auto, true, false, false));
+        assert!(own_hold(Hold::Always, true, false, false));
+        assert!(!own_hold(Hold::Never, false, false, false));
+        for policy in [Hold::Auto, Hold::Always] {
+            assert!(!own_hold(policy, false, true, false), "a limit is the driver's");
+            assert!(!own_hold(policy, false, false, true), "given up");
+        }
+    }
+
+    #[test]
+    fn the_driver_paces_what_an_rtx_50_makes_above_2x_and_the_layer_an_opened_rtx_40() {
+        assert_eq!([paced_as(1, 1), paced_as(3, 1)], [1, 1]);
+        assert_eq!([paced_as(1, 5), paced_as(3, 5)], [1, 3]);
+    }
+
+    #[test]
+    fn the_word_for_the_sleep_says_whose_the_ticks_are() {
+        for auto in [None, Some(""), Some("auto")] {
+            assert_eq!(parse_hold(auto), Hold::Auto);
+        }
+        assert_eq!(parse_hold(Some(" Hold ")), Hold::Always);
+        for driver in ["1", "always", "on", "0", "off"] {
+            assert_eq!(parse_hold(Some(driver)), Hold::Never);
         }
     }
 }

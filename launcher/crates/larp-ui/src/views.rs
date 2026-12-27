@@ -98,6 +98,8 @@ pub struct Painter<'a> {
     error: Option<PacketError>,
     /// Semibold text comes out bold: dark letters on a light fill look thinner than they are.
     pub heavy: bool,
+    /// Semibold text in the logo's wide lettering ([`Painter::set_wide_font`]).
+    wide: bool,
 }
 
 fn q(kind: Kind, rect: [f32; 4], color: Rgba) -> QuadInstance {
@@ -123,7 +125,13 @@ impl<'a> Painter<'a> {
             depth: 0,
             error: None,
             heavy: false,
+            wide: false,
         }
+    }
+
+    /// Semibold text from here on is in the wide lettering of the logo (or not).
+    pub fn set_wide_font(&mut self, on: bool) {
+        self.wide = on;
     }
 
     pub fn error(&self) -> Option<PacketError> {
@@ -400,7 +408,7 @@ impl<'a> Painter<'a> {
         let (at, half) = (self.tx(at), (half * self.s).max(1.));
         let (cw, ch) = ((self.s * 1.5).round().max(1.), (self.s * 2.).round().max(2.));
         let mut cells: Vec<QuadInstance> = Vec::new();
-        self.text.layout(s, weight(token, self.heavy), px, false, ox, oy, |g| {
+        self.text.layout(s, weight(token, self.heavy, self.wide), px, false, ox, oy, |g| {
             let (w, h) = ((g.uv[2] - g.uv[0]) as f32, (g.uv[3] - g.uv[1]) as f32);
             let mut y = 0.;
             while y < h {
@@ -436,7 +444,7 @@ impl<'a> Painter<'a> {
 
     pub fn measure(&mut self, s: &str, token: TypeToken, tabular: bool) -> f32 {
         let px = self.text_px(token);
-        self.text.measure(s, weight(token, self.heavy), px, tabular) / self.s
+        self.text.measure(s, weight(token, self.heavy, self.wide), px, tabular) / self.s
     }
 
     pub fn text(
@@ -455,7 +463,7 @@ impl<'a> Painter<'a> {
         let mut error = None;
         let width = self
             .text
-            .layout(s, weight(token, self.heavy), px, tabular, ox, oy, |g| {
+            .layout(s, weight(token, self.heavy, self.wide), px, tabular, ox, oy, |g| {
                 let w = (g.uv[2] - g.uv[0]) as f32;
                 let h = (g.uv[3] - g.uv[1]) as f32;
                 let mut quad = q(
@@ -630,8 +638,10 @@ impl<'a> Painter<'a> {
     }
 }
 
-fn weight(token: TypeToken, heavy: bool) -> Weight {
-    if token.semibold && (heavy || token.size >= 20.) {
+fn weight(token: TypeToken, heavy: bool, wide: bool) -> Weight {
+    if token.semibold && wide {
+        Weight::Wide
+    } else if token.semibold && (heavy || token.size >= 20.) {
         Weight::Bold
     } else if token.semibold {
         Weight::Semibold

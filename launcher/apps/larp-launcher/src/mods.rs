@@ -543,6 +543,45 @@ fn menu_skin(template: &str, p: &larp_settings::theme::Palette) -> String {
     skin
 }
 
+/// The mod menu's hotkeys that are automatic, as they are in Classic.
+const MENU_KEYS: [(&str, &str); 5] =
+    [("menu_key", "F4"), ("clean_key", "F3"), ("ghost_key", "F1"), ("noclip_key", "Home"), ("first_person_key", "F12")];
+
+/// The menu's settings with those keys written down. A key somebody chose stays, and no two get one key.
+fn menu_keys(old: &str) -> String {
+    let bound = |text: &str, key: &str| {
+        text.lines().find_map(|line| {
+            let (name, bound) = line.split_once('=')?;
+            name.trim().eq_ignore_ascii_case(key).then(|| (line.to_owned(), bound.trim().to_owned()))
+        })
+    };
+    let mut new = old.to_owned();
+    // Before 3.0.0 noclip was written down as F11, which takes screenshots now. Only where all five are as we wrote them.
+    let before = |(key, value): (&str, &str)| bound(old, key).is_some_and(|(_, is)| is == if key == "noclip_key" { "F11" } else { value });
+    if MENU_KEYS.into_iter().all(before)
+        && let Some((line, _)) = bound(old, "noclip_key")
+    {
+        new = new.replacen(&line, "noclip_key=auto", 1);
+    }
+    for (key, value) in MENU_KEYS {
+        let taken = new.lines().any(|line| {
+            line.split_once('=').is_some_and(|(name, bound)| {
+                let name = name.trim();
+                name.ends_with("_key") && !name.starts_with('#') && !name.eq_ignore_ascii_case(key) && bound.trim().eq_ignore_ascii_case(value)
+            })
+        });
+        if taken {
+            continue;
+        }
+        match bound(&new, key) {
+            Some((line, is)) if is.eq_ignore_ascii_case("auto") => new = new.replacen(&line, &format!("{key}={value}"), 1),
+            Some(_) => {}
+            None => new.push_str(&format!("{}{key}={value}\n", if new.is_empty() || new.ends_with('\n') { "" } else { "\n" })),
+        }
+    }
+    new
+}
+
 pub(crate) fn prepare_menu(root: &Path, id: &str) -> Result<()> {
     reconcile_menu(root)?;
     reconcile_bridge(root)?;
@@ -550,6 +589,16 @@ pub(crate) fn prepare_menu(root: &Path, id: &str) -> Result<()> {
     let ini = dir.join("huatweni.ini");
     if !root.join(HUATWENI).is_file() {
         return Ok(());
+    }
+    // Auto depends on the program: with the native renderer the menu does not know it and takes F7, F8, F9, F11
+    // and F5, which are the first person view, the camera behind the car, the counter and the on-foot mode there.
+    // So each automatic key is written down as it is in Classic, where nothing changes by that.
+    let settings = root.join("mods/HuatweniMenu/settings.ini");
+    check(root, &settings)?;
+    let old = if settings.is_file() { fs::read_to_string(&settings)? } else { String::new() };
+    let updated = menu_keys(&old);
+    if updated != old {
+        crate::atomic(&settings, updated.as_bytes())?;
     }
     // Updates ship the theme as .stock so that they never replace a custom one.
     let stock = dir.join("huatweni.ini.stock");
@@ -725,6 +774,20 @@ mod tests {
         let ini = root.join("mods/HuatweniMenu/themes/huatweni.ini");
         files(root, &[OURS, "mods/HuatweniMenu/themes/huatweni.ini.stock"])?;
         prepare_menu(root, "")?;
+        let keys = root.join("mods/HuatweniMenu/settings.ini");
+        const ALL: &str = "menu_key=F4\nclean_key=F3\nghost_key=F1\nnoclip_key=Home\nfirst_person_key=F12\n";
+        assert_eq!(fs::read_to_string(&keys)?, ALL);
+        // What versions before 3.0.0 wrote is brought up to date.
+        fs::write(&keys, ALL.replace("Home", "F11"))?;
+        prepare_menu(root, "")?;
+        assert_eq!(fs::read_to_string(&keys)?, ALL);
+        // Chosen keys stay, one that is taken is not given twice, and nothing else is touched.
+        fs::write(&keys, "# menu_key: auto\r\nmenu_key=F6\r\nclean_key=auto\r\nghost_key=none\r\nsearch_key=Home\r\nnoclip_key=auto\r\nfirst_person_key = AUTO\r\nx=1")?;
+        prepare_menu(root, "")?;
+        assert_eq!(
+            fs::read_to_string(&keys)?,
+            "# menu_key: auto\r\nmenu_key=F6\r\nclean_key=F3\r\nghost_key=none\r\nsearch_key=Home\r\nnoclip_key=auto\r\nfirst_person_key=F12\r\nx=1"
+        );
         assert_eq!(fs::read(&ini)?, fs::read(ini.with_extension("ini.stock"))?);
         fs::write(&ini, b"custom")?;
         prepare_menu(root, "")?;

@@ -481,6 +481,12 @@ impl UnlistedRootType {
     }
 }
 
+/// `RootType::Other` codes `USER_RAW_SHIFTS + field` (0 to 15): the dword holds, two bits a field, the bytes / 4 by
+/// which the raw views a built-in program takes from its tables' lists begin before the console's. `slot` and `dword`
+/// of the entry name the view (root parameter, entry); several entries share one dword. It lives here and not with the
+/// translator's own codes: no translation has it, and the translator's digest (the kept shader caches) stays the same.
+pub(crate) const USER_RAW_SHIFTS: u32 = 0x200;
+
 /// One pre-compiled step of `HostShader::user_data`, stored flat on [`Plan`]
 /// so `draw::State::bind_stages` never matches `RootType` or resolves `Stage::translated()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,6 +501,8 @@ pub(crate) enum UserDataStep {
     PromoDeltas { index: u32 },
     /// `RootType::Other(USER_PROMO_DELTAS_WIDE)`: wide promoted-CBV delta word `dword`.
     PromoDeltasWide { index: u32, dword: u32 },
+    /// `RootType::Other(USER_RAW_SHIFTS + field)`: the packed early bytes of a built-in program's raw views.
+    RawShifts { index: u32 },
     /// `RootType::Other(USER_QUAD_MASK)`: active quad sample mask.
     QuadMask { index: u32 },
     /// `RootType::Other(USER_MEMORY_BASE)`: host base index of title-memory directory.
@@ -535,6 +543,7 @@ impl UserDataStep {
                 USER_PROMO_DELTAS => Self::PromoDeltas { index },
                 USER_PROMO_DELTAS_WIDE => Self::PromoDeltasWide { index, dword: u.dword },
                 USER_QUAD_MASK => Self::QuadMask { index },
+                k if k & !0xf == USER_RAW_SHIFTS => Self::RawShifts { index },
                 USER_MEMORY_BASE => Self::MemoryBase { index },
                 USER_VIEW_ADDRESS => Self::ViewAddressLo { index, slot: u.slot, dword: u.dword },
                 k if k == USER_VIEW_ADDRESS + 1 => Self::ViewAddressHi { index, slot: u.slot, dword: u.dword },
@@ -578,6 +587,10 @@ pub(crate) struct Plan {
     pub(crate) structure_user: [Option<(u8, u32)>; larp_shader::emit::sites::RTAS_VIEWS as usize],
     /// The used-resource entries read through tables.
     pub(crate) table_used: Vec<larp_shader::UsedResource>,
+    /// A built-in program's raw views (`USER_RAW_SHIFTS`): root parameter, entry, field.
+    pub(crate) raw_shifts: Vec<(u8, u32, u32)>,
+    /// The views a built-in program takes as plain slots of its lists: root parameter, entry.
+    pub(crate) plain_slots: Vec<(u8, u32)>,
     /// The tables whose user-data dword the stage reads or whose entries it
     /// names, by root parameter in order.
     pub(crate) tables: Vec<TablePlan>,
@@ -718,6 +731,19 @@ impl Plan {
             biased,
             structure_user,
             table_used,
+            raw_shifts: host
+                .user_data
+                .iter()
+                .filter_map(|u| match u.root {
+                    RootType::Other(kind) if kind & !0xf == USER_RAW_SHIFTS => Some((u.slot, u.dword, kind & 0xf)),
+                    _ => None,
+                })
+                .collect(),
+            plain_slots: if t.replaced && !host.flat_tables.is_empty() {
+                host.slot_views.clone()
+            } else {
+                Vec::new()
+            },
             tables,
         }
     }
@@ -833,6 +859,8 @@ pub(crate) struct HostPipeline {
     /// `ExecuteIndirect`.
     pub(crate) group_base: Option<(u32, u32)>,
     pub(crate) indirect_split: Option<(u32, u32)>,
+    /// Its indirect dispatches run as half as many groups of two of the title's (`crate::shader_replace::paired_groups`).
+    pub(crate) paired_groups: bool,
     /// True when consecutive binds with only `Root::Constants` changes can
     /// safely skip descriptor table / root view resolution.
     pub(crate) fast_bind_const_only: bool,
@@ -1781,6 +1809,9 @@ impl HostPipeline {
                     .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()))
                     .is_none()
             });
+            // Only a program that takes a group base can be told that its groups are pairs.
+            let paired_groups = indirect_split.is_some()
+                && bound.first().is_some_and(|stage| crate::shader_replace::paired_groups(&stage.shader.hash, &bytecode[0]));
             let fast_bind_const_only = bound.iter().all(|s| {
                 !s.plan.memory
                     && !s.plan.structures
@@ -1816,6 +1847,7 @@ impl HostPipeline {
                 sample_mask: u32::MAX,
                 group_base,
                 indirect_split,
+                paired_groups,
                 fast_bind_const_only,
                 quad_stage: false,
                 exposure_wait: shaders.iter().any(|s| s.hash == "214cae4f6e1ef745"),
@@ -1945,6 +1977,7 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 group_base: None,
                 indirect_split: None,
+                paired_groups: false,
                 fast_bind_const_only,
                 quad_stage: quad_stage.is_some(),
                 exposure_wait: false,
@@ -2121,6 +2154,7 @@ impl HostPipeline {
             sample_mask: g.sample_mask,
             group_base: None,
             indirect_split: None,
+            paired_groups: false,
             fast_bind_const_only,
             quad_stage: quad_stage.is_some(),
             exposure_wait: false,
@@ -3221,6 +3255,7 @@ impl HostPipeline {
             sample_mask: u32::MAX,
             group_base: Some(group_base),
             indirect_split: Some(group_base),
+            paired_groups: false,
             fast_bind_const_only: true,
             quad_stage: false,
             exposure_wait: false,

@@ -1,5 +1,5 @@
 use super::*;
-use std::{ffi::OsStr, sync::atomic::AtomicBool, thread::JoinHandle, time::Duration};
+use std::{ffi::OsStr, sync::atomic::{AtomicBool, Ordering}, thread::JoinHandle, time::Duration};
 
 const OLD: &str = "cache-w5-experimental";
 const CURRENT: &str = "cache-v06";
@@ -309,7 +309,7 @@ impl AppState {
         self.cleanup.disarm();
         ensure!(elapsed <= Duration::from_secs(8), "Confirmation expired");
         let root = self.root.clone();
-        self.start("Cleaning old v0.5 shader cache", move |_| {
+        self.start("Cleaning old v0.5 shader cache", move || {
             remove(&root, bytes, || discover::verify(&root)).map(Job::Cleaned)
         })?;
         self.cleanup.bytes = None;

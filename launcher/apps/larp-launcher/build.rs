@@ -7,7 +7,7 @@ use std::{
 const MANIFEST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
   <assemblyIdentity version="@VERSION4@" processorArchitecture="amd64" name="Huatweni.Launcher" type="win32"/>
-  <description>Huatweni's Launcher</description>
+  <description>Huatweni Launcher</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
@@ -41,11 +41,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "Huatweni\0"
-      VALUE "FileDescription", "Huatweni's Launcher\0"
+      VALUE "FileDescription", "Huatweni Launcher\0"
       VALUE "FileVersion", "@VERSION4@\0"
       VALUE "InternalName", "larp-launcher\0"
       VALUE "OriginalFilename", "huatweni-launcher.exe\0"
-      VALUE "ProductName", "Huatweni's Launcher\0"
+      VALUE "ProductName", "Huatweni Launcher\0"
       VALUE "ProductVersion", "@VERSION@\0"
     END
   END

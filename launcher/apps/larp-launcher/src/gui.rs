@@ -17,10 +17,7 @@ use larp_ui::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 #[cfg(windows)]
@@ -36,8 +33,13 @@ mod theme_picker;
 mod update_panel;
 mod performance;
 mod rows;
+mod words;
+/// The lines shown while shaders are prepared, the same as in the game's own window.
+#[path = "../../../../crates/larp-ingame-ui/src/loading.rs"]
+mod loading;
 mod kit;
 mod shell;
+pub use shell::FramePart;
 mod presets;
 mod system;
 mod bench;
@@ -83,7 +85,15 @@ const THEME_IMPORT: u32 = 1691;
 const THEME_FOLDER: u32 = 1692;
 const THEME_CARD: u32 = 1700;
 /// Where updates come from when lmb.toml names no feed.
-pub(crate) const DEFAULT_FEED: &str = "github:Huatweni/HuatwenisLauncher";
+pub(crate) const DEFAULT_FEED: &str = "github:Huatweni/HuatweniLauncher";
+/// Stops "Preload shaders only".
+const PRELOAD_STOP: u32 = 44;
+/// The menu beside PLAY: what each entry is called and does.
+const PLAY_MENU: [(&str, &str); 3] = [
+    ("Play", "Starts the game now"),
+    ("Preload shaders only", "Prepares them and stays here. No game"),
+    ("Preload shaders, then play", "The smoothest first drive"),
+];
 const PLAY: u32 = 1;
 const NEXT: u32 = 2;
 const BROWSE: u32 = 3;
@@ -107,8 +117,7 @@ const DESKTOP: u32 = 53;
 const INCLUDE_SAVE: u32 = 54;
 const CACHE_PICK: u32 = 55;
 const CACHE_RESET: u32 = 56;
-/// Tools: the intro movie at start, and what Discord shows.
-const INTRO: u32 = 83;
+/// Tools: what Discord shows.
 const PRESENCE: u32 = 84;
 /// The Discord switch's three stops, left to right: off, game only, everything.
 /// 91..=93 (85..=87 clashed with the Performance tile, 86).
@@ -135,7 +144,6 @@ const CACHE_OPEN: u32 = 68;
 const CACHE_CLEAR: u32 = 69;
 const LOGS: u32 = 70;
 const LMB_FILE: u32 = 71;
-const OVERRIDES: u32 = 72;
 const HISTORY: u32 = 74;
 const OVERLAY_PAGE: u32 = 75;
 const SAVE_BACKUP: u32 = 76;
@@ -149,6 +157,10 @@ const UPDATE_DISMISS: u32 = 81;
 const TEST_BUILDS: u32 = 89;
 const UPDATE_CHECK: u32 = 90;
 const OLD_CACHE: u32 = 82;
+const INSTALL_NATIVE: u32 = 96;
+const PREP_NATIVE: u32 = 97;
+const REMOVE_NATIVE: u32 = 98;
+const CLEAR_NATIVE: u32 = 99;
 const ROW: u32 = 100;
 const TITLE: u32 = 400;
 const MUSIC_START: u32 = 94;
@@ -200,11 +212,10 @@ impl Page {
             | Page::Tools
             | Page::Shader
             | Page::Snapshots
-            | Page::Overlay
-            | Page::Performance => Some(1),
+            | Page::Overlay => Some(1),
             Page::Mods => Some(2),
             Page::Saves => Some(3),
-            Page::System => Some(4),
+            Page::System | Page::Performance => Some(4),
             _ => None,
         }
     }
@@ -218,7 +229,7 @@ impl Page {
             Page::Overlay => Some(4),
             Page::Audio => Some(5),
             Page::Expert => Some(6),
-            Page::Tools | Page::Shader | Page::Snapshots | Page::Performance => Some(7),
+            Page::Tools | Page::Shader | Page::Snapshots => Some(7),
             _ => None,
         }
     }
@@ -263,6 +274,8 @@ pub enum Action {
     DeveloperMode,
     Hide,
     Restore,
+    /// Fill the screen, or go back to the size before.
+    Maximize,
     Quit,
 }
 /// The user's answer to the stable update pop-up.
@@ -293,6 +306,7 @@ enum InputMode {
 }
 #[derive(Debug)]
 enum Job {
+    Native(&'static str),
     Cleaned(u64),
     Steam,
     Report(PathBuf),
@@ -306,7 +320,6 @@ enum Job {
 struct Task {
     worker: std::thread::JoinHandle<Result<Job>>,
     label: &'static str,
-    progress: Arc<AtomicUsize>,
 }
 struct HeapReading {
     dir: PathBuf,
@@ -369,6 +382,8 @@ pub struct AppState {
     http: Http,
     page: Page,
     focus: u32,
+    native_confirm: Option<u32>,
+    slider_drag: Option<(u32, f32, f32)>,
     down: Option<(u32, Part)>,
     hover: Option<u32>,
     pointer: Option<(f32, f32)>,
@@ -417,12 +432,16 @@ pub struct AppState {
     pub text: Option<TextSystem>,
     seq: u64,
     pub backdrop: Image,
+    backdrop_theme: String,
+    /// The window fills the screen: no light along its edge, another picture on its button.
+    pub maximized: bool,
     pub bg_revision: u64,
     pub live_resize: bool,
     springs: std::collections::HashMap<u32, Spring>,
     pub animate: bool,
     pub os_reduce: bool,
     presets: presets::PresetState,
+    captions: loading::Captions,
     system: system::SystemState,
     mods: mods::ModsState,
     /// The sub tab shown on MODS and SYSTEM.
@@ -482,7 +501,7 @@ fn developer_mode() -> Option<bool> {
 }
 
 fn file_stamp(root: &Path) -> Stamp {
-    let meta = fs::metadata(root.join("lmb.toml")).ok()?;
+    let meta = fs::metadata(saves::home::home(root).join("lmb.toml")).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 
@@ -580,6 +599,8 @@ impl AppState {
             http,
             page: Page::Home,
             focus: PLAY,
+            native_confirm: None,
+            slider_drag: None,
             down: None,
             hover: None,
             pointer: None,
@@ -624,12 +645,15 @@ impl AppState {
             text: Some(TextSystem::new()),
             seq: 0,
             backdrop: Image::new(0, 0),
+            backdrop_theme: String::new(),
+            maximized: false,
             bg_revision: 0,
             live_resize: false,
             springs: Default::default(),
             animate: false,
             os_reduce: false,
             presets: Default::default(),
+            captions: Default::default(),
             system: Default::default(),
             mods: Default::default(),
             sub: 0,
@@ -712,7 +736,7 @@ impl AppState {
         };
         match loaded {
             Ok(cfg) => {
-                let old = fs::read_to_string(self.root.join("lmb.toml")).is_ok_and(|t| LmbConfig::has_row_overrides(&t));
+                let old = fs::read_to_string(self.home().join("lmb.toml")).is_ok_and(|t| LmbConfig::has_row_overrides(&t));
                 if old && self.writable() && let Err(e) = store::save_lmb(&self.root, &cfg, "Options moved to their own keys") {
                     self.log(&format!("Options kept as overrides: {e:#}"));
                 }
@@ -869,7 +893,7 @@ impl AppState {
             StableAnswer::Skip => {
                 update_feed::skip_version(&self.root, &version)?;
                 self.update = None;
-                self.toast(format!("Skipped {version} · Tools › Check for updates offers it again"), None);
+                self.toast(format!("Skipped {version} · Check for updates offers it again"), None);
             }
         }
         Ok(())
@@ -879,6 +903,7 @@ impl AppState {
     fn start_update_apply(&mut self) -> Result<()> {
         ensure!(self.writable(), "Read only");
         let root = self.root.clone();
+        updater::native::stop_background(&root)?;
         launch::ensure_idle(&root).context("Close the game before updating")?;
         let info = self.update.clone().context("No update available")?;
         let url = info.asset_url.clone().context("No update package")?;
@@ -889,8 +914,10 @@ impl AppState {
             "Update has no SHA-256 · not installed"
         );
         let http = self.http.clone();
-        self.start("Downloading update", move |_| {
-            let bytes = if from_feed {
+        self.start("Downloading update", move || {
+            let bytes = if url.starts_with("https://") && let Some(hash) = info.asset_sha256.as_deref() {
+                updater::fetch_pinned(&root, &url, hash, 1 << 30, &*http)?
+            } else if from_feed {
                 update_feed::fetch_package(&url, &*http)?
             } else {
                 http.get_bytes(&url, 1 << 30)?
@@ -913,6 +940,11 @@ impl AppState {
         })
     }
 
+    /// The folder with what belongs to the player: settings, logs, saves. The launcher's own
+    /// for a portable copy.
+    pub(crate) fn home(&self) -> PathBuf {
+        saves::home::home(&self.root)
+    }
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -1057,9 +1089,6 @@ impl AppState {
         })
     }
     /// Whether the intro movie plays at start.
-    pub(crate) fn intro_plays(&self) -> bool {
-        self.cfg.graphics.movies == "all" && self.cfg.overrides.get("LARP_SKIP_INTRO").is_none_or(|v| v.trim() != "1")
-    }
     fn presence_ini(&self) -> PathBuf {
         self.root.join("mods").join("HuatweniPresence.ini")
     }
@@ -1122,7 +1151,11 @@ impl AppState {
             return false;
         }
         if key == "native_renderer" {
-            return self.cfg.ui.native_renderer || (self.hw.is_rtx() && self.root.join("bin/huatweni-native.exe").is_file());
+            return self.cfg.ui.native_renderer || (self.hw.is_rtx() && (updater::native::manifest().is_some() || updater::native::installed(&self.root)));
+        }
+        // Where TrueKeys turns the camera its keyboard page has these, with finer steps.
+        if self.hk.own_mouse && matches!(key, "mouse_sens" | "ads_sens" | "mouse_invert_y") {
+            return false;
         }
         if key == "rr_raw" {
             return self.beer && self.hw.is_rtx();
@@ -1211,7 +1244,7 @@ impl AppState {
     }
     fn set_row(&mut self, i: usize, v: &str) -> Result<()> {
         let row = ROWS[i];
-        let note = format!("{} · {}", row.title, row.label(v));
+        let note = format!("{} · {}", rows::title(row), row.label(v));
         self.edit(&note, |c| {
             if row.key == "frame_rate" && c.display.frame_pacing == "auto_vrr" {
                 c.set_frame_pacing("manual");
@@ -1229,15 +1262,15 @@ impl AppState {
         match row.kind {
             Kind::Toggle => self.set_row(i, if current == "on" { "off" } else { "on" }),
             Kind::Slider { min, max, step, .. } => {
-                let value = match fraction {
-                    Some(f) => min + ((max - min) as f32 * f / step as f32).round() as i32 * step,
-                    None => current.parse::<i32>().unwrap_or(min) + dir * step,
-                };
-                self.set_row(i, &value.clamp(min, max).to_string())
+                let value = slider_value(min, max, step, &current, dir, fraction);
+                self.set_row(i, &value.to_string())
             }
-            Kind::Choice(values) if values.len() > 25 && fraction.is_some() => {
-                let position = fraction.unwrap_or_default().clamp(0., 1.);
-                let index = (position * (values.len() - 1) as f32).round() as usize;
+            Kind::Choice(values) if values.len() > 25 => {
+                let index = match fraction {
+                    Some(f) => (f.clamp(0., 1.) * (values.len() - 1) as f32).round() as usize,
+                    None => values.iter().position(|(v, _)| *v == current).unwrap_or_default()
+                        .saturating_add_signed(dir as isize).min(values.len() - 1),
+                };
                 self.set_row(i, values[index].0)
             }
             Kind::Text => {
@@ -1337,6 +1370,7 @@ impl AppState {
         if matches!(page, Page::Mods | Page::System) && was != page.tab() {
             self.sub = 0;
         }
+        self.hk.own_mouse = self.keys_file().is_some();
         self.typing = None;
         self.save_error = None;
         self.close_steam = false;
@@ -1397,15 +1431,12 @@ impl AppState {
     fn start(
         &mut self,
         label: &'static str,
-        work: impl FnOnce(Arc<AtomicUsize>) -> Result<Job> + Send + 'static,
+        work: impl FnOnce() -> Result<Job> + Send + 'static,
     ) -> Result<()> {
         ensure!(self.task.is_none(), "Wait for the current operation");
-        let progress = Arc::new(AtomicUsize::new(0));
-        let p = progress.clone();
         self.task = Some(Task {
             label,
-            progress,
-            worker: std::thread::Builder::new().spawn(move || work(p))?,
+            worker: std::thread::Builder::new().spawn(work)?,
         });
         Ok(())
     }
@@ -1504,6 +1535,7 @@ impl AppState {
             other => other?,
         };
         match job {
+            Job::Native(note) => self.toast(note.into(), None),
             Job::Cleaned(bytes) => self.toast(
                 format!(
                     "Freed {} from old v0.5 shader cache",
@@ -1572,14 +1604,14 @@ impl AppState {
         Ok(Action::None)
     }
     fn poll_launch(&mut self) -> Result<Option<Action>> {
-        let root = self.root.clone();
+        let home = self.home();
         let Some(l) = &mut self.launch else {
             return Ok(None);
         };
         let now = Instant::now();
         if now >= l.next_read {
             l.next_read = now + Duration::from_millis(125);
-            if let Some(p) = launch::read_prewarm_progress(&root) {
+            if let Some(p) = launch::read_prewarm_progress(&home).or_else(|| self.cfg.ui.native_renderer.then(|| launch::native_progress(&home)).flatten()) {
                 let ready = p.phase == "window_ready";
                 l.progress = Some(p);
                 if ready && !l.hidden {
@@ -1674,7 +1706,7 @@ impl AppState {
         ensure!(self.writable(), "Read only");
         let root = self.root.clone();
         let tid = saves::import_title_id(&self.title_id(), &dir)?;
-        self.start("Importing saves", move |_| {
+        self.start("Importing saves", move || {
             Ok(Job::Imported(saves::import_saves(&saves::home::ready(&root)?, &tid, &dir, true)?))
         })
     }
@@ -1831,6 +1863,9 @@ impl AppState {
     fn activate(&mut self, id: u32, dir: i32, fraction: Option<f32>) -> Result<Action> {
         use Page::*;
         let root = self.root.clone();
+        if self.native_confirm != Some(id) {
+            self.native_confirm = None;
+        }
         if id != CONFIRM_CLEAN {
             self.cleanup.disarm();
         }
@@ -1852,6 +1887,9 @@ impl AppState {
             NAV..=24 => self.goto(PAGES[(id - NAV) as usize]),
             SUB_NAV..=33 => {
                 let i = (id - SUB_NAV) as usize;
+                if self.page == Performance {
+                    self.goto(System);
+                }
                 match self.page.tab() {
                     Some(1) => self.goto(SETTINGS_PAGES[i.min(SETTINGS_PAGES.len() - 1)]),
                     _ => {
@@ -1880,10 +1918,11 @@ impl AppState {
                 self.menu = None;
                 return self.activate(PLAY, 1, None);
             }
-            id if id == PMENU + 1 => {
+            id if id == PMENU + 1 || id == PMENU + 2 => {
                 ensure!(!self.busy(), "Wait for the current operation");
-                return self.preload_then_play();
+                self.start_preload(id == PMENU + 2)?;
             }
+            PRELOAD_STOP => self.stop_preload(),
             DOWNGRADE..FOUND => self.downgrade((id - DOWNGRADE) as usize)?,
             FOUND..THEME_CUSTOM => self.jump_to_found((id - FOUND) as usize),
             THEME_CUSTOM | THEME_IMPORT | THEME_FOLDER => return self.theme_action(id),
@@ -1917,7 +1956,8 @@ impl AppState {
             BACK if self.page == Setup(1) && !self.cfg.meta.setup_done => return Ok(Action::Quit),
             BACK => self.goto(match self.page {
                 Setup(n) if n > 1 => Setup(n - 1),
-                Shader | Snapshots | Performance => Tools,
+                Shader | Snapshots => Tools,
+                Performance => System,
                 Controls => Hotkeys,
                 _ => Home,
             }),
@@ -1954,6 +1994,35 @@ impl AppState {
                 }
             }
             id if (PRESET..PRESET + PRESETS.len() as u32).contains(&id) => self.preset((id - PRESET) as usize)?,
+            INSTALL_NATIVE..=CLEAR_NATIVE => {
+                ensure!(self.writable() && !self.busy() && self.hw.is_rtx(), "Native renderer unavailable");
+                if id >= REMOVE_NATIVE && self.native_confirm.take() != Some(id) {
+                    self.native_confirm = Some(id);
+                    return Ok(Action::None);
+                }
+                match id {
+                    INSTALL_NATIVE => self.start("Downloading native renderer", move || {
+                        updater::native::install(&root)?;
+                        Ok(Job::Native("Native renderer installed. Turn it on in Expert."))
+                    })?,
+                    PREP_NATIVE => {
+                        let hw = self.hw.clone();
+                        self.start("Preparing native shaders", move || {
+                            launch::prepare_native(&root, &hw)?;
+                            Ok(Job::Native("Shader preparation finished"))
+                        })?;
+                    }
+                    _ => {
+                        if id == REMOVE_NATIVE && self.cfg.ui.native_renderer {
+                            self.save_now("Classic renderer", |c| { c.ui.native_renderer = false; Ok(()) })?;
+                        }
+                        self.start("Removing native files", move || {
+                            updater::native::remove(&root, id == CLEAR_NATIVE)?;
+                            Ok(Job::Native(if id == CLEAR_NATIVE { "Converted files removed" } else { "Renderer removed. Converted files kept." }))
+                        })?;
+                    }
+                }
+            }
             WARP_FG_OFF => self.save_now("Frame generation off", |c| {
                 frontier::apply_guardrail_fix(c, &frontier::GuardrailFixAction::DisableFg);
                 Ok(())
@@ -1996,7 +2065,7 @@ impl AppState {
             OLD_CACHE => {
                 ensure!(self.writable(), "Read only");
                 let old = self.old_cache().context("No old shader cache found")?;
-                self.start("Deleting old shader cache", move |_| {
+                self.start("Deleting old shader cache", move || {
                     launch::ensure_idle(&root)?;
                     Ok(Job::OldCache(frontier::remove_old_cache(&old)?))
                 })?;
@@ -2075,7 +2144,7 @@ impl AppState {
             CACHE_CLEAR => {
                 ensure!(self.writable(), "Read only");
                 let dir = self.cache_dir();
-                self.start("Clearing shader cache", move |_| {
+                self.start("Clearing shader cache", move || {
                     launch::ensure_idle(&root)?;
                     Ok(Job::Cache(frontier::clear_cache(&dir)?))
                 })?;
@@ -2083,7 +2152,7 @@ impl AppState {
             SAVE_BACKUP => {
                 ensure!(self.writable(), "Read only");
                 let tid = self.title_id();
-                self.start("Backing up saves", move |_| {
+                self.start("Backing up saves", move || {
                     Ok(Job::Backup(saves::backup_saves(&saves::home::ready(&root)?, &tid)?))
                 })?;
             }
@@ -2110,17 +2179,17 @@ impl AppState {
                     .context("Backup not found")?
                     .clone();
                 let tid = self.title_id();
-                self.start("Restoring saves", move |_| {
+                self.start("Restoring saves", move || {
                     Ok(Job::Imported(saves::restore_backup(&saves::home::ready(&root)?, &tid, &dir)?))
                 })?;
             }
             LOGS => {
-                let dir = core::inside(&root, Path::new("logs"))?;
+                let dir = self.home().join("logs");
                 fs::create_dir_all(&dir)?;
                 return Ok(Action::Open(dir));
             }
-            LMB_FILE | OVERRIDES => {
-                let path = core::inside(&root, Path::new("lmb.toml"))?;
+            LMB_FILE => {
+                let path = core::inside(&self.home(), Path::new("lmb.toml"))?;
                 if !path.try_exists()? {
                     self.save_now("Created lmb.toml", |_| Ok(()))?;
                     if !path.try_exists()? {
@@ -2169,18 +2238,6 @@ impl AppState {
                 }
             }
             INCLUDE_SAVE => self.include_save = !self.include_save,
-            INTRO => {
-                let play = !self.intro_plays();
-                self.save_now(if play { "The intro plays" } else { "Intro skipped" }, |c| {
-                    if play {
-                        c.graphics.movies = "all".into();
-                        c.overrides.remove("LARP_SKIP_INTRO");
-                    } else {
-                        c.graphics.movies = "intro".into();
-                    }
-                    Ok(())
-                })?;
-            }
             PRESENCE => {
                 let next = match self.presence_mode().as_str() {
                     "full" => "game",
@@ -2204,7 +2261,7 @@ impl AppState {
                 let include_save = std::mem::take(&mut self.include_save);
                 let version = self.version.clone();
                 let libraries = self.libraries.clone();
-                self.start("Creating report", move |_| {
+                self.start("Creating report", move || {
                     let canaries = report::runtime_canaries(&root, &libraries);
                     Ok(Job::Report(report::build(report::ReportPlan {
                         root: &root,
@@ -2218,7 +2275,7 @@ impl AppState {
             HEAP => {
                 ensure!(self.writable(), "Read only");
                 let mut r = self.heap.clone().context("No NVIDIA profile")?;
-                self.start("Updating NVIDIA profile", move |_| {
+                self.start("Updating NVIDIA profile", move || {
                     let retry = r.state != nv_heap::State::Offer;
                     r.fix_once(&root, &nv_heap::profile_dir()?, retry)?;
                     Ok(Job::Heap(r))
@@ -2245,7 +2302,7 @@ impl AppState {
         );
         let smoke = self.smoke;
         let consent = std::mem::take(&mut self.close_steam);
-        self.start("Adding Steam shortcut", move |_| {
+        self.start("Adding Steam shortcut", move || {
             ensure!(exe.is_file(), "Cannot locate launcher executable");
             let plan = steam::Install {
                 steam: &steam,
@@ -2289,6 +2346,7 @@ impl AppState {
             || self.presets.busy().is_some()
     }
     pub fn clear_pointer(&mut self, leave: bool) {
+        self.slider_drag = None;
         if leave {
             self.pointer = None;
             if self.hover == Some(self.focus) {
@@ -2324,7 +2382,11 @@ impl AppState {
             }
             return Err(e);
         }
-        let progress = self.root.join("logs/prewarm-progress.json");
+        let native_log = self.home().join("logs/native-start.log");
+        if native_log.is_file() && self.cfg.ui.native_renderer {
+            fs::remove_file(native_log).context("Cannot reset native progress")?;
+        }
+        let progress = self.home().join("logs/prewarm-progress.json");
         if progress.is_file() {
             fs::remove_file(&progress).context("Cannot reset launch progress")?;
         }
@@ -2341,6 +2403,24 @@ impl AppState {
             }
         }
     }
+    fn native_buttons(&self) -> Vec<(u32, &'static str)> {
+        let mut buttons = vec![];
+        if !self.hw.is_rtx() { return buttons; }
+        let installed = updater::native::installed(&self.root);
+        if updater::native::manifest().is_some() {
+            buttons.push((INSTALL_NATIVE, if installed { "Update" } else { "Install" }));
+        }
+        if installed {
+            if updater::native::manifest().is_some_and(|m| updater::native::current(&self.root, &m)) {
+                buttons.push((PREP_NATIVE, "Prepare shaders now"));
+            }
+            buttons.push((REMOVE_NATIVE, if self.native_confirm == Some(REMOVE_NATIVE) { "Confirm removal" } else { "Remove" }));
+        }
+        if self.root.join("data/native/render.pack").is_file() {
+            buttons.push((CLEAR_NATIVE, if self.native_confirm == Some(CLEAR_NATIVE) { "Confirm deletion" } else { "Delete converted files" }));
+        }
+        buttons
+    }
     fn list_step(&mut self, key: u32) -> bool {
         if !self.page.list() {
             return false;
@@ -2354,6 +2434,10 @@ impl AppState {
                 Item::Head(_) | Item::Themes => None,
             })
             .collect();
+        if let Some(i) = ROWS.iter().position(|row| row.key == "native_renderer")
+            && let Some(n) = ids.iter().position(|id| *id == ROW + i as u32) {
+            ids.splice(n+1..n+1, self.native_buttons().into_iter().map(|b| b.0));
+        }
         if self.page == Page::Audio {
             ids.splice(0..0, [MUSIC_START, MUSIC_LOAD]);
         }
@@ -2378,6 +2462,9 @@ impl AppState {
         }
     }
     pub fn input(&mut self, input: Input) -> Result<Action> {
+        if let Some(action) = self.frame_input(&input) {
+            return Ok(action);
+        }
         if self.splash.is_some() {
             return Ok(self.splash_input(input));
         }
@@ -2406,6 +2493,15 @@ impl AppState {
             self.hover = None;
             self.mode = mode;
         }
+        if let Some((id, left, width)) = self.slider_drag {
+            if let Input::Move(x, _) | Input::Up(x, _) = input {
+                if matches!(input, Input::Up(..)) {
+                    self.slider_drag = None;
+                }
+                return self.activate(id, 1, Some(((x - left) / width).clamp(0., 1.)));
+            }
+            self.slider_drag = None;
+        }
         let hit = |x, y| self.hits.test(x, y, self.displayed, self.mask);
         if let Input::Down(x, y) | Input::Up(x, y) = input {
             self.hover = hit(x, y).map(|h| h.node);
@@ -2421,6 +2517,12 @@ impl AppState {
                 return Ok(Action::None);
             }
             Input::Down(x, y) => {
+                if let Some(h) = hit(x, y).filter(|h| h.part == Part::SliderTrack) {
+                    self.down = None;
+                    self.focus = h.node;
+                    self.slider_drag = Some((h.node, h.rect.x, h.rect.w));
+                    return self.activate(h.node, 1, Some(((x - h.rect.x) / h.rect.w).clamp(0., 1.)));
+                }
                 self.down = hit(x, y).map(|h| (h.node, h.part));
                 return Ok(Action::None);
             }
@@ -2572,6 +2674,8 @@ impl AppState {
             .iter()
             .filter(|h| h.slot & self.mask != 0)
             .map(|h| h.node)
+            // The window's own buttons are the pointer's; keys have Alt+F4 and Windows' own.
+            .filter(|n| !(shell::WIN_MIN..=shell::WIN_CLOSE).contains(n))
             .collect();
         ids.dedup();
         if ids.is_empty() {
@@ -2617,5 +2721,32 @@ pub(crate) fn presence_label(mode: &str) -> &'static str {
         "game" => "Shows the game only",
         "off" => "Hidden from Discord",
         _ => "Shows what you're doing",
+    }
+}
+
+fn slider_value(min: i32, max: i32, step: i32, current: &str, dir: i32, fraction: Option<f32>) -> i32 {
+    match fraction {
+        Some(f) => min + ((max - min) as f32 * f.clamp(0., 1.) / step as f32).round() as i32 * step,
+        None => current.parse::<i32>().unwrap_or(min).saturating_add(dir * step),
+    }.clamp(min, max)
+}
+
+#[test]
+fn sliders_reach_every_tick_and_stop_at_both_ends() {
+    let mut cfg = LmbConfig::default();
+    for row in ROWS {
+        let Kind::Slider { min, max, step, .. } = row.kind else { continue };
+        for tick in (min..=max).step_by(step as usize) {
+            let frac = (tick - min) as f32 / (max - min) as f32;
+            let value = slider_value(min, max, step, "", 1, Some(frac));
+            (row.set)(&mut cfg, &value.to_string());
+            let saved = (row.get)(&cfg);
+            assert_eq!(saved, tick.to_string(), "{}", row.key);
+            for dir in [-1, 1] {
+                assert_eq!(slider_value(min, max, step, &saved, dir, None), (tick + dir * step).clamp(min, max));
+            }
+        }
+        assert_eq!(slider_value(min, max, step, "", 1, Some(1.5)), max);
+        assert_eq!(slider_value(min, max, step, "", 1, Some(-0.5)), min);
     }
 }

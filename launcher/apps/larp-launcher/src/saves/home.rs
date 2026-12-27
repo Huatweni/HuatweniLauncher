@@ -1,4 +1,4 @@
-//! Where the player's saves live: `%APPDATA%\HuatwenisLauncher\data\<title id>`, outside the
+//! Where the player's saves live: `%APPDATA%\HuatweniLauncher\data\<title id>`, outside the
 //! launcher's folder, so deleting or replacing that folder loses nothing. Saves from the
 //! launcher's folder are copied there once and checked; the old ones are never touched.
 //!
@@ -6,9 +6,11 @@
 //! [`OVERRIDE`] names any other folder (test copies).
 
 use super::*;
+mod roaming;
+pub use roaming::{initialize, initialized, progress};
 
 /// The folder under `%APPDATA%`.
-pub const FOLDER: &str = "HuatwenisLauncher";
+pub const FOLDER: &str = "HuatweniLauncher";
 /// A file with this name beside the launcher keeps the saves in the launcher's own folder.
 pub const PORTABLE: &str = "portable.txt";
 /// Names the folder that holds `data`, in place of the one under `%APPDATA%`.
@@ -202,7 +204,7 @@ fn settle_into(root: &Path, home: &Path) -> Result<Vec<Settled>> {
         for name in ACHIEVEMENTS {
             let (from, to) = (entry.path().join(name), ours.join(name));
             if from.is_file() && !to.exists() {
-                fs::copy(&from, &to)?;
+                crate::atomic(&to, &fs::read(&from)?)?;
             }
         }
         receipts.insert(key, now);

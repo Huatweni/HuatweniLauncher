@@ -32,6 +32,7 @@ pub mod achievements;
 pub mod crashguard;
 pub mod first_speed;
 pub mod firstperson;
+pub mod viewwatch;
 pub mod rtultra;
 mod host;
 pub mod joinwake;

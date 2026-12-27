@@ -223,6 +223,7 @@ pub fn github_repo(src: &str) -> Option<(String, String)> {
     let owner = parts.next()?.trim();
     let repo = parts.next()?.trim();
     let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let repo = if owner.eq_ignore_ascii_case("Huatweni") && repo.eq_ignore_ascii_case("HuatwenisLauncher") { "HuatweniLauncher" } else { repo };
     let ok = |x: &str| {
         !x.is_empty()
             && x.len() <= 100
@@ -425,7 +426,7 @@ pub fn is_test_build(version: &str) -> bool {
 /// "Skip this version" from the stable pop-up is remembered in `data/update-skip.txt`, so
 /// lmb.toml is not touched. Only that one version is skipped; a newer one asks again.
 fn skip_path(root: &Path) -> PathBuf {
-    root.join("data").join("update-skip.txt")
+    crate::saves::home::home(root).join("data").join("update-skip.txt")
 }
 
 pub fn skipped_version(root: &Path) -> Option<String> {
@@ -718,4 +719,9 @@ mod tests {
         assert!(!wants_stable_popup(dir.path(), "1.6.6"));
         assert!(wants_stable_popup(dir.path(), "1.6.7"));
     }
+}
+
+#[test]
+fn old_feed_resolves_to_new_project() {
+    assert_eq!(github_repo("github:Huatweni/HuatwenisLauncher"), github_repo("github:Huatweni/HuatweniLauncher"));
 }

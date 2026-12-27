@@ -39,6 +39,8 @@
 //! interface is made from the console's layout and that file
 //! ([`without_translation`]).
 
+mod fast;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -169,6 +171,8 @@ struct File {
     /// (`v1_table_abi.txt`), preserving `half_views`/`half_accesses`/`slot_views` instead of
     /// forcing `EVERY_ENTRY`.
     v1_table_abi: bool,
+    /// What one of the engine's own programs binds beside the translation's interface ([`fast`]).
+    binds: Option<fast::Binds>,
     /// Its `.interface` file, for a program that does not translate.
     interface: Option<Interface>,
     /// Same program and interface compiled for the 2M-slot descriptor heap.
@@ -344,6 +348,31 @@ fn builtin(hash: &str, stage: &str) -> Option<&'static File> {
     .as_ref()
 }
 
+/// The program of the engine that runs for `hash` instead of its translation, for the digest of the recipes that name
+/// it: only their pipelines are made again when it changes ([`builtin_identity`] would make all of them again).
+pub(crate) fn fast_inputs(hash: &str, stage: &str) -> Option<[u8; 32]> {
+    fast_entry(hash, stage).map(|file| *blake3::hash(&file.bytes).as_bytes())
+}
+
+/// [`entry`] where that is one of [`fast`]'s.
+fn fast_entry(hash: &str, stage: &str) -> Option<&'static File> {
+    let file = entry(hash, stage)?;
+    let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
+    fast::get(ReplacementHash::parse(hash)?, stage).filter(|own| std::ptr::eq(*own, file))
+}
+
+/// Whether `dxil`, the code in use for compute program `hash`, runs two of the title's one-wave groups in each of its
+/// own when its group base has `crate::indirect::PAIRED_BASE` (an RTX 40 keeps at most 24 groups on each of its
+/// processors, so with one wave a group half of its places stay empty). Tequila's `2dc364df5d3278b8` does.
+/// `LARP_PAIRED_GROUPS=0` turns it off.
+pub(crate) fn paired_groups(hash: &str, dxil: &[u8]) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    hash == "2dc364df5d3278b8"
+        && *ON.get_or_init(|| std::env::var("LARP_PAIRED_GROUPS").map_or(true, |v| !off_value(&v)))
+        && fast_entry(hash, "compute")
+            .is_some_and(|file| [Some(file), file.wide.as_deref()].into_iter().flatten().any(|f| *f.bytes == *dxil))
+}
+
 /// What pipelines made with the engine's own replacements are told apart by.
 pub(crate) fn builtin_identity() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
@@ -372,7 +401,7 @@ fn the_built_in_shadow_program_is_whole_in_every_variant() {
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let key = ReplacementHash::parse(hash)?;
-    files().get(&(key, stage)).or_else(|| builtin(hash, stage))
+    files().get(&(key, stage)).or_else(|| builtin(hash, stage)).or_else(|| fast::get(key, stage))
 }
 
 fn pick_heap_variant(file: &File) -> Option<&File> {
@@ -1190,6 +1219,7 @@ fn load_bytes(path: &Path, mut bytes: Vec<u8>) -> Result<((String, &'static str)
         packed_shifts: false,
         quad_fallback: false,
         v1_table_abi: false,
+        binds: None,
         interface: None,
         wide: None,
         od: None,
@@ -1283,12 +1313,19 @@ fn declared(host: &HostShader, b: &Binding, register: u32) -> bool {
                 || root(&host.root_cbvs)
                 || (b.space == larp_shader::emit::FLAT_TABLE_SPACE
                     && host.flat_tables.iter().any(|&(slot, _)| u32::from(slot) == register))
+                || (b.space == larp_shader::emit::PROMO_CBV_SPACE && builtin_binds(b, host, register))
         }
         4 => root(&host.root_srvs) && u8::try_from(register).is_ok_and(is_rtas_slot) == b.structure,
         7 => root(&host.root_uavs),
         1 => b.space == SAMPLER_SPACE && host.declared_samplers().iter().any(|&(n, _)| n == register),
         _ => false,
     }
+}
+
+/// The `space2` constants [`fast::declare`] put in the interface: only the engine's own programs have them, as
+/// [`settle_tables`] clears a translation's.
+fn builtin_binds(b: &Binding, host: &HostShader, register: u32) -> bool {
+    b.kind == 2 && host.promo_cbvs.iter().any(|c| u32::from(c.reg) == register)
 }
 
 /// What the host declares for a stage translated as `host`, for the log.
@@ -1681,6 +1718,9 @@ fn settle_tables(file: &File, host: &mut HostShader) {
     host.lds_meetings = [0; 2];
     host.promo_cbvs.clear();
     host.global_sampler_regs = false;
+    if let Some(binds) = &file.binds {
+        fast::settle(binds, host);
+    }
 }
 
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
@@ -1793,6 +1833,12 @@ fn apply_file<'a>(hash: &str, stage: &str, host: &mut HostShader, file: &'a File
         })
     {
         with.root_srvs.push(SLOT_SHIFTS);
+    }
+    if let Some(binds) = &code.binds {
+        fast::declare(binds, &mut with);
+    } else {
+        // No other file may bind the translation's own promoted constants (`settle_tables` drops them).
+        with.promo_cbvs.clear();
     }
     let undeclared = undeclared_binding(&with, &code.bindings);
     if let Some(b) = undeclared {
@@ -2189,6 +2235,7 @@ mod manifest_abi_tests {
             packed_shifts,
             quad_fallback,
             v1_table_abi,
+            binds: None,
             interface: None,
             wide: None,
             od: None,
@@ -2817,6 +2864,7 @@ mod flat_table_space_tests {
             packed_shifts: false,
             quad_fallback: false,
             v1_table_abi,
+            binds: None,
             interface: None,
             wide: None,
             od: None,

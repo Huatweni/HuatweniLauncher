@@ -208,7 +208,7 @@ fn unique_dir(parent: &Path, base_name: &str) -> PathBuf {
 /// Run the one-time v0.6 -> v0.7 migration if `lmb.toml` does not yet exist.
 /// If `lmb.toml` already exists, loads it cleanly without modifying legacy files.
 pub fn migrate_if_needed(root: &Path) -> Result<(LmbConfig, MigrationReport)> {
-    if inside(root, Path::new("lmb.toml"))?.try_exists()? {
+    if inside(&saves::home::ready(root)?, Path::new("lmb.toml"))?.try_exists()? {
         return existing_config(root);
     }
     let guard = lock(root, ".launcher-start.lock")?;
@@ -221,7 +221,7 @@ pub(crate) fn migrate_if_needed_locked(
     root: &Path,
     guard: &fs::File,
 ) -> Result<(LmbConfig, MigrationReport)> {
-    if inside(root, Path::new("lmb.toml"))?.try_exists()? {
+    if inside(&saves::home::ready(root)?, Path::new("lmb.toml"))?.try_exists()? {
         return existing_config(root);
     }
     migrate_from_legacy_locked(root, true, guard)

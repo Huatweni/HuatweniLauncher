@@ -472,7 +472,7 @@ pub fn run_health_checks(
         log.push_str(&format!("check[{}] {:?}: {}\n", c.id, c.severity, c.title));
     }
 
-    let logs_dir = inside(root, Path::new("logs"))?;
+    let logs_dir = inside(&crate::saves::home::home(root), Path::new("logs"))?;
     fs::create_dir_all(&logs_dir)?;
     atomic(&logs_dir.join("system.log"), log.as_bytes())?;
 
@@ -526,7 +526,7 @@ pub fn decode_crash(exit_code: i32, root: &Path) -> CrashDiagnosis {
     let code = exit_code as u32;
     let code_hex = format!("0x{code:08X}");
 
-    let faulting_pipelines = inside(root, Path::new("logs/pipelines-in-flight.txt"))
+    let faulting_pipelines = inside(&crate::saves::home::home(root), Path::new("logs/pipelines-in-flight.txt"))
         .ok()
         .and_then(|p| read(&p, 256 << 10).ok())
         .map(|b| parse_pipelines_in_flight(&String::from_utf8_lossy(&b)))

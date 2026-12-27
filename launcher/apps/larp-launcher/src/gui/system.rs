@@ -4,10 +4,13 @@ use larp_launcher::{bench as runner, runtimes, session_log, sysinfo};
 
 pub(crate) const SYSTEM_TABS: &[&str] = &["Overview", "Runtimes", "Benchmarking", "Logs"];
 const REFRESH: u32 = 20000;
-const REFLEX: u32 = 20001;
+const FOLDER: u32 = 20001;
 const MODE: u32 = 20002;
 const POWER: u32 = 20003;
 const HAGS: u32 = 20004;
+const DRIVER: u32 = 20005;
+const PAGEFILE: u32 = 20006;
+const ISOLATION: u32 = 20007;
 const DOWNLOAD: u32 = 20100;
 const EXPORT: u32 = 20200;
 const OPEN: u32 = 20201;
@@ -16,7 +19,6 @@ const COUNT: usize = 8;
 #[derive(Default)]
 pub(crate) struct SystemState {
     rows: Vec<runtimes::Check>,
-    plugins: Vec<(&'static str, bool)>,
     mode: Option<bool>,
     entries: Vec<session_log::Entry>,
     page: usize,
@@ -33,7 +35,7 @@ impl SystemState {
     }
     fn refresh(&mut self, root: &Path) {
         self.rows = runtimes::scan(root);
-        self.plugins = runtimes::plugins(root, &sysinfo::probe().gpu, &self.rows);
+        self.rows.extend(runtimes::plugins(root, &sysinfo::probe().gpu));
         self.mode = sysinfo::game_mode();
         self.entries = session_log::history(root);
         self.page = 0;
@@ -108,8 +110,7 @@ impl AppState {
         let y = a.y;
         self.card(p, Rect::new(a.x, y, w, 286.), false);
         self.card(p, Rect::new(a.x, y + 302., w, a.h - 302.), false);
-        self.card(p, Rect::new(right, y, w, 286.), false);
-        self.card(p, Rect::new(right, y + 302., w, a.h - 302.), false);
+        self.card(p, Rect::new(right, y, w, a.h), false);
         self.heading(p, x, y + 39., "Hardware");
         let version_text = self.hw.driver_version.clone();
         let driver = version_text.as_deref().unwrap_or("—");
@@ -147,111 +148,135 @@ impl AppState {
             let have = kit::clip_text(p, &have, w - 78. - used, kit::tok(Size::Small));
             self.text(p, &have, x + 30. + used, top + 15., Size::Small, Ink::Dim);
         }
-        let x = right + 24.;
-        self.heading(p, x, y + 39., "Plugins");
-        self.btn_on(
-            p,
-            REFRESH,
-            Rect::new(a.right() - 142., y + 13., 120., 36.),
-            "Rescan",
-            Tone::Ghost,
-            kit::SURFACE,
-        );
-        for i in 0..self.system.plugins.len() {
-            let (label, ok) = self.system.plugins[i];
-            self.check_line(p, x, y + 68. + i as f32 * 44., label, Some(ok));
-        }
         self.text(
             p,
-            "These are hardware guidelines. Actual performance varies.",
+            "These are guidelines. The real speed depends on your settings.",
             a.x + 24.,
-            a.bottom() - 34.,
+            a.bottom() - 26.,
             Size::Small,
             Ink::Dim,
         );
-        self.heading(p, x, y + 342., "System settings");
-        let nv = self.hw.vendor == Some(0x10de);
-        let reflex = matches!(self.cfg.graphics.reflex.as_str(), "on" | "boost");
-        self.text(
-            p,
-            "?   Status unknown or unavailable on this PC.",
-            x,
-            a.bottom() - 34.,
-            Size::Small,
-            Ink::Dim,
-        );
-        let version = discover::parse_driver_version(driver)
-            .filter(|_| nv)
-            .map(|_| !preflight::is_nvidia_driver_outdated(driver));
-        for (i, (label, ok, id)) in [
-            ("Windows Game Mode", self.system.mode, MODE),
-            ("Hardware GPU scheduling", self.hw.hags_enabled, HAGS),
-            (
-                "Power saver off",
-                self.hw.power_saver_active.map(|b| !b),
-                POWER,
-            ),
-            ("NVIDIA driver 621.01 or newer", version, 0),
-            ("NVIDIA Reflex low latency", nv.then_some(reflex), REFLEX),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let top = y + 378. + i as f32 * 51.;
-            if !nv && i >= 3 {
-                continue;
+        let x = right + 24.;
+        self.heading(p, x, y + 39., "PC check");
+        self.btn(p, REFRESH, Rect::new(a.right() - 142., y + 14., 120., 38.), "Recheck", Tone::Secondary);
+        let list = self.pc_check();
+        let step = ((a.h - 76.) / list.len().max(1) as f32).min(68.);
+        for (i, (label, ok, detail, id, action)) in list.into_iter().enumerate() {
+            let top = y + 72. + i as f32 * step;
+            if i > 0 {
+                p.rect(Rect::new(x, top - 7., w - 48., 1.), kit::LINE.alpha(0.45), 0.);
             }
-            self.check_line(p, x, top, label, ok);
-            if id != 0 && ok != Some(true) && (id != REFLEX || nv) {
-                self.btn_on(
-                    p,
-                    id,
-                    Rect::new(a.right() - 132., top - 8., 110., 34.),
-                    if id == REFLEX { "Enable" } else { "Open" },
-                    Tone::Ghost,
-                    kit::SURFACE,
-                );
+            self.check_line(p, x, top, &label, ok);
+            let button = id != 0 && ok != Some(true);
+            let room = w - 78. - if button { 124. } else { 0. };
+            let detail = kit::clip_text(p, &detail, room, kit::tok(Size::Small));
+            self.text(p, &detail, x + 30., top + 33., Size::Small, Ink::Dim);
+            if button {
+                self.btn(p, id, Rect::new(a.right() - 132., top - 1., 110., 34.), action, Tone::Secondary);
             }
         }
     }
-    fn runtime_list(&mut self, p: &mut Painter, a: Rect) {
-        self.heading(p, a.x, a.y + 31., "Runtime components");
-        self.btn(
-            p,
-            REFRESH,
-            Rect::new(a.right() - 150., a.y, 150., 42.),
-            "Rescan",
-            Tone::Secondary,
+    /// Everything about this PC that makes the game run better or worse: name, whether it is
+    /// good (None: not known), what it means, and a button that helps.
+    fn pc_check(&self) -> Vec<(String, Option<bool>, String, u32, &'static str)> {
+        let hw = &self.hw;
+        let known = |id: &str| self.health.as_ref().map(|h| h.checks.iter().find(|c| c.id == id).cloned());
+        let fine = |id: &str| known(id).map(|c| c.is_none_or(|c| c.severity == preflight::HealthSeverity::Ok));
+        let mut out = vec![];
+        let mut add = |name: &str, ok: Option<bool>, detail: String, id: u32, action: &'static str| {
+            out.push((name.to_string(), ok, detail, id, action));
+        };
+        if hw.vendor == Some(0x10de) {
+            let driver = hw.driver_version.as_deref().unwrap_or("—");
+            let ok = discover::parse_driver_version(driver).map(|_| !preflight::is_nvidia_driver_outdated(driver));
+            add("NVIDIA driver", ok, format!("You have {driver}. 621.01 or newer avoids crashes"), DRIVER, "Get driver");
+            let heap = self.heap.as_ref().map(|r| matches!(r.state, nv_heap::State::Adequate | nv_heap::State::Verified));
+            add("NVIDIA shader memory", heap, if heap.is_some() { format!("{}. Too little of it crashes the game", self.heap_line()) } else { self.heap_line() }, HEAP, "Fix");
+        }
+        add("Windows Game Mode", self.system.mode, "Keeps other programs from slowing the game down".into(), MODE, "Open");
+        add("Hardware GPU scheduling", hw.hags_enabled, "NVIDIA frame generation needs it".into(), HAGS, "Open");
+        add("Power plan", hw.power_saver_active.map(|b| !b), "Power saver costs a lot of fps".into(), POWER, "Open");
+        let page = known("system.pagefile").flatten();
+        add(
+            "Virtual memory",
+            page.as_ref().map(|_| fine("system.pagefile") == Some(true)),
+            page.map_or("Room for the game when RAM is full".into(), |c| format!("{}. 24 GB or more is safe", c.title)),
+            PAGEFILE,
+            "Open",
         );
+        let ram = known("system.ram_xmp").flatten();
+        add(
+            "RAM speed",
+            fine("system.ram_xmp"),
+            ram.map_or("Runs at its full speed as far as we can tell".into(), |_| "It runs slow. Turn on XMP or EXPO in the BIOS".into()),
+            0,
+            "",
+        );
+        add(
+            "Memory integrity",
+            hw.hvci_enabled.map(|on| !on),
+            if hw.hvci_enabled == Some(true) { "On: safer, but costs a few fps" } else { "Off gives a few fps more. On is safer" }.into(),
+            ISOLATION,
+            "Open",
+        );
+        add("Developer Mode", self.developer_mode, "Only some frame generation paths need it".into(), DEVELOPER, "Open");
+        out
+    }
+    fn runtime_list(&mut self, p: &mut Painter, a: Rect) {
+        let need: Vec<bool> = self.system.rows.iter().filter(|r| !r.optional).map(|r| r.ok).collect();
+        let good = need.iter().filter(|ok| **ok).count();
+        let head = Rect::new(a.x, a.y, a.w, 74.);
+        self.card(p, head, false);
+        let all = good == need.len();
+        self.status(p, a.x + 22., a.y + 27., if all { Check::Ok } else { Check::Bad });
+        let title = if all { "Everything the game needs is here".to_string() } else { format!("{good} of {} needed parts are here", need.len()) };
+        self.text(p, &title, a.x + 56., a.y + 33., Size::H, Ink::Main);
+        let folder = format!("Folder: {}", self.root.join("bin").display());
+        let folder = kit::clip_text(p, &folder, a.w - 400., kit::tok(Size::Small));
+        self.text(p, &folder, a.x + 56., a.y + 54., Size::Small, Ink::Dim);
+        self.btn(p, FOLDER, Rect::new(a.right() - 308., a.y + 16., 140., 42.), "Open folder", Tone::Ghost);
+        self.btn(p, REFRESH, Rect::new(a.right() - 156., a.y + 16., 138., 42.), "Recheck", Tone::Main);
+        let w = (a.w - 14.) / 2.;
         for i in 0..self.system.rows.len() {
-            let y = a.y + 58. + i as f32 * 78.;
-            let r = &self.system.rows[i];
-            let (name, ok, detail) = (r.name, r.ok, r.detail);
-            self.card(p, Rect::new(a.x, y, a.w, 66.), false);
-            self.check_line(p, a.x + 22., y + 22., name, Some(ok));
-            self.text(
-                p,
-                detail,
-                a.x + 360.,
-                y + 37.,
-                Size::Small,
-                if ok { Ink::Dim } else { Ink::Warn },
-            );
+            let r = Rect::new(a.x + (i % 2) as f32 * (w + 14.), a.y + 88. + (i / 2) as f32 * 102., w, 92.);
+            let row = &self.system.rows[i];
+            let (name, what, ok, detail, optional) = (row.name, row.what, row.ok, row.detail, row.optional);
+            let version = row.version.clone();
+            self.card(p, r, false);
+            let mark = if ok { Check::Ok } else if optional { Check::Warn } else { Check::Bad };
+            self.status(p, r.x + 20., r.y + 18., mark);
+            self.text(p, name, r.x + 52., r.y + 34., Size::H, Ink::Main);
+            if let Some(v) = version.filter(|_| ok) {
+                let used = p.measure(name, kit::tok(Size::H), false) + 64.;
+                self.text(p, &format!("version {v}"), r.x + used, r.y + 34., Size::Small, Ink::Accent);
+            }
+            let room = r.w - 72. - if ok { 0. } else { 140. };
+            let line = kit::clip_text(p, what, room, kit::tok(Size::Small));
+            self.text(p, &line, r.x + 52., r.y + 56., Size::Small, Ink::Dim);
+            let (note, ink) = match (ok, optional) {
+                (true, _) => ("Ready".to_string(), Ink::Ok),
+                (false, true) => (format!("Not installed: {detail}"), Ink::Warn),
+                (false, false) => (format!("Missing: {detail}"), Ink::Bad),
+            };
+            let note = kit::clip_text(p, &note, room, kit::tok(Size::Small));
+            self.text(p, &note, r.x + 52., r.y + 76., Size::Small, ink);
             if !ok {
-                self.btn_on(
-                    p,
-                    DOWNLOAD + i as u32,
-                    Rect::new(a.right() - 172., y + 12., 150., 42.),
-                    "Download",
-                    Tone::Secondary,
-                    kit::SURFACE,
-                );
+                self.btn(p, DOWNLOAD + i as u32, Rect::new(r.right() - 146., r.y + 25., 128., 42.), "Download", Tone::Secondary);
             }
         }
-        self.text(p,"Visual C++ comes from Microsoft. For bundled DLLs, download Setup and choose the current install folder.",a.x,a.bottom()-34.,Size::Small,Ink::Dim);
+        self.text(
+            p,
+            "Visual C++ comes from Microsoft. The other parts come with Setup: choose the folder the launcher is in now.",
+            a.x,
+            a.bottom() - 10.,
+            Size::Small,
+            Ink::Dim,
+        );
     }
     fn logs_page(&mut self, p: &mut Painter, a: Rect) {
         self.heading(p, a.x, a.y + 31., "Play sessions");
+        let left = a.right() - if self.system.entries.is_empty() { 152. } else { 346. };
+        self.btn(p, performance::PERF_PAGE, Rect::new(left - 206., a.y, 194., 44.), "Last session", Tone::Secondary);
         self.btn(
             p,
             OPEN,
@@ -275,7 +300,7 @@ impl AppState {
                 EXPORT,
                 Rect::new(a.right() - 184., a.y, 184., 44.),
                 "Export history",
-                Tone::Primary,
+                Tone::Main,
             );
         }
         for (x, label) in [
@@ -368,14 +393,17 @@ impl AppState {
             REFRESH => {
                 self.hw = discover::hardware();
                 self.system.refresh(&self.root);
-                self.toast("Components rescanned".into(), None);
+                self.refresh_developer_mode();
+                self.start_health();
+                self.toast("Checked again".into(), None);
             }
             MODE => return Ok(Action::Draft("ms-settings:gaming-gamemode".into())),
             POWER => return Ok(Action::Draft("ms-settings:powersleep".into())),
             HAGS => return Ok(Action::Draft("ms-settings:display-advancedgraphics".into())),
-            REFLEX => self.edit("NVIDIA Reflex enabled", |cfg| {
-                cfg.graphics.reflex = "on".into()
-            })?,
+            DRIVER => return Ok(Action::Draft("https://www.nvidia.com/drivers/".into())),
+            PAGEFILE => return Ok(Action::Draft("ms-settings:about".into())),
+            ISOLATION => return Ok(Action::Draft("windowsdefender://coreisolation".into())),
+            FOLDER => return Ok(Action::Open(self.root.join("bin"))),
             DOWNLOAD..=20109 => {
                 if let Some(row) = self
                     .system
@@ -393,7 +421,7 @@ impl AppState {
                 )?));
             }
             OPEN => {
-                let path = self.root.join("logs");
+                let path = self.home().join("logs");
                 core::clean(&path)?;
                 fs::create_dir_all(&path)?;
                 return Ok(Action::Open(path));

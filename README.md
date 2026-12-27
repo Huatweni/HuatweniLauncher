@@ -1,23 +1,25 @@
-<p align="center"><img src="launcher/apps/larp-launcher/assets/huatweni.png" alt="Huatweni's Launcher" width="256"></p>
+<p align="center"><img src="launcher/apps/larp-launcher/assets/huatweni-full.png" alt="Huatweni Launcher" width="320"></p>
 
-Huatweni's Launcher combines **LMB (larp-more-better)** and **VODKA** in one Windows port. Pick a quality preset, check your system and launch from one window. The installer includes the launcher, engines and runtime support files, plus Huatweni's Menu. Bring your own legally obtained Xbox Series GDK game files.
+Huatweni Launcher combines **LMB (larp-more-better)**, **VODKA** and the native renderer of **Tequila** in one Windows port. Pick a quality preset, check your system and launch from one window. The installer includes the launcher, engines and runtime support files, plus Huatweni's Menu. Bring your own legally obtained Xbox Series GDK game files.
 
-[Download the Windows installer](https://github.com/Huatweni/HuatwenisLauncher/releases/tag/v2.2.1) | [Release history](https://github.com/Huatweni/HuatwenisLauncher/releases) | [Credits](CREDITS.md)
+[Download the Windows installer](https://github.com/Huatweni/HuatweniLauncher/releases/tag/v3.0.0) | [Release history](https://github.com/Huatweni/HuatweniLauncher/releases) | [Credits](CREDITS.md)
 
-## Updating from 2.2.0 or older
+## Updating from 2.2.1 or older
 
 Close the game, open the version menu at the bottom left and choose **Check for updates**. If your update feed is disabled, run the installer over your existing folder. Back up your settings and mods first.
 
-Version 2.2.1 keeps trees, grass and small objects visible from farther away, removes short pauses while playing, makes night roads and lamp shadows cleaner and keeps saves in your Windows user folder.
+Settings, saves, logs and shader caches now live together in **%APPDATA%\HuatweniLauncher**. The first start copies what you have; nothing old is deleted. To keep everything beside the launcher instead, put an empty file called **portable.txt** next to it.
+
+Version 3.0.0 brings a new look, a new name, the native renderer as a regular part of the release, both renderers set up as in Tequila 0.7.1, a faster Classic on NVIDIA cards, and a better first person view and screenshots in Classic.
 
 ## Install and play
 
-1. On 64-bit Windows with a DirectX 12 GPU, download **Huatweni-Launcher-Setup-2.2.1.exe** and **SHA256SUMS**. Run the command below in PowerShell in your download folder. Check that the hash matches the installer entry before opening it.
+1. On 64-bit Windows with a DirectX 12 GPU, download **Huatweni-Launcher-Setup-3.0.0.exe** and **SHA256SUMS**. Run the command below in PowerShell in your download folder. Check that the hash matches the installer entry before opening it.
 2. Run setup. Choose a writable folder separate from your game files. If setup misses your game, browse to the folder containing `MicrosoftGame.config`.
-3. Open **Huatweni's Launcher** and click **Play**. To compile shaders first, use the arrow beside Play. Two cats mark progress on the centered bar. The first run can take longer while caches fill.
+3. Open **Huatweni Launcher** and click **Play**. To compile shaders first, use the arrow beside Play. Two cats mark progress on the centered bar. The first run can take longer while caches fill.
 
 ~~~powershell
-Get-FileHash .\Huatweni-Launcher-Setup-2.2.1.exe -Algorithm SHA256
+Get-FileHash .\Huatweni-Launcher-Setup-3.0.0.exe -Algorithm SHA256
 ~~~
 
 For an upgrade, close the game and launcher, back up your installation and select the existing launcher folder in setup. Setup keeps your configuration and creates a backup under **settings-backup**. Click the version at the bottom left for updates, release notes and older versions. Keep your backup if you plan to downgrade.
@@ -37,7 +39,7 @@ Save settings under your own name, switch between profiles or delete old ones. E
 
 ## Settings
 
-Use **Graphics**, **Display** and **HDR** for image quality and output. **Controls** covers key bindings and controllers. **Audio** and **Tools** group sound options and utilities. Open **UI** for theme previews and overlay settings.
+Every setting has a short line that says what it does, and the panel beside the list says what it costs. **Upscaling** holds DLSS, FSR, XeSS and frame generation, **Graphics** the picture and distances, **Display** the window, frame rate and HDR. **Controls** covers key bindings and controllers, **Interface** themes and the counter, **Sound** the sound, **Expert** the renderer and rarely needed switches, and **Tools** the Steam entry, shader cache, earlier settings and bug reports. **Find a setting** searches all of them.
 
 ## Frame generation
 
@@ -60,7 +62,7 @@ The launcher normally runs the console version of the game and translates what i
 - **You can go back at any time.** Both versions use the same saves. If the native version cannot start, the launcher starts Classic and tells you why.
 - Some graphics settings only work in Classic.
 
-It currently comes with the test build [2.2.2-rc.1](https://github.com/Huatweni/HuatwenisLauncher/releases/tag/v2.2.2-rc.1), not with the stable version. Thank you to recompdev and the Tequila contributors, and to the projects it grew from: Hustler, Darner and LarpSandwich Native. See the [credits](CREDITS.md#tequila).
+Thank you to **recompdev**, **Xmarc** and all Tequila contributors, and to the projects it grew from: Hustler, Darner and LarpSandwich Native. See the [credits](CREDITS.md#tequila).
 
 ## Huatweni's Menu
 
@@ -94,13 +96,11 @@ Downloads use HTTPS and a pinned SHA-256 digest. The launcher stages each file i
 ## System
 
 - **Overview** shows hardware, driver and Windows details alongside readiness checks.
-- **Runtimes** checks required components and offers downloads for missing items.
+- **Runtimes** lists every component with its version and what it is for, and offers downloads for missing ones. **Recheck** looks again.
 - **Benchmarking** downloads VIrage on first use. Choose a track and compare runs with the same route, time of day and resolution. Results go to **logs\benchmarks**.
 - **Logs** exports up to 200 recent session summaries as text. Review paths and personal details before sharing a report.
 
 ## Known bugs
-
-2.1.2 (2.1.0 Hotfix 2) changed several of these, but none of those engine changes has been confirmed in gameplay yet.
 
 - Changing graphics options during play can cause a large, lasting frame rate drop. Quick changes are now applied one reset at a time. If it still happens, restart the game. Upscaler changes apply at the next start.
 - Frame generation can show artifacts or briefly stop after a long hitch. Repeated history resets during a slow stretch are fixed in the standard engines.
@@ -116,6 +116,6 @@ The launcher can show its own Discord status. Turn it off in **Settings > Tools 
 
 ## License and credits
 
-Built on [larp-more-better](https://github.com/larp-more-better/larp-more-better) and VODKA. VODKA has been discontinued: thank you to skuza and everyone who worked on it. Read [our tribute](CREDITS.md#in-memory-of-vodka). See the [license](LICENSE), [credits and third-party notices](CREDITS.md) and corresponding release tag for source. Third-party components have their own terms.
+Built on [larp-more-better](https://github.com/larp-more-better/larp-more-better), VODKA and [Tequila](https://github.com/recompdev/tequila). VODKA has been discontinued: thank you to skuza and everyone who worked on it. Read [our tribute](CREDITS.md#in-memory-of-vodka). See the [license](LICENSE), [credits and third-party notices](CREDITS.md) and corresponding release tag for source. Third-party components have their own terms.
 
 This unofficial project is independent of the game developer, publisher, Microsoft and Xbox. All trademarks belong to their owners.
