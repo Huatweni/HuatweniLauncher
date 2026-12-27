@@ -949,13 +949,8 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     let pct = ui_scale(height.max(1));
     let ease = [0.45,0.72,0.90,1.][v.phase.min(3) as usize];
 
-    // The ground: dark, a little more violet to the right, a frame and the gradient on top.
     c.clear(theme::BG);
-    c.shade((0.0, 0.0, p(w), p(h)), theme::BG, theme::ROW_HI, 1.0, 1.0);
     c.stroke_border(border(pct), box_h, theme::BORDER);
-    c.shade((0.0, 0.0, p(w), p(4.0)), theme::PINK, theme::CYAN, 1.0, 1.0);
-
-    // Draw the four tapered wings in menu units so the logo scales with the text.
     for (side, ink) in [(-1.0, theme::PINK), (1.0, theme::CYAN)] {
         for i in 0..22 {
             let d = i as f32;
@@ -974,12 +969,12 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         px(84.0),
         px(44.0),
         &v.title,
-        font(32.0, true),
+        font(24.0, true),
         theme::TEXT,
         false,
     );
     // The search box right of the title: what was typed, or how to open it.
-    let title_end = px(84.0) + c.text_size(&v.title, font(32.0, true)).0;
+    let title_end = px(84.0) + c.text_size(&v.title, font(24.0, true)).0;
     let (sx0, sx1, sy0, sy1) = if g.dock {
         // The column: the search under the title, across the column.
         (px(LIST_LEFT), px(w - LIST_LEFT), px(72.0), px(104.0))
@@ -1032,7 +1027,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         .into_iter()
         .map(|size| font(size, false))
         .find(|&face| c.text_size(&v.hint, face).0 <= hint_room)
-        .unwrap_or(font(12.0, false));
+        .unwrap_or(font(13.0, false));
     if hint_room > 0 {
         let hint = cut(&mut c, &v.hint, hint_face, hint_room);
         c.text_mid(end, px(44.0), &hint, hint_face, theme::MUTED, true);
@@ -1074,7 +1069,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     let slots: Vec<usize> = match only {
         Some(at) => {
             // Three neighbours at most, so that their titles stay large (anth_iv, 12-17).
-            let face = font(16.0, true);
+            let face = font(15.0, true);
             let mut need = |i: usize| c.text_size(&v.tabs[i], face).0 as f32 / k + 18.0;
             (1..=n.min(3))
                 .rev()
@@ -1247,7 +1242,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
             }
         }
         let mut tx = px(x0 + 14.0);
-        let tag_face = font(12.0, true);
+        let tag_face = font(13.0, true);
         for (word, mark) in tags.iter().take(2) {
             let tw = c.text_size(word, tag_face).0 + px(14.0);
             if tx + tw > px(x1 - 10.0) {
@@ -1395,7 +1390,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         } else {
             theme::LABEL
         };
-        let face = font(19.0, picked);
+        let face = font(20.0, picked);
         let colour = if dim { theme::MUTED } else if picked && toggle.is_none() { theme::CYAN } else { tone_colour(tone) };
         let label_x = px(LIST_LEFT + 16.0);
         let right = g.list_right - 16.0;
@@ -1486,7 +1481,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
             }
         };
         // The tags, right to left before the value.
-        let tag_face = font(12.0, true);
+        let tag_face = font(13.0, true);
         let mut value_left = value_left;
         let mut tag_span: Option<(u32, u32)> = None;
         for (word, mark) in tags.iter().rev() {
@@ -1620,7 +1615,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         }
         match stack.as_mut() { Some(t) => *t = y + px(96.), None => floor = y }
     }
-    let head = font(23.0, true);
+    let head = font(20.0, true);
     let mut top = stack.map_or(px(g.about_top), |t| t + px(10.0));
     if v.preview && !g.dock && v.question.is_none() && v.bar.as_ref().is_none_or(|b|b.open.is_none()) && floor>px(440.) {
         hits.window=Some(rect(g.about_left,140.,w-36.,242.));
@@ -1777,7 +1772,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         1.0,
     );
     let label = format!("{}   {}", v.tools_key, v.tools_label);
-    let link_w = c.text_mid(px(w-36.0),px(g.foot_text),&label,font(16.0,true),theme::CYAN,true);
+    let link_w = c.text_mid(px(w-36.0),px(g.foot_text),&label,font(15.0,true),theme::CYAN,true);
     // On a pad the link is View's: Expert mode.
     let link_hit = if v.tools_label == "Tools" { Hit::More } else { Hit::Expert };
     hits.shortcuts.push((link_hit,rect(w-144.0,g.foot_line,w-16.0,h)));
@@ -1835,7 +1830,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
                     c.shade((p(cx - half), p(y), p(cx + half), p(y + 1.0)), text_ink, text_ink, 1.0, 1.0);
                 }
             } else {
-                let face = font(16., true);
+                let face = font(15., true);
                 let label = cut(&mut c, label, face, px(x1 - x0 - 20.0));
                 let tx = px((x0+x1)*0.5) - c.text_size(&label, face).0/2;
                 c.text_mid(tx, px(top+BAR_H/2.), &label, face, text_ink, false);
@@ -1908,7 +1903,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
             px(x0 + 28.0),
             px(y0 + 40.0),
             &q.title,
-            font(23.0, true),
+            font(20.0, true),
             theme::TEXT,
             false,
         );

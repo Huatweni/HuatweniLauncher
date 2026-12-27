@@ -100,7 +100,7 @@ impl Canvas {
         if let Some(&(.., font)) = self.fonts.iter().find(|f| (f.0, f.1) == (height, bold)) {
             return font;
         }
-        let name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+        let name: Vec<u16> = super::inter::family(bold).encode_utf16().chain([0]).collect();
         let weight = if bold { FW_SEMIBOLD } else { FW_NORMAL } as i32;
         // SAFETY: a plain creation; the name ends with a nought.
         let font = unsafe {

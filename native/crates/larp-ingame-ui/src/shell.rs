@@ -383,6 +383,7 @@ pub struct OverlayShell {
     latest_hits: usize,
     layout: u64,
     last_spec: Option<OutputSpec>,
+    warmed: Option<u64>,
     presented: Option<Presented>,
     hover: Option<usize>,
     focus_visible: bool,
@@ -450,6 +451,7 @@ impl OverlayShell {
             latest_hits: 0,
             layout: 1,
             last_spec: None,
+            warmed: None,
             presented: None,
             hover: None,
             focus_visible: true,
@@ -1912,15 +1914,23 @@ impl OverlayShell {
         self.fit(spec);
         let mut error = None;
         if !self.is_idle() {
-            text.set_scale(ui_scale(spec.width, spec.height));
+            let scale = ui_scale(spec.width, spec.height);
+            text.set_scale(scale);
+            let palette = theme::current();
             let view = self.view();
+            let boot = view.prewarm.is_some_and(|v| v.look == crate::prewarm::PrewarmLook::Boot);
+            // (The boot screen's letters stay white in every theme.)
+            let on_light = !boot && theme::on_light(palette);
+            if self.warmed != Some(text.atlas().generation()) {
+                self.warmed = Some(text.atlas().generation());
+                crate::look::warm(text, scale, theme::on_light(palette));
+            }
             let mut p = Painter::new(packet, text);
+            p.on_light = on_light;
             paint::overlay_with(&mut p, &view, Some(&self.achievements), &self.extras);
             error = p
                 .error()
                 .or((p.depth() != 0).then_some(PacketError::ClipDepth));
-            let boot = view.prewarm.is_some_and(|v| v.look == crate::prewarm::PrewarmLook::Boot);
-            let palette = theme::current();
             packet.map_colors(|color| theme::map(color, palette, boot));
         }
         packet.finish();
@@ -1978,7 +1988,7 @@ mod tests {
     use crate::bundle::BundleNotice;
     use crate::input::{InputKind, Key, PadButton, PadFamily, Verdict};
     use crate::showcase::{RecordingHost, display_4k};
-    use larp_ui::primitives::{Kind, Rect, Shape};
+    use larp_ui::primitives::{Kind, Rect};
 
     const SPEC: OutputSpec = OutputSpec::new(1920, 1080, 1);
     const SPEC_4K: OutputSpec = OutputSpec::new(3840, 2160, 1);
@@ -2090,19 +2100,21 @@ mod tests {
 
         fn arrows(&self, id: SettingId) -> ((f32, f32), (f32, f32)) {
             let row = self.row_hit(id, Part::Label);
-            let center = |shape: Shape| {
-                let found: Vec<(f32, f32)> = self
-                    .packet
-                    .quads()
-                    .iter()
-                    .filter(|q| q.kind() == Kind::Solid && q.shape == shape as u8)
-                    .map(|q| ((q.rect[0] + q.rect[2]) * 0.5, (q.rect[1] + q.rect[3]) * 0.5))
-                    .filter(|&(x, y)| row.contains(x, y))
+            // Click the actual painted tips, independently of the hit rectangles.
+            let center = |right: bool| {
+                let found: Vec<_> = self.packet.quads().windows(2)
+                    .filter(|pair| pair.iter().all(|q| q.kind() == Kind::SparklineSeg))
+                    .filter_map(|pair| {
+                        let [x, y, tip, mid] = pair[0].rect;
+                        let [a, b, end, bottom] = pair[1].rect;
+                        (tip == a && mid == b && x == end && y < mid && mid < bottom
+                            && (tip > x) == right && row.contains(tip, mid)).then_some((tip, mid))
+                    })
                     .collect();
-                assert_eq!(found.len(), 1, "{id:?} {shape:?}: {found:?}");
+                assert_eq!(found.len(), 1, "{id:?} right={right}: {found:?}");
                 found[0]
             };
-            (center(Shape::TriangleLeft), center(Shape::TriangleRight))
+            (center(false), center(true))
         }
 
         fn click(&mut self, at: (f32, f32), displayed: Stamp) -> Verdict {

@@ -280,7 +280,7 @@ impl Paint {
         if s.is_empty() {
             return;
         }
-        let room = self.f.px(w) as i32;
+        let room = self.f.px(w).round() as i32;
         let mut face = self.f.face(size, bold);
         let width = self.c.text_width(s, face);
         if width > room && width > 0 {
@@ -289,7 +289,7 @@ impl Paint {
         let s = self.c.fitted(s, face, room).to_owned();
         let (tw, th) = self.c.text_size(&s, face);
         let (left, top) = self.f.at(x, y);
-        let ty = top + (self.f.px(h) as i32 - th) / 2;
+        let ty = top + (self.f.px(h).round() as i32 - th) / 2;
         let tx = match align {
             Align::Left => left,
             Align::Centre => left + (room - tw) / 2,
@@ -301,7 +301,7 @@ impl Paint {
     /// Text wrapped on words into `lines` lines at most, centred.
     fn wrapped(&mut self, s: &str, x: f32, y: f32, w: f32, line_h: f32, lines: usize, size: f32, col: Rgb) {
         let face = self.f.face(size, false);
-        let room = self.f.px(w) as i32;
+        let room = self.f.px(w).round() as i32;
         let mut out: Vec<String> = Vec::new();
         let mut line = String::new();
         for word in s.split_whitespace() {
@@ -401,7 +401,7 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
     let icons = icons.as_deref().map(Vec::as_slice);
 
     // Title and tabs.
-    p.text(&v.title.to_uppercase(), 46.0, 25.0, 1000.0, 54.0, 36.0, FG, true, Align::Left);
+    p.text(&v.title.to_uppercase(), 46.0, 25.0, 1000.0, 54.0, 24.0, FG, true, Align::Left);
     p.prompt(v.prompts, Button::Prev, 45.0, 116.5, TAB_PAD, 23.0);
     let boxes = tab_boxes(v.tabs.len());
     for (i, (label, &(x, tw))) in v.tabs.iter().zip(&boxes).enumerate() {
@@ -412,16 +412,16 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
             p.rect(x, 98.0, tw, 37.0, 6.0, SELECTED, 1.0);
         }
         let col = if active { ON_ACCENT } else { FG };
-        p.text(&label.to_uppercase(), x + 11.0, 98.0, tw - 22.0, 37.0, 21.0, col, true, Align::Centre);
+        p.text(&label.to_uppercase(), x + 11.0, 98.0, tw - 22.0, 37.0, 15.0, col, true, Align::Centre);
     }
     let after = boxes.last().map_or(92.0, |&(x, tw)| x + tw + 12.0);
     p.prompt(v.prompts, Button::Next, after, 116.5, TAB_PAD, 23.0);
 
     // The list.
-    p.text(&v.count_left, 47.0, 172.0, 460.0, 34.0, 21.0, FG, true, Align::Left);
-    p.text(&v.count_right, 500.0, 172.0, 306.0, 34.0, 18.0, MUTED, false, Align::Right);
+    p.text(&v.count_left, 47.0, 172.0, 460.0, 34.0, 15.0, FG, true, Align::Left);
+    p.text(&v.count_right, 500.0, 172.0, 306.0, 34.0, 13.0, MUTED, false, Align::Right);
     if let Some(empty) = &v.empty {
-        p.text(empty, 47.0, 221.0, 759.0, 78.0, 25.0, MUTED, false, Align::Left);
+        p.text(empty, 47.0, 221.0, 759.0, 78.0, 17.0, MUTED, false, Align::Left);
     }
     for (slot, row) in v.rows.iter().enumerate() {
         let y = 221.0 + slot as f32 * 84.0;
@@ -437,12 +437,12 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
         if !p.picture(icons, row.index, 59.0, y + 13.0, 52.0, 6.0, !row.unlocked) {
             p.rect(71.0, y + 25.0, 28.0, 28.0, 14.0, mark, if row.unlocked { 1.0 } else { 0.45 });
         }
-        p.text(&row.name, 126.0, y, 527.0, 78.0, 25.0, fg, true, Align::Left);
+        p.text(&row.name, 126.0, y, 527.0, 78.0, 17.0, fg, true, Align::Left);
         if row.pinned {
             p.rect(663.0, y + 33.0, 12.0, 12.0, 6.0, muted, 1.0);
         }
-        p.text(if row.unlocked { "✓" } else { "•" }, 695.0, y, 30.0, 78.0, 22.0, if row.unlocked { ACCENT } else { muted }, true, Align::Centre);
-        p.text(&format!("{} G", row.points), 733.0, y, 56.0, 78.0, 20.0, muted, false, Align::Right);
+        p.text(if row.unlocked { "✓" } else { "•" }, 695.0, y, 30.0, 78.0, 15.0, if row.unlocked { ACCENT } else { muted }, true, Align::Centre);
+        p.text(&format!("{} G", row.points), 733.0, y, 56.0, 78.0, 14.0, muted, false, Align::Right);
     }
     if v.pages > 1 {
         p.rect(823.0, 221.0, 4.0, 670.0, 2.0, MUTED, 0.2);
@@ -450,9 +450,9 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
         let offset = (670.0 - thumb) * v.page as f32 / (v.pages - 1).max(1) as f32;
         p.rect(823.0, 221.0 + offset, 4.0, thumb, 2.0, MUTED, 1.0);
     }
-    p.text(&v.counter, 47.0, 919.0, 500.0, 48.0, 27.0, FG, false, Align::Left);
+    p.text(&v.counter, 47.0, 919.0, 500.0, 48.0, 17.0, FG, false, Align::Left);
     if !v.note.is_empty() {
-        p.text(&v.note, 47.0, 970.0, 759.0, 28.0, 17.0, ACCENT, false, Align::Left);
+        p.text(&v.note, 47.0, 970.0, 759.0, 28.0, 13.0, ACCENT, false, Align::Left);
     }
 
     // The selected one.
@@ -462,40 +462,40 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
         if !p.picture(icons, d.index, 1266.0, 230.0, 236.0, 6.0, !d.unlocked) {
             let mark = if d.unlocked { ACCENT } else { MUTED };
             p.rect(1324.0, 288.0, 120.0, 120.0, 60.0, mark, if d.unlocked { 1.0 } else { 0.35 });
-            p.text(&format!("{}", d.points), 1324.0, 318.0, 120.0, 40.0, 38.0, if d.unlocked { ON_ACCENT } else { FG }, true, Align::Centre);
-            p.text("G", 1324.0, 356.0, 120.0, 26.0, 20.0, if d.unlocked { ON_ACCENT } else { FG }, true, Align::Centre);
+            p.text(&format!("{}", d.points), 1324.0, 318.0, 120.0, 40.0, 24.0, if d.unlocked { ON_ACCENT } else { FG }, true, Align::Centre);
+            p.text("G", 1324.0, 356.0, 120.0, 26.0, 14.0, if d.unlocked { ON_ACCENT } else { FG }, true, Align::Centre);
         }
-        p.text(&d.name.to_uppercase(), 909.0, 486.0, 950.0, 60.0, 36.0, FG, true, Align::Centre);
+        p.text(&d.name.to_uppercase(), 909.0, 486.0, 950.0, 60.0, 24.0, FG, true, Align::Centre);
         p.wrapped(&d.description, 915.0, 548.0, 938.0, 31.0, 2, 23.0, MUTED);
         let status = format!("{} {}    {} G", if d.unlocked { "✓" } else { "•" }, d.status, d.points);
-        p.text(&status, 909.0, 622.0, 950.0, 40.0, 22.0, if d.unlocked { ACCENT } else { MUTED }, true, Align::Centre);
-        p.text(&d.note, 909.0, 662.0, 950.0, 38.0, 17.0, MUTED, false, Align::Centre);
+        p.text(&status, 909.0, 622.0, 950.0, 40.0, 15.0, if d.unlocked { ACCENT } else { MUTED }, true, Align::Centre);
+        p.text(&d.note, 909.0, 662.0, 950.0, 38.0, 13.0, MUTED, false, Align::Centre);
     }
 
     // Overall progress and gamerscore.
-    p.text(&v.progress_label.to_uppercase(), 908.0, 733.0, 850.0, 50.0, 28.0, FG, true, Align::Left);
-    p.text(&format!("{:.0}%", v.progress * 100.0), 1730.0, 733.0, 144.0, 50.0, 28.0, ACCENT, true, Align::Right);
+    p.text(&v.progress_label.to_uppercase(), 908.0, 733.0, 850.0, 50.0, 17.0, FG, true, Align::Left);
+    p.text(&format!("{:.0}%", v.progress * 100.0), 1730.0, 733.0, 144.0, 50.0, 17.0, ACCENT, true, Align::Right);
     p.rect(908.0, 792.0, 966.0, 6.0, 3.0, TRACK, 1.0);
     if v.progress > 0.0 {
         p.rect(908.0, 792.0, (966.0 * v.progress).max(6.0), 6.0, 3.0, ACCENT, 1.0);
     }
     p.rect(910.0, 836.0, 29.0, 29.0, 14.5, ACCENT, 1.0);
     p.rect(912.5, 838.5, 24.0, 24.0, 12.0, INK, 1.0);
-    p.text("G", 910.0, 835.0, 29.0, 30.0, 18.0, ACCENT, true, Align::Centre);
-    p.text(&v.score, 949.0, 822.0, 291.0, 56.0, 31.0, FG, true, Align::Left);
-    p.text(&v.score_label, 908.0, 873.0, 332.0, 30.0, 18.0, MUTED, false, Align::Left);
-    p.text(&v.earned, 1250.0, 822.0, 332.0, 56.0, 31.0, FG, true, Align::Left);
-    p.text(&v.earned_label, 1250.0, 873.0, 332.0, 30.0, 18.0, MUTED, false, Align::Left);
+    p.text("G", 910.0, 835.0, 29.0, 30.0, 13.0, ACCENT, true, Align::Centre);
+    p.text(&v.score, 949.0, 822.0, 291.0, 56.0, 20.0, FG, true, Align::Left);
+    p.text(&v.score_label, 908.0, 873.0, 332.0, 30.0, 13.0, MUTED, false, Align::Left);
+    p.text(&v.earned, 1250.0, 822.0, 332.0, 56.0, 20.0, FG, true, Align::Left);
+    p.text(&v.earned_label, 1250.0, 873.0, 332.0, 30.0, 13.0, MUTED, false, Align::Left);
 
     // The footer, right-aligned: [primary] [badge]   [back] [badge].
     let mut right = 1866.0;
     let mut item = |p: &mut Paint, caption: &str, b: Button| {
         let bw = if v.prompts == Prompts::Keys { if v.prompts.key(b).chars().count() > 2 { 48.0 } else { 31.0 } } else { 42.0 };
-        let face = p.f.face(24.0, true);
+        let face = p.f.face(15.0, true);
         let tw = (p.c.text_width(caption, face) as f32 / p.f.s).ceil().clamp(1.0, 480.0) + 4.0;
         let bx = right - bw;
         p.prompt(v.prompts, b, bx, 1036.0, FOOT_PAD, 29.0);
-        p.text(caption, bx - 11.0 - tw, 1036.0 - 22.5, tw, 42.0, 24.0, FG, true, Align::Right);
+        p.text(caption, bx - 11.0 - tw, 1036.0 - 22.5, tw, 42.0, 15.0, FG, true, Align::Right);
         right = bx - 11.0 - tw - 20.0;
     };
     item(&mut p, &v.back, Button::Back);

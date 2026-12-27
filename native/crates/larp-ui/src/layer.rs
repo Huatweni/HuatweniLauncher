@@ -271,25 +271,21 @@ fn over(under: &mut [f32; 4], o: [f32; 4]) {
 fn texel(d: &Drawn, inputs: &ShadeInputs, p: [f32; 2], opacity: f32) -> [f32; 4] {
     let q = &d.quad;
     if q.kind() == Kind::Glyph {
-        return shade(q, inputs, p, 0.0, 1.0);
+        return shade(q, inputs, p, 0.0);
     }
     let far = primary_distance(q, p);
-    // How fast the distance grows from one texel to the next, as the card has it: about one, more where the edge is slanted.
-    let ddx = primary_distance(q, [p[0] + 1.0, p[1]]) - far;
-    let ddy = primary_distance(q, [p[0], p[1] + 1.0]) - far;
-    let width = ddx.abs() + ddy.abs();
     if q.kind() != Kind::Glass {
-        return shade(q, inputs, p, far, width);
+        return shade(q, inputs, p, far);
     }
     let c = d.clip;
     if !(p[0] >= c[0] && p[1] >= c[1] && p[0] < c[2] && p[1] < c[3]) {
         return [0.0; 4];
     }
-    glass(q, p[1], &inputs.params, Some((far, width))).map(|v| v * opacity)
+    glass(q, p[1], &inputs.params, Some(far)).map(|v| v * opacity)
 }
 
-/// Glass at a height; `edge`: how far from its edge, and how wide that is in distances.
-fn glass(q: &QuadInstance, y: f32, params: &UiParams, edge: Option<(f32, f32)>) -> [f32; 4] {
+/// Glass at a height; `edge`: how far from its edge.
+fn glass(q: &QuadInstance, y: f32, params: &UiParams, edge: Option<f32>) -> [f32; 4] {
     let part = |v: f32| v.clamp(0.0, 1.0);
     let height = (q.rect[3] - q.rect[1]).max(1.0);
     let down = (y - q.rect[1]) / height;
@@ -302,10 +298,9 @@ fn glass(q: &QuadInstance, y: f32, params: &UiParams, edge: Option<(f32, f32)>) 
     let mut colour: [f32; 3] = std::array::from_fn(|i| srgb_to_linear(tint[i]) * tint[3] * (1.0 - white) + white);
     colour = clamp_luminance(colour, params.lum_max);
     let mut covers = 1.0 - through * (1.0 - white);
-    let Some((far, width)) = edge else { return [colour[0], colour[1], colour[2], covers] };
-    let width = width.max(1e-3);
-    let there = part(0.5 - far / width);
-    let rim = part(there - part(0.5 - (far + q.stroke) / width));
+    let Some(far) = edge else { return [colour[0], colour[1], colour[2], covers] };
+    let there = part(0.5 - far);
+    let rim = part(there - part(0.5 - (far + q.stroke)));
     let light = unpack_rgba(q.color[1]);
     let much = rim * crate::shade::rim_alpha(light[3], sheen, part(1.0 - down / params.rim_band), params);
     colour = std::array::from_fn(|i| colour[i] * (1.0 - much) + srgb_to_linear(light[i]) * much);

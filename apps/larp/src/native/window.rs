@@ -360,6 +360,8 @@ type Rgb = [u8; 3];
 /// The launcher's themes, and its two cats: the very files the settings window in the game has.
 #[path = "../../../../native/crates/larp-ingame-ui/src/cats.rs"]
 mod cats;
+#[path = "../../../../native/crates/tequila-pc/src/panels/inter.rs"]
+mod inter;
 #[path = "../../../../native/crates/larp-ingame-ui/src/shell/palette.rs"]
 #[allow(dead_code)]
 mod palette;
@@ -432,7 +434,6 @@ mod gdi {
     const PAD: i32 = 20;
     const GAP: i32 = 12;
     const BIG: i32 = 14;
-    const FACE: &str = "Segoe UI";
 
     fn theme() -> &'static Theme {
         static THEME: OnceLock<Theme> = OnceLock::new();
@@ -468,7 +469,7 @@ mod gdi {
     /// A plain creation; whoever calls deletes it.
     unsafe fn font(size: i32, bold: bool) -> HFONT {
         // SAFETY: the name has its end and lives through the call.
-        unsafe { CreateFontW(-scaled(size), 0, 0, 0, if bold { 600 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, wide(FACE).as_ptr()) }
+        unsafe { CreateFontW(-scaled(size), 0, 0, 0, if bold { 600 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, wide(super::inter::family(bold)).as_ptr()) }
     }
 
     /// The width of `what` as [`text`] draws it on a button, at 96 dots an inch.
@@ -588,7 +589,7 @@ mod gdi {
             fill(dc, client, theme.bg);
             fill(dc, &RECT { bottom: scaled(3), ..*client }, theme.accent);
             SetBkMode(dc, TRANSPARENT as i32);
-            text(dc, look.title, [MARGIN, 18, right, 48], (22, true), theme.fg, DT_LEFT);
+            text(dc, look.title, [MARGIN, 18, right, 48], (24, true), theme.fg, DT_LEFT);
             text(dc, "Huatweni Launcher", [MARGIN, 18, right, 48], (13, true), theme.accent, DT_RIGHT);
             text(dc, &step, [MARGIN, 56, right, 78], (15, false), theme.fg, DT_LEFT);
             let bar = rect([MARGIN, BAR[0], right, BAR[1]]);

@@ -22,6 +22,10 @@ pub fn current() -> &'static Palette {
     &ACTIVE
 }
 
+pub(super) fn on_light(p: &Palette) -> bool {
+    Rgba::hex(p.bg).relative_luminance() > 0.4
+}
+
 pub fn map(color: Rgba, p: &Palette, boot: bool) -> Rgba {
     use vd::*;
     let light = p.id == "light";

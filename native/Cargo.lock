@@ -307,6 +307,7 @@ dependencies = [
  "bytemuck",
  "fontdue",
  "png",
+ "ttf-parser",
 ]
 
 [[package]]

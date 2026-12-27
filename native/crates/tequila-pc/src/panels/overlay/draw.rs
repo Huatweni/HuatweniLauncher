@@ -60,10 +60,6 @@ pub(super) fn shadow(pct: u32) -> i32 {
     if pct < 220 { 1 } else { (pct / 110) as i32 }
 }
 
-fn mix(a: Colour, b: Colour, t: f32) -> Colour {
-    [0, 1, 2].map(|i| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t).round() as u8)
-}
-
 fn texel([r, g, b]: Colour) -> u32 {
     u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
 }
@@ -97,19 +93,11 @@ impl Sheet {
         }
     }
 
-    /// The box's ground, a line around it, and the coloured bar along its top.
-    pub(super) fn ground(&mut self, line: u32, bar: u32) {
+    /// The box's ground and hairline border.
+    pub(super) fn ground(&mut self, line: u32) {
         let [w, h] = self.size;
         self.fill([0, 0], [w, h], theme::BORDER);
         self.fill([line, line], [w.saturating_sub(line), h.saturating_sub(line)], theme::BG);
-        // A short wash behind the header, baked into the cached panel.
-        let depth = (bar * 8).min(h.saturating_sub(line));
-        for y in bar..depth {
-            let glow = 0.22 * (1.0 - y as f32 / depth as f32);
-            self.fill([line, y], [w.saturating_sub(line), y + 1], mix(theme::BG, theme::CYAN, glow));
-        }
-        let across: Vec<u32> = (0..w).map(|x| texel(mix(theme::PINK, theme::CYAN, x as f32 / w.saturating_sub(1).max(1) as f32))).collect();
-        self.canvas.texels().chunks_exact_mut(w as usize).take(bar as usize).for_each(|row| row.copy_from_slice(&across));
     }
 
     /// Runs `with` while the letters of `face` are chosen.
@@ -117,10 +105,9 @@ impl Sheet {
         let font = match self.fonts.iter().find(|f| f.0 == face) {
             Some(f) => f.1,
             None => {
-                let name: Vec<u16> = wide("Consolas\0");
-                let weight = if face.1 { FW_BOLD } else { FW_NORMAL } as i32;
-                // (A PC without them gives others whose letters are all as wide as each other.)
-                let family = u32::from(FIXED_PITCH | FF_MODERN);
+                let name: Vec<u16> = super::super::inter::family(face.1).encode_utf16().chain([0]).collect();
+                let weight = if face.1 { FW_SEMIBOLD } else { FW_NORMAL } as i32;
+                let family = u32::from(VARIABLE_PITCH | FF_SWISS);
                 // SAFETY: a plain creation; the name ends with a nought.
                 let font = unsafe { CreateFontW(-(face.0 as i32), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, family, name.as_ptr()) };
                 self.fonts.push((face, font));

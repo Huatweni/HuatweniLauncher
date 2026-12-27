@@ -17,6 +17,7 @@ mod load;
 mod notice;
 mod overlay;
 mod page;
+mod inter;
 mod paint;
 pub(crate) mod tequila;
 pub(crate) mod waiting;

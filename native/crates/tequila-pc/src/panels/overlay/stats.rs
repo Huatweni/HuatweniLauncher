@@ -10,7 +10,7 @@ pub(super) const HISTORY: usize = 240;
 const GRAPH_LOOKS: [(&str, Colour); GRAPHS] = [("FPS/60", theme::CYAN), ("CPU", theme::PINK), ("RAM", theme::AMBER), ("VRAM", theme::MINT)];
 /// The ground of a bar beyond its mark.
 const OVER_BG: Colour = [64, 22, 40];
-const WIDTH: u32 = 264;
+const WIDTH: u32 = 340;
 /// The short name of the small parts together.
 pub(super) const OTHER: &str = "OTH";
 
@@ -93,7 +93,7 @@ struct Measures {
 impl Measures {
     fn of(pct: u32) -> Measures {
         let of = |base| s(base, layout_scale(pct));
-        Measures { pct, pad: of(10), top: of(3) + of(7), bottom: of(7), step: of(15), small_step: of(13), divider: of(7), divider_at: of(2), graph: of(14), gap: of(4) }
+        Measures { pct, pad: of(10), top: of(3) + of(7), bottom: of(7), step: of(20), small_step: of(17), divider: of(7), divider_at: of(2), graph: of(18), gap: of(4) }
     }
 
     fn step(&self, row: &Row) -> u32 {
@@ -143,7 +143,7 @@ pub(super) fn paint(of: &Stats, pct: u32, ground: f32) -> Result<([u32; 2], Vec<
     let size = size(of, pct);
     let (m, w, line) = (Measures::of(pct), size[0], border(pct));
     let mut c = Sheet::new(size)?;
-    c.ground(line, s(3, layout_scale(pct)));
+    c.ground(line);
     let mut y = m.top;
     for row in &of.rows {
         draw(&mut c, row, y, &m);
@@ -164,7 +164,7 @@ pub(super) fn paint(of: &Stats, pct: u32, ground: f32) -> Result<([u32; 2], Vec<
             c.fill([x0 + dx, y + m.graph - high], [x0 + dx + 1, y + m.graph], colour);
         }
         // (On a patch of the ground: what is under it is bright.)
-        let face = Face(text_px(9, pct), true);
+        let face = Face(text_px(13, pct), true);
         let patch = c.width(name, face).max(0) as u32 + 2 * line + 2;
         c.fill([x0, y], [(x0 + patch).min(x1), y + (face.0 + 2 * line).min(m.graph)], theme::GRAPH_BG);
         c.text([x0 as i32 + 2, y as i32], name, face, theme::TEXT, 0, false);
@@ -183,7 +183,7 @@ fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
     let (left, right, top) = (x0 as i32, x1 as i32, y as i32);
     match row {
         Row::Metric { label, value, colour, bold, small } => {
-            let px = text_px(if *small { 10 } else { 12 }, m.pct);
+            let px = text_px(if *small { 13 } else { 15 }, m.pct);
             let (plain, face) = (Face(px, false), Face(px, *bold));
             let label = c.fitted(label, plain, (right - left) * 2 / 3);
             c.text([left, top], label, plain, if *small { theme::MUTED } else { theme::LABEL }, shade, false);
@@ -192,7 +192,7 @@ fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
             c.text([right, top], value, face, *colour, shade, true);
         }
         Row::Line(text) => {
-            let face = Face(text_px(10, m.pct), false);
+            let face = Face(text_px(13, m.pct), false);
             let text = c.fitted(text, face, right - left);
             c.text([left, top], text, face, theme::MUTED, shade, false);
         }
@@ -205,7 +205,7 @@ fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
             if *over {
                 c.fill([at_mark, y], [x1, low], OVER_BG);
             }
-            let face = Face(text_px(9, m.pct), true);
+            let face = Face(text_px(13, m.pct), true);
             for (piece, (at, end)) in pieces.iter().zip(spans(pieces, whole, x0, x1)) {
                 // (A line of the ground between two of them.)
                 let end = if end - at > 2 { end - line } else { end };
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!((at, texels.len()), (size(&of, 117), (at[0] * at[1]) as usize));
         assert!(texels.iter().all(|t| t >> 24 == 255));
         let part = |t: u32| [t >> 16 & 255, t >> 8 & 255, t & 255];
-        assert_eq!((part(texels[0]), part(texels[at[0] as usize - 1])), ([109, 140, 255], [176, 124, 255]));
+        assert_eq!((part(texels[0]), part(texels[at[0] as usize - 1])), ([52, 40, 63], [52, 40, 63]));
         // Its ground alone lets something through.
         let (_, half) = paint(&of, 117, 0.5).unwrap();
         let ground = |of: &[u32]| of.iter().filter(|&&t| t >> 24 == 128).count();

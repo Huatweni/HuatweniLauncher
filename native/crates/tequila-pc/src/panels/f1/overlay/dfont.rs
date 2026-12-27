@@ -1,6 +1,6 @@
 //! What Darner's stats panel (F3, `dstats.rs`) is drawn with, as in Darner (its
 //! `host/font.rs`): a canvas of Windows' own text drawing (GDI, anti-aliased:
-//! Segoe UI for headings, Consolas where columns must line up), each text with a drop shadow,
+//! Inter for headings, Consolas where columns must line up), each text with a drop shadow,
 //! its pixels given to the overlay as RGBA (`super::Painter`), which blends them over the
 //! picture in the swap chain's format. Also the measures every box is
 //! scaled by, the colours they share, and the old 5x7 dot letters ([`glyph`]), which still
@@ -18,37 +18,37 @@ pub(in crate::panels) type Rgb = (u8, u8, u8);
 /// The faces: the rows and numbers that line up.
 pub(in crate::panels) const MONO: &str = "Consolas";
 const CJK: &str = "Microsoft YaHei UI";
-/// The settings menu's face (Windows' own; GDI falls back to another where it is missing).
-pub(in crate::panels) const UI: &str = "Bahnschrift";
+/// The settings menu's face (private Inter with a system fallback).
+pub(in crate::panels) const UI: &str = "Inter";
 
 /// The colours of every box.
 pub(in crate::panels) mod theme {
     use super::Rgb;
     /// The box's background, its border, and the line between its parts.
-    pub const BG: Rgb = (17, 13, 28);
-    pub const BORDER: Rgb = (58, 43, 82);
-    pub const DIVIDER: Rgb = (42, 32, 61);
+    pub const BG: Rgb = (13, 7, 20);
+    pub const BORDER: Rgb = (52, 40, 63);
+    pub const DIVIDER: Rgb = (52, 40, 63);
     /// The bar behind the row picked, and behind a graph.
-    pub const ROW_HI: Rgb = (35, 26, 56);
-    pub const GRAPH_BG: Rgb = (24, 18, 40);
-    /// The two accents: the bar on top runs from one to the other.
-    pub const PINK: Rgb = (255, 79, 163);
-    pub const CYAN: Rgb = (92, 235, 255);
+    pub const ROW_HI: Rgb = (35, 25, 48);
+    pub const GRAPH_BG: Rgb = (22, 14, 32);
+    /// The two accents.
+    pub const PINK: Rgb = (109, 140, 255);
+    pub const CYAN: Rgb = (176, 124, 255);
     /// On and live; changed and notes; warnings.
-    pub const MINT: Rgb = (92, 255, 184);
-    pub const AMBER: Rgb = (255, 184, 92);
-    pub const CORAL: Rgb = (255, 110, 140);
+    pub const MINT: Rgb = (91, 228, 155);
+    pub const AMBER: Rgb = (255, 180, 84);
+    pub const CORAL: Rgb = (255, 92, 124);
     /// Text, a label beside a value, and what matters less (hints, off, the link).
-    pub const TEXT: Rgb = (232, 226, 244);
-    pub const LABEL: Rgb = (198, 190, 218);
-    pub const MUTED: Rgb = (146, 136, 172);
+    pub const TEXT: Rgb = (255, 255, 255);
+    pub const LABEL: Rgb = (172, 162, 189);
+    pub const MUTED: Rgb = (140, 130, 158);
     /// The shadow under every text.
     pub const SHADOW: Rgb = (5, 3, 10);
     /// White, laid over at a part (the settings menu's action bar: its pills' outline, the
     /// focus' fill, a menu's border and dividers).
     pub const WHITE: Rgb = (255, 255, 255);
     /// The ground of a menu opened from the settings menu's action bar.
-    pub const MENU_BG: Rgb = (27, 21, 43);
+    pub const MENU_BG: Rgb = (22, 14, 32);
 }
 
 /// The scale of every box in percent for a picture `height` lines high: 100 at about 920
@@ -199,13 +199,13 @@ fn installed(families: &[&str]) -> (Vec<u16>, bool) {
 
 /// The face drawn for `name` on this host ([`installed`]), looked up once,
 /// and whether it stands in for the one asked for.
-fn host_face(name: &'static str) -> &'static (Vec<u16>, bool) {
+fn host_face(bold: bool, name: &'static str) -> &'static (Vec<u16>, bool) {
     static MONO_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
-    static UI_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
+    static UI_FACE: [OnceLock<(Vec<u16>, bool)>; 2] = [const { OnceLock::new() }; 2];
     static CJK_FACE: OnceLock<(Vec<u16>, bool)> = OnceLock::new();
     match name {
         CJK => CJK_FACE.get_or_init(|| installed(&[CJK, "Microsoft YaHei"])),
-        UI => UI_FACE.get_or_init(|| installed(&[UI, "Tahoma"])),
+        UI => UI_FACE[bold as usize].get_or_init(|| installed(&[crate::panels::inter::family(bold), "Segoe UI", "Tahoma"])),
         _ => MONO_FACE.get_or_init(|| installed(&[MONO, "Courier New", "Lucida Console"])),
     }
 }
@@ -550,7 +550,7 @@ impl Canvas {
         if let Some(&(_, font)) = self.fonts.iter().find(|(f, _)| *f == face) {
             return font;
         }
-        let (name, stand_in) = host_face(face.name);
+        let (name, stand_in) = host_face(face.bold, face.name);
         let charset = if face.name == CJK { 134 } else { 0 }; // GB2312_CHARSET
         let px = face.px.max(SMALLEST);
         let width = if *stand_in && face.name == MONO { stand_in_width(name, px, face.bold) } else { 0 };
@@ -562,7 +562,7 @@ impl Canvas {
                 width,
                 0,
                 0,
-                if face.bold { FW_BOLD } else { FW_NORMAL },
+                if !face.bold { FW_NORMAL } else if face.name == UI { 600 } else { FW_BOLD },
                 0,
                 0,
                 0,

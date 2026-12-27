@@ -85,7 +85,7 @@ fn page(says: Says) -> Page {
     page.covers = 1.0;
     page.fill([0.0, 0.0], [0.3, SIZE_OF[1]], ACCENT);
     page.words([MARGIN, 0.8], [ROOM, 1.8], i18n::text(if says.builds { "building.build" } else { "building.load" }), How::of(TEXT).em(1.25).bold());
-    page.words([MARGIN, 2.7], [ROOM, 2.7], i18n::text("building.why"), How::of(QUIET).em(0.92).wrap());
+    page.words([MARGIN, 2.7], [ROOM, 2.7], i18n::text("building.why"), How::of(QUIET).em(14.0 / 16.0).wrap());
     page.words([MARGIN, 5.5], [ROOM, 1.4], i18n::format("building.done", &[&says.done]), How::of(TEXT));
     page
 }

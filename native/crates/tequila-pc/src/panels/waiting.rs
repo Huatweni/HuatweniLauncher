@@ -337,11 +337,11 @@ fn page(now: &Now, over: Spot) -> Page {
     page.more(SIZE_OF[1]);
     // (A window of its own, over whatever there is.)
     page.covers = 1.0;
-    page.words([MARGIN, 1.0], [ROOM / 2.0, 1.4], "HUATWENI LAUNCHER", How::of(ACCENT).em(0.8).bold());
-    let mark = How::of(if over == Spot::Close { TEXT } else { QUIET }).em(1.4).at(Side::Middle);
+    page.words([MARGIN, 1.0], [ROOM / 2.0, 1.4], "HUATWENI LAUNCHER", How::of(ACCENT).em(13.0 / EM).bold());
+    let mark = How::of(if over == Spot::Close { TEXT } else { QUIET }).em(20.0 / EM).at(Side::Middle);
     page.words(CLOSE[0], CLOSE[1], "\u{d7}", mark);
-    page.words([MARGIN, 2.7], [ROOM, 2.4], TITLE, How::of(TEXT).em(1.6).bold());
-    page.words([MARGIN, 5.3], [ROOM, 2.9], WHY, How::of(QUIET).wrap());
+    page.words([MARGIN, 2.7], [ROOM, 2.4], TITLE, How::of(TEXT).em(24.0 / EM).bold());
+    page.words([MARGIN, 5.3], [ROOM, 2.9], WHY, How::of(QUIET).em(14.0 / EM).wrap());
     let part = if now.begins { 1.0 } else { now.part };
     page.fill([MARGIN, BAR], [ROOM, 0.5], LINE);
     if part > 0.0 {
@@ -349,16 +349,16 @@ fn page(now: &Now, over: Spot) -> Page {
     }
     page.marks.push(Mark::Cats { at: [MARGIN, BAR], width: ROOM, fill: part, phase: if now.begins { 0.0 } else { steps() }, over: if now.begins { 1.0 } else { 0.0 } });
     if now.begins {
-        page.words([MARGIN, BAR + 0.9], [ROOM, 1.5], "The game is starting\u{2026}", How::of(TEXT).bold());
+        page.words([MARGIN, BAR + 0.75], [ROOM, 1.5], "The game is starting\u{2026}", How::of(TEXT).em(15.0 / EM).bold());
         return page;
     }
-    page.words([MARGIN, BAR + 0.9], [ROOM / 2.0, 1.5], format!("{} %", (part * 100.0) as u32), How::of(TEXT).bold());
+    page.words([MARGIN, BAR + 0.75], [ROOM / 2.0, 1.5], format!("{} %", (part * 100.0) as u32), How::of(TEXT).em(15.0 / EM).bold());
     static CAPTIONS: std::sync::LazyLock<Mutex<larp_ingame_ui::loading::Captions>> = std::sync::LazyLock::new(Default::default);
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let seconds = START.get_or_init(Instant::now).elapsed().as_secs_f64();
     let caption = CAPTIONS.lock().unwrap_or_else(PoisonError::into_inner).update((part * 100.0) as u8, seconds);
-    page.words([MARGIN, BAR + 2.35], [ROOM, 0.95], caption, How::of(QUIET).em(0.78));
-    page.words([MARGIN + ROOM / 2.0, BAR + 0.9], [ROOM / 2.0, 1.5], how_long(now.left), How::of(QUIET).at(Side::Right));
+    page.words([MARGIN, BAR + 2.1], [ROOM, 0.95], caption, How::of(QUIET).em(13.0 / EM));
+    page.words([MARGIN + ROOM / 2.0, BAR + 0.75], [ROOM / 2.0, 1.5], how_long(now.left), How::of(QUIET).em(14.0 / EM).at(Side::Right));
     if now.hastens {
         page.words([MARGIN, BUTTON[0][1] - 0.1], [ROOM, BUTTON[1][1] + 0.3], HASTENS, How::of(TEXT).wrap());
         return page;
@@ -368,8 +368,8 @@ fn page(now: &Now, over: Spot) -> Page {
     if over != Spot::Button {
         page.fill([x + 0.07, y + 0.07], [w - 0.14, h - 0.14], CHOSEN);
     }
-    page.words([x, y], [w, h], "Play now", How::of(if over == Spot::Button { ON_ACCENT } else { TEXT }).bold().at(Side::Middle));
-    page.words([x + w + 1.2, y - 0.1], [ROOM - w - 1.2, h + 0.3], THEN, How::of(QUIET).em(0.88).wrap());
+    page.words([x, y], [w, h], "Play now", How::of(if over == Spot::Button { ON_ACCENT } else { TEXT }).em(15.0 / EM).bold().at(Side::Middle));
+    page.words([x + w + 1.2, y - 0.1], [ROOM - w - 1.2, h + 0.3], THEN, How::of(QUIET).em(14.0 / EM).wrap());
     page
 }
 
@@ -554,6 +554,11 @@ mod tests {
     #[test]
     fn it_says_how_far_it_is_and_how_long_it_takes() {
         let is = Now { part: 0.439, left: Some(Duration::from_secs(341)), begins: false, hastens: false };
+        if let Some(dir) = std::env::var_os("LARP_TEST_PICTURES") {
+            let (size, texels) = paint(&page(&is, Spot::Button), EM).unwrap();
+            let rgb: Vec<u8> = texels.iter().flat_map(|t| [(t >> 16) as u8, (t >> 8) as u8, *t as u8]).collect();
+            std::fs::write(PathBuf::from(dir).join("waiting.png"), crate::render::pictures::png(size, &rgb)).unwrap();
+        }
         let text = page(&is, Spot::None).text().join("|");
         for part in ["43 %", "about 6 minutes left", "Play now"] {
             assert!(text.contains(part), "{part}: {text}");

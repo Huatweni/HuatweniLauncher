@@ -12,8 +12,8 @@ const SHOWN: Colour = [176, 124, 255];
 /// It is laid out for a screen so many lines high.
 const LINES: f32 = 941.0;
 /// How large its text is there, how much larger the figures are, and the room at both ends.
-const SIZE: f32 = 18.0;
-const FIGURES: f32 = 1.18;
+const SIZE: f32 = 13.0;
+const FIGURES: f32 = 20.0 / SIZE;
 const PAD: f32 = 14.0;
 
 /// What it says.
@@ -62,9 +62,7 @@ impl Said {
                 _ => 6.0,
             };
             before = Some(*kind);
-            // (Every text's middle on the line's; the figures' letters sit a little lower than the others'.)
-            let (size, lift) = if figure { (SIZE * FIGURES, 1.5) } else { (SIZE, 0.0) };
-            let y = (17.0 - lift - size * 0.62) * k + if figure { size * k * 0.08 } else { 0.0 };
+            let size = if figure { SIZE * FIGURES } else { SIZE };
             let colour = match kind {
                 Kind::Figure => WHITE,
                 Kind::Shown => SHOWN,
@@ -72,6 +70,11 @@ impl Said {
             };
             let mask = pen.write(text, size * k, figure);
             let wide = mask.size[0] as f32;
+            let mut rows = mask.covers.chunks_exact(mask.size[0] as usize);
+            let ink = |row: &[u8]| row.iter().any(|&a| a >= 64);
+            let top = rows.clone().position(ink).unwrap_or(0);
+            let bottom = rows.rposition(ink).map_or(0, |i| i + 1);
+            let y = 17.0 * k - (top + bottom) as f32 * 0.5;
             drawn.push(([(x * k).round() as i32, y.round() as i32], mask, colour, ((size * k) / 14.0).round().max(1.0) as i32));
             x += wide / k;
         }
@@ -123,9 +126,7 @@ impl Laid {
                 let [a, b, d, e] = colours.map(|colour| f32::from(colour[c]));
                 let (top, bottom) = (a + (b - a) * x, d + (e - d) * x);
                 let ground = top + (bottom - top) * y;
-                let rim = [176.0, 124.0, 255.0][c] + ([109.0, 140.0, 255.0][c] - [176.0, 124.0, 255.0][c]) * x;
-                let shade = ground + (rim - ground) * (1.0 - y * 7.0).max(0.0).powi(2);
-                texel[c] = (f32::from(texel[c]) + under * shade).round() as u8;
+                texel[c] = (f32::from(texel[c]) + under * ground).round() as u8;
             }
             texel[3] = (f32::from(texel[3]) + under * 255.0).round() as u8;
         }
@@ -151,8 +152,9 @@ impl Pen {
     fn write(&mut self, text: &str, size: f32, figure: bool) -> Mask {
         let size = size.round().max(1.0) as u32;
         let times = (Self::ROOM[1] / (size * 2)).clamp(1, 4);
-        let (name, weight) = if figure { ("Bahnschrift SemiBold Condensed\0", FW_SEMIBOLD) } else { ("Verdana\0", FW_NORMAL) };
-        let (name, text) = (wide(name), wide(text));
+        let name = super::super::inter::family(figure).to_owned() + "\0";
+        let weight = if figure { FW_SEMIBOLD } else { FW_NORMAL };
+        let (name, text) = (wide(&name), wide(text));
         self.0.texels().fill(0);
         let dc = self.0.dc();
         // SAFETY: the canvas's own; the letters are made and let go here; texts are as long as is said, or end with a nought.
@@ -202,7 +204,7 @@ mod tests {
         let mut pen = Pen::new().unwrap();
         let ([w, h], texels) = said.paint(&mut pen, 1080, 1.0, 0.45, &[[0; 3]; 4]);
         assert_eq!((h, texels.len()), (40, (w * h) as usize));
-        assert_eq!(texels[0], 0x734f_3873, "the bright rim on top, multiplied by how much it covers");
+        assert_eq!(texels[0], 0x7300_0000, "the selected background without a coloured rim");
         assert!(texels.iter().filter(|&&t| t == u32::MAX).count() > 50, "the figures are white");
         let (large, _) = said.paint(&mut pen, 1080, 2.0, 0.45, &[[0; 3]; 4]);
         assert!(large[1] == 79 || large[1] == 78, "{large:?}");
