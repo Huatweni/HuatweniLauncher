@@ -1,4 +1,4 @@
-//! The panels of Huatweni's Launcher: the performance counter (F9), the settings window (F10), messages, achievements and the bar while shaders are
+//! The panels of Huatweni Launcher: the performance counter (F9), the settings window (F10), messages, achievements and the bar while shaders are
 //! made. They are the very ones of its other way to run the game ([`larp_ingame_ui`]); here they are painted to pixels ([`larp_ui::layer`]) and lie
 //! over the picture as every panel does.
 mod keys;

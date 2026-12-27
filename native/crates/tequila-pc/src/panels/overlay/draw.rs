@@ -11,21 +11,21 @@ use super::super::paint::Canvas;
 /// The colours of every box.
 pub(super) mod theme {
     use super::Colour;
-    pub const BG: Colour = [17, 13, 28];
-    pub const BORDER: Colour = [58, 43, 82];
-    pub const DIVIDER: Colour = [42, 32, 61];
-    pub const GRAPH_BG: Colour = [24, 18, 40];
+    pub const BG: Colour = [13, 7, 20];
+    pub const BORDER: Colour = [52, 40, 63];
+    pub const DIVIDER: Colour = [52, 40, 63];
+    pub const GRAPH_BG: Colour = [22, 14, 32];
     /// The bar on top runs from one to the other.
-    pub const PINK: Colour = [255, 79, 163];
-    pub const CYAN: Colour = [92, 235, 255];
+    pub const PINK: Colour = [109, 140, 255];
+    pub const CYAN: Colour = [176, 124, 255];
     /// On; changed; too much.
-    pub const MINT: Colour = [92, 255, 184];
-    pub const AMBER: Colour = [255, 184, 92];
-    pub const CORAL: Colour = [255, 110, 140];
+    pub const MINT: Colour = [91, 228, 155];
+    pub const AMBER: Colour = [255, 180, 84];
+    pub const CORAL: Colour = [255, 92, 124];
     /// A value, the name beside it, and what matters less.
-    pub const TEXT: Colour = [232, 226, 244];
-    pub const LABEL: Colour = [198, 190, 218];
-    pub const MUTED: Colour = [146, 136, 172];
+    pub const TEXT: Colour = [255, 255, 255];
+    pub const LABEL: Colour = [172, 162, 189];
+    pub const MUTED: Colour = [140, 130, 158];
     pub const SHADOW: Colour = [5, 3, 10];
 }
 
@@ -102,6 +102,12 @@ impl Sheet {
         let [w, h] = self.size;
         self.fill([0, 0], [w, h], theme::BORDER);
         self.fill([line, line], [w.saturating_sub(line), h.saturating_sub(line)], theme::BG);
+        // A short wash behind the header, baked into the cached panel.
+        let depth = (bar * 8).min(h.saturating_sub(line));
+        for y in bar..depth {
+            let glow = 0.22 * (1.0 - y as f32 / depth as f32);
+            self.fill([line, y], [w.saturating_sub(line), y + 1], mix(theme::BG, theme::CYAN, glow));
+        }
         let across: Vec<u32> = (0..w).map(|x| texel(mix(theme::PINK, theme::CYAN, x as f32 / w.saturating_sub(1).max(1) as f32))).collect();
         self.canvas.texels().chunks_exact_mut(w as usize).take(bar as usize).for_each(|row| row.copy_from_slice(&across));
     }

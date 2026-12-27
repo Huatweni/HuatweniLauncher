@@ -7,8 +7,8 @@ use super::super::paint::Canvas;
 use super::draw::{wide, width};
 
 const WHITE: Colour = [255, 255, 255];
-const LABEL: Colour = [213, 162, 212];
-const SHOWN: Colour = [253, 116, 175];
+const LABEL: Colour = [172, 162, 189];
+const SHOWN: Colour = [176, 124, 255];
 /// It is laid out for a screen so many lines high.
 const LINES: f32 = 941.0;
 /// How large its text is there, how much larger the figures are, and the room at both ends.
@@ -122,7 +122,10 @@ impl Laid {
             for c in 0..3 {
                 let [a, b, d, e] = colours.map(|colour| f32::from(colour[c]));
                 let (top, bottom) = (a + (b - a) * x, d + (e - d) * x);
-                texel[c] = (f32::from(texel[c]) + under * (top + (bottom - top) * y)).round() as u8;
+                let ground = top + (bottom - top) * y;
+                let rim = [176.0, 124.0, 255.0][c] + ([109.0, 140.0, 255.0][c] - [176.0, 124.0, 255.0][c]) * x;
+                let shade = ground + (rim - ground) * (1.0 - y * 7.0).max(0.0).powi(2);
+                texel[c] = (f32::from(texel[c]) + under * shade).round() as u8;
             }
             texel[3] = (f32::from(texel[3]) + under * 255.0).round() as u8;
         }
@@ -199,7 +202,7 @@ mod tests {
         let mut pen = Pen::new().unwrap();
         let ([w, h], texels) = said.paint(&mut pen, 1080, 1.0, 0.45, &[[0; 3]; 4]);
         assert_eq!((h, texels.len()), (40, (w * h) as usize));
-        assert_eq!(texels[0], 115 << 24, "black, multiplied by how much it covers");
+        assert_eq!(texels[0], 0x734f_3873, "the bright rim on top, multiplied by how much it covers");
         assert!(texels.iter().filter(|&&t| t == u32::MAX).count() > 50, "the figures are white");
         let (large, _) = said.paint(&mut pen, 1080, 2.0, 0.45, &[[0; 3]; 4]);
         assert!(large[1] == 79 || large[1] == 78, "{large:?}");

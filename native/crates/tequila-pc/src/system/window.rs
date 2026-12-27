@@ -250,6 +250,8 @@ extern "system" fn create(
     let [w, h] = size(&at);
     let style = if whole { BARE } else { ORDINARY };
     let none = std::ptr::null_mut();
+    let caption = option_env!("HUATWENI_GAME_TITLE").map(|s| std::ffi::CString::new(s).expect("game title"));
+    let name = caption.as_ref().map_or(name, |s| s.as_ptr().cast());
     // SAFETY: the engine's class and name; a window of the thread that asks for it.
     let window = unsafe { CreateWindowExA(more, class, name, style, at.left, at.top, w, h, none, none, instance, std::ptr::null()) };
     if !window.is_null() {
@@ -325,6 +327,9 @@ fn wish(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Wish> {
 }
 
 fn looked_at(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if message == WM_SETTEXT && option_env!("HUATWENI_GAME_TITLE").is_some() {
+        return Some(1);
+    }
     match wish(message, wparam, lparam) {
         Some(Wish::End) => {
             super::ending::end("the window was closed");
@@ -470,6 +475,9 @@ mod tests {
 
     #[test]
     fn messages_are_told_apart() {
+        if option_env!("HUATWENI_GAME_TITLE").is_some() {
+            assert_eq!(looked_at(std::ptr::null_mut(), WM_SETTEXT, 0, 0), Some(1));
+        }
         const ALT: isize = 1 << 29;
         let of = |message, wparam: u32, lparam| wish(message, wparam as usize, lparam);
         assert_eq!(of(WM_CLOSE, 0, 0), Some(Wish::End));

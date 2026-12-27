@@ -1827,10 +1827,6 @@ impl OverlayShell {
         self.prewarm.set(report, t, instant);
     }
 
-    pub fn set_prewarm_titles(&mut self, compiling: &str, loading: &str) {
-        self.prewarm.set_titles(compiling, loading);
-    }
-
     pub fn set_prewarm_only(&mut self, only: bool) {
         self.prewarm_only = only;
     }

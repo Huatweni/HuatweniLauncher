@@ -7,8 +7,6 @@ use larp_ui::views::Painter;
 
 use crate::line::Line;
 
-pub const COMPILING: &str = "COMPILING SHADERS";
-pub const LOADING: &str = "COMPILING SHADERS";
 pub const FADE_S: f64 = 0.22;
 /// Each progress update glides the bar from where it is to the new value over
 /// this long, easing out, so frequent small updates read as one continuous motion.
@@ -16,10 +14,11 @@ pub const FILL_GLIDE_S: f64 = 0.85;
 /// The last stretch to 100% is quicker so the screen does not linger.
 const FILL_FINISH_S: f64 = 0.35;
 const PULSE_S: f64 = 1.4;
+const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.'-, ";
 const WARM: &str = "0123456789,/% ";
 
 /// Set in Montserrat ([`Painter::set_display_font`]).
-pub const HEADING: TypeToken = TypeToken { size: 26.0, line: 32.0, semibold: true };
+const CAPTION: TypeToken = TypeToken { size: 13.0, line: 18.0, semibold: false };
 pub const PERCENT: TypeToken = TypeToken { size: 14.0, line: 18.0, semibold: true };
 pub const PILL_TEXT: TypeToken = TypeToken { size: 12.0, line: 16.0, semibold: true };
 
@@ -27,25 +26,24 @@ pub const BAR_W: f32 = 540.0;
 pub const BAR_H: f32 = 6.0;
 pub const BAR_RADIUS: f32 = 3.0;
 pub const SIDE_MARGIN: f32 = 48.0;
-pub const HEADING_GAP: f32 = 62.0;
 pub const READOUT_GAP: f32 = 14.0;
 pub const BAR_CENTER_Y: f32 = 0.5;
 
 pub const HEADING_INK: Rgba = Rgba::hex(0xFFFFFF).with_alpha(245);
 pub const SHADOW: Rgba = Rgba::hex(0x000000).with_alpha(71);
-pub const TRACK: Rgba = Rgba::hex(0xFFFFFF).with_alpha(22);
+pub const TRACK: Rgba = Rgba::hex(0x231930).with_alpha(245);
 pub const TRACK_EDGE: Rgba = Rgba::hex(0xFFFFFF).with_alpha(30);
-/// Huatweni teal into sakura pink, the launcher's colours.
-pub const FILL: Rgba = Rgba::hex(0x5EF0E2);
-pub const FILL_MID: Rgba = Rgba::hex(0xA9E4EC);
-pub const FILL_END: Rgba = Rgba::hex(0xFFB3CF);
+/// The accents of the launcher, violet to blue.
+pub const FILL: Rgba = Rgba::hex(0xB07CFF);
+pub const FILL_MID: Rgba = Rgba::hex(0x8E84FF);
+pub const FILL_END: Rgba = Rgba::hex(0x6D8CFF);
 pub const PERCENT_INK: Rgba = Rgba::hex(0xFFFFFF).with_alpha(230);
 pub const COUNT_INK: Rgba = Rgba::hex(0xFFFFFF).with_alpha(173);
 pub const PULSE: Rgba = Rgba::hex(0xFFFFFF).with_alpha(200);
-pub const PILL_PLATE: Rgba = Rgba::hex(0x101318).with_alpha(252);
+pub const PILL_PLATE: Rgba = Rgba::hex(0x0d0714).with_alpha(252);
 
 pub const PILL_TOP: f32 = 6.0;
-pub const PILL_H: f32 = 26.0;
+pub const PILL_H: f32 = 48.0;
 const PILL_PAD: f32 = 12.0;
 const PILL_GAP: f32 = 10.0;
 const PILL_BAR_W: f32 = 120.0;
@@ -125,16 +123,6 @@ pub fn percent_line(made: u64, of: u64) -> Line<8> {
     }
 }
 
-pub fn upper(s: &str) -> Line<96> {
-    let mut out = Line::new();
-    for c in s.chars().flat_map(char::to_uppercase) {
-        if out.write_char(c).is_err() {
-            break;
-        }
-    }
-    out
-}
-
 fn smoothstep(k: f64) -> f64 {
     let k = k.clamp(0.0, 1.0);
     k * k * (3.0 - 2.0 * k)
@@ -151,7 +139,8 @@ pub struct Prewarm {
     fill_to: f32,
     fill_at: f64,
     fill_dur: f64,
-    titles: [Line<96>; 2],
+    captions: crate::loading::Captions,
+    caption: &'static str,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,7 +152,7 @@ pub struct PrewarmView {
     pub of: u64,
     pub fill: f32,
     pub finished_for: f64,
-    pub title: Line<96>,
+    pub caption: &'static str,
     pub reduce_motion: bool,
 }
 
@@ -179,12 +168,9 @@ impl Prewarm {
             fill_to: 0.0,
             fill_at: t,
             fill_dur: FILL_GLIDE_S,
-            titles: [upper(COMPILING), upper(LOADING)],
+            captions: Default::default(),
+            caption: "",
         }
-    }
-
-    pub fn set_titles(&mut self, compiling: &str, loading: &str) {
-        self.titles = [upper(compiling), upper(loading)];
     }
 
     pub fn latest(&self) -> PrewarmReport {
@@ -264,6 +250,13 @@ impl Prewarm {
             // so the bar never shows more done than is done.
             self.glide_fill(target, t, FILL_FINISH_S);
         }
+        if let Some(percent) = percent(report.made, report.of) {
+            let shown = match look {
+                PrewarmLook::Boot if percent < 100 => (self.fill(t) * 100.0).floor().min(99.0) as u8,
+                _ => percent,
+            };
+            self.caption = self.captions.update(shown, t);
+        }
         self.latched = report;
         self.fade(1.0, t, instant);
     }
@@ -286,7 +279,7 @@ impl Prewarm {
             of: self.latched.of,
             fill: self.fill(t),
             finished_for: (t - self.fill_at - self.fill_dur).max(0.0),
-            title: self.titles[usize::from(self.latched.loading_cache)],
+            caption: self.caption,
             reduce_motion,
         })
     }
@@ -318,7 +311,7 @@ fn track_and_fill(p: &mut Painter, v: &PrewarmView, bar: Rect, radius: f32) {
         return;
     }
     if v.fill > 0.0 {
-        p.rect(Rect::new(bar.x, bar.y, bar.w*v.fill, bar.h), FILL, radius);
+        p.gradient(Rect::new(bar.x, bar.y, bar.w * v.fill, bar.h), [FILL, FILL_MID, FILL_END], 90.0, radius);
     }
 }
 
@@ -344,16 +337,12 @@ pub fn paint_boot(p: &mut Painter, v: &PrewarmView) {
     let (fw, fh) = (p.full_w(), p.full_h());
     p.set_display_font(true);
     p.measure(WARM, PERCENT, true);
+    p.measure(LETTERS, CAPTION, false);
     p.set_display_font(false);
     p.set_opacity(v.level);
     let bar = boot_bar(fw, fh);
     let cx = fw * 0.5;
     p.set_display_font(true);
-    let heading = v.title.as_str();
-    let baseline = bar.y - HEADING_GAP;
-    let ink = if v.reduce_motion { 245 } else { (215.0 + 40.0 * (0.5 + 0.5 * (v.t * 2.2).sin())) as u8 };
-    p.text_center(heading, cx + 1.0, baseline + 1.0, HEADING, SHADOW);
-    p.text_center(heading, cx, baseline, HEADING, HEADING_INK.with_alpha(ink));
     track_and_fill(p, v, bar, BAR_RADIUS);
     cats(p, v, bar);
     if v.of > 0 {
@@ -361,33 +350,39 @@ pub fn paint_boot(p: &mut Painter, v: &PrewarmView) {
         let n = if complete(v) { 100 } else { ((v.fill * 100.0).floor() as u64).min(99) };
         let pct = percent_line(n,100);
         p.text_center(pct.as_str(), cx, readout, PERCENT, PERCENT_INK);
+        let y = readout + CAPTION.line + 4.0;
+        p.text_center(v.caption, cx + 1.0, y + 1.0, CAPTION, SHADOW);
+        p.text_center(v.caption, cx, y, CAPTION, HEADING_INK);
     }
     p.set_display_font(false);
     p.set_opacity(1.0);
 }
 
 pub fn pill_rect(p: &mut Painter, v: &PrewarmView) -> Rect {
-    let title = p.measure(v.title.as_str(), PILL_TEXT, false);
-    let pct = p.measure("100%", PILL_TEXT, true);
-    let w = (PILL_PAD * 2.0 + title + PILL_GAP + PILL_BAR_W + PILL_GAP + pct).min(p.full_w() - 2.0 * PILL_PAD);
-    Rect::new((p.full_w() - w) * 0.5, PILL_TOP, w, PILL_H)
+    let w = (BAR_W + 2.0 * PILL_PAD).min(p.full_w() - 2.0 * PILL_PAD);
+    let h = if v.of == 0 { 26.0 } else { PILL_H };
+    Rect::new((p.full_w() - w) * 0.5, PILL_TOP, w, h)
 }
 
 pub fn paint_banner(p: &mut Painter, v: &PrewarmView) {
     p.set_display_font(true);
     p.measure(WARM, PILL_TEXT, true);
+    p.measure(LETTERS, CAPTION, false);
     let r = pill_rect(p, v);
     p.set_opacity(v.level);
     p.rect(r, PILL_PLATE, r.h * 0.5);
     p.border(r, vd::BORDER_CONTROL, 1.0, r.h * 0.5, None);
     p.push_clip(r);
-    let baseline = r.y + r.h * 0.5 + PILL_TEXT.size * 0.36;
-    let x = r.x + PILL_PAD;
-    let title_w = p.text(v.title.as_str(), x, baseline, PILL_TEXT, HEADING_INK, false);
-    let bar = Rect::new(x + title_w + PILL_GAP, (r.y + (r.h - PILL_BAR_H) * 0.5).round(), PILL_BAR_W, PILL_BAR_H);
-    track_and_fill(p, v, bar, PILL_BAR_H * 0.5);
+    let cx = r.x + r.w * 0.5;
+    let cy = r.y + 13.0;
     let pct = percent_line(v.made, v.of);
-    p.text(pct.as_str(), bar.right() + PILL_GAP, baseline, PILL_TEXT, PERCENT_INK, true);
+    let extra = if v.of > 0 { PILL_GAP + p.measure("100%", PILL_TEXT, true) } else { 0.0 };
+    let bar = Rect::new(cx - (PILL_BAR_W + extra) * 0.5, cy - PILL_BAR_H * 0.5, PILL_BAR_W, PILL_BAR_H);
+    track_and_fill(p, v, bar, PILL_BAR_H * 0.5);
+    if v.of > 0 {
+        p.text(pct.as_str(), bar.right() + PILL_GAP, cy + 4.0, PILL_TEXT, PERCENT_INK, true);
+        p.text_center(v.caption, cx, r.y + 36.0, CAPTION, vd::TEXT_PRIMARY);
+    }
     p.pop_clip();
     p.set_display_font(false);
     p.set_opacity(1.0);
@@ -427,13 +422,18 @@ mod tests {
     }
 
     #[test]
-    fn headings_are_uppercased_without_allocating_and_keep_their_translation() {
-        assert_eq!(upper("Compiling pipelines").as_str(), "COMPILING PIPELINES");
-        assert_eq!(upper("Компиляция шейдеров").as_str(), "КОМПИЛЯЦИЯ ШЕЙДЕРОВ");
-        assert_eq!(upper("Kompilacja shaderów").as_str(), "KOMPILACJA SHADERÓW");
-        let p = Prewarm::new(0.0);
-        assert_eq!(p.titles[0].as_str(), COMPILING);
-        assert_eq!(p.titles[1].as_str(), LOADING);
+    fn captions_fit_the_bar_in_montserrat() {
+        use larp_ui::text::{TextSystem, Weight};
+        let mut text = TextSystem::new();
+        for (width, height) in [(1280,720), (1920,1080), (2560,1440), (3440,1440)] {
+            let scale = height as f32 / 1080.0;
+            let mut deck = crate::loading::Captions::default();
+            for i in 0..51 {
+                let line = deck.update(i, i as f64 * 2.0);
+                let px = text.measure(line, Weight::DisplayRegular, (CAPTION.size * scale).round(), false);
+                assert!(px <= bar_width(width as f32 / scale) * scale, "{width}x{height}: {line} ({px}px)");
+            }
+        }
     }
 
     fn boot(made: u64, of: u64) -> PrewarmReport {

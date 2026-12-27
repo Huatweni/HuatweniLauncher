@@ -106,7 +106,7 @@ impl Kept {
             ("achievement_place", a.position.as_toml_str().to_owned()),
             ("achievement_hide_secrets", bit(a.hide_secrets)),
         ];
-        let mut text = String::from("; What the settings window (F10) of Huatweni's Launcher keeps for itself.\r\n");
+        let mut text = String::from("; What the settings window (F10) of Huatweni Launcher keeps for itself.\r\n");
         own.iter().for_each(|(name, value)| text += &format!("{name} = {value}\r\n"));
         text += "; What the launcher said when this was written.\r\n";
         SAID.iter().for_each(|(var, name)| text += &format!("launcher_{name} = {}\r\n", said(var).unwrap_or_default().trim()));

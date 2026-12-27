@@ -192,11 +192,19 @@ fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
 /// through the screen's depth of each `CS_GenerateShadowMasks*` program, taken always.
 const LAMP_CONTACT: &[Code] = include!("by_hash/lamp_contact.rs");
 
-/// The march moves at random with every frame, and only the title's own upscaler averages that away: it is out unless `LARP_LAMP_CONTACT_SHADOWS=1`.
+/// `HUATWENI_EXTRAS=1`: the programs changed here on top of Tequila 0.7.1 (roads at night, lamps). Without it they are Tequila's own.
+fn extras() -> bool {
+    std::env::var("HUATWENI_EXTRAS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// The march moves at random with every frame, and only the title's own upscaler averages that away: with the extras it is out unless `LARP_LAMP_CONTACT_SHADOWS=1`.
 /// (The classic version goes by the upscaler; a pack of programs stays when that is changed.)
 fn lamp_contact_left_out() -> bool {
     static OUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OUT.get_or_init(|| !super::lower::env_opt_in("LARP_LAMP_CONTACT_SHADOWS"))
+    *OUT.get_or_init(|| match std::env::var("LARP_LAMP_CONTACT_SHADOWS") {
+        Ok(v) if !v.trim().is_empty() => !super::lower::env_opt_in("LARP_LAMP_CONTACT_SHADOWS"),
+        _ => extras(),
+    })
 }
 
 /// The rules of [`LAMP_CONTACT`] for the program of this key, while the march is left out.
@@ -1577,7 +1585,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
 }
 
 // digest:scoped-begin (see `without_scoped` in lib.rs)
-/// The road material, unless `LARP_ROAD_NORMALS=0` or its gradients are made the other way ([`road_gradients_of`]).
+/// The road material with the extras or a `LARP_ROAD_NORMALS` other than 0, unless its gradients are made the other way ([`road_gradients_of`]).
 pub(super) fn road_normals(hash: u64) -> Option<u8> {
     static LEVELS: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
     // (The tests of the other way compare with the program as the title made it.)
@@ -1591,7 +1599,7 @@ pub(super) fn road_normals(hash: u64) -> Option<u8> {
     *LEVELS.get_or_init(|| match std::env::var("LARP_ROAD_NORMALS").as_deref().map(str::trim) {
         Ok("0") => None,
         Ok(v) => Some(v.parse().ok().filter(|n| (1..=3).contains(n)).unwrap_or(ROAD_NORMAL_LEVELS)),
-        Err(_) => Some(ROAD_NORMAL_LEVELS),
+        Err(_) => extras().then_some(ROAD_NORMAL_LEVELS),
     })
 }
 
@@ -1630,7 +1638,7 @@ pub(super) const LAMP_MASKS: [u64; 6] = [
 ];
 
 /// In how many directions a program of [`LAMP_MASKS`] looks around each pixel: `LARP_LAMP_SHADOW_TAPS`
-/// of 2 to 8, the title's one with `0`, `1` or `off`.
+/// of 2 to 8, 3 with the extras; the title's one without them and with `0`, `1` or `off`.
 pub(super) fn lamp_taps(hash: u64) -> Option<u8> {
     static SPOKES: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
     if !LAMP_MASKS.contains(&hash) {
@@ -1639,7 +1647,7 @@ pub(super) fn lamp_taps(hash: u64) -> Option<u8> {
     *SPOKES.get_or_init(|| match std::env::var("LARP_LAMP_SHADOW_TAPS").as_deref().map(str::trim) {
         Ok("0" | "1" | "off") => None,
         Ok(v) => Some(v.parse().ok().filter(|n| (2..=8).contains(n)).unwrap_or(LAMP_SHADOW_SPOKES)),
-        Err(_) => Some(LAMP_SHADOW_SPOKES),
+        Err(_) => extras().then_some(LAMP_SHADOW_SPOKES),
     })
 }
 

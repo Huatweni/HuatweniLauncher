@@ -25,6 +25,18 @@ pub fn current() -> &'static Palette {
 pub fn map(color: Rgba, p: &Palette, boot: bool) -> Rgba {
     use vd::*;
     let light = p.id == "light";
+    // The launcher's own look: its colours for good, careful and bad.
+    if p.id == "graphite" {
+        let own = match color.with_alpha(255) {
+            STATUS_DANGER | STATUS_DANGER_TEXT => Some(0xff5c7c),
+            STATUS_WARNING => Some(0xffb454),
+            STATUS_SUCCESS => Some(0x5be49b),
+            _ => None,
+        };
+        if let Some(rgb) = own {
+            return Rgba::hex(rgb).with_alpha(color.a);
+        }
+    }
     let rgb = match color.with_alpha(255) {
         SURFACE_VOID => p.bg,
         SURFACE_BASE => p.surface,

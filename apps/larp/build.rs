@@ -32,7 +32,10 @@ use std::time::SystemTime;
 #[path = "build_support/shader_output.rs"]
 mod shader_output;
 
+mod game_resources;
+
 fn main() {
+    game_resources::link();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build_support/shader_output.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

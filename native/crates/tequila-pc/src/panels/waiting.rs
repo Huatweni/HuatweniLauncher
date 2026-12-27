@@ -337,7 +337,7 @@ fn page(now: &Now, over: Spot) -> Page {
     page.more(SIZE_OF[1]);
     // (A window of its own, over whatever there is.)
     page.covers = 1.0;
-    page.words([MARGIN, 1.0], [ROOM / 2.0, 1.4], "HUATWENI'S LAUNCHER", How::of(ACCENT).em(0.8).bold());
+    page.words([MARGIN, 1.0], [ROOM / 2.0, 1.4], "HUATWENI LAUNCHER", How::of(ACCENT).em(0.8).bold());
     let mark = How::of(if over == Spot::Close { TEXT } else { QUIET }).em(1.4).at(Side::Middle);
     page.words(CLOSE[0], CLOSE[1], "\u{d7}", mark);
     page.words([MARGIN, 2.7], [ROOM, 2.4], TITLE, How::of(TEXT).em(1.6).bold());
@@ -353,6 +353,11 @@ fn page(now: &Now, over: Spot) -> Page {
         return page;
     }
     page.words([MARGIN, BAR + 0.9], [ROOM / 2.0, 1.5], format!("{} %", (part * 100.0) as u32), How::of(TEXT).bold());
+    static CAPTIONS: std::sync::LazyLock<Mutex<larp_ingame_ui::loading::Captions>> = std::sync::LazyLock::new(Default::default);
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let seconds = START.get_or_init(Instant::now).elapsed().as_secs_f64();
+    let caption = CAPTIONS.lock().unwrap_or_else(PoisonError::into_inner).update((part * 100.0) as u8, seconds);
+    page.words([MARGIN, BAR + 2.35], [ROOM, 0.95], caption, How::of(QUIET).em(0.78));
     page.words([MARGIN + ROOM / 2.0, BAR + 0.9], [ROOM / 2.0, 1.5], how_long(now.left), How::of(QUIET).at(Side::Right));
     if now.hastens {
         page.words([MARGIN, BUTTON[0][1] - 0.1], [ROOM, BUTTON[1][1] + 0.3], HASTENS, How::of(TEXT).wrap());
@@ -401,7 +406,7 @@ pub(super) fn em(window: HWND) -> f32 {
 
 fn make() -> Option<HWND> {
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (class, name) = (wide("huatweni-waiting"), wide("Huatweni's Launcher"));
+    let (class, name) = (wide("huatweni-waiting"), wide("Huatweni Launcher"));
     // SAFETY: plain creations, with texts that have an end; the window belongs to this thread.
     unsafe {
         let module = GetModuleHandleW(null());

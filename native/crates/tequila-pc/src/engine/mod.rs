@@ -118,6 +118,21 @@ pub unsafe fn finish(base: usize, info: &larp_pe::ImageInfo) {
     placement::first();
 }
 
+/// Whether something Tequila does not have is put in: all of it with `HUATWENI_EXTRAS=1`, and one thing alone where a variable of its own is set.
+fn extra(names: &[&str]) -> bool {
+    std::env::var("HUATWENI_EXTRAS").is_ok_and(|v| v.trim() == "1") || std::env::vars_os().any(|(name, value)| named(&name.to_string_lossy(), names) && !value.is_empty() && value != "0")
+}
+
+fn named(name: &str, names: &[&str]) -> bool {
+    names.iter().any(|n| name.get(..n.len()).is_some_and(|begin| begin.eq_ignore_ascii_case(n)))
+}
+
+#[test]
+fn a_variable_of_its_own_asks_for_one_extra() {
+    assert!(named("LARP_PLANT_DISTANCE", &["LARP_PLANT_"]) && named("larp_csm_reach", &["LARP_CSM_"]));
+    assert!(!named("LARP_PLAN", &["LARP_PLANT_"]) && !named("LARP_GRASS_DISTANCE", &["LARP_PLANT_", "LARP_CSM_"]));
+}
+
 /// Puts all of them in place.
 ///
 /// # Safety
@@ -150,11 +165,19 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     cutscene_bars::install(base);
     ultra::install(base);
     hair::install(base, image::BYTES);
-    sun_shadows::install(crate::title::BUILD, base);
-    far_objects::install(crate::title::BUILD, base);
+    // (Without `HUATWENI_EXTRAS=1` distances and the sun's shadows are Tequila 0.7.1's.)
+    if extra(&["LARP_CSM_"]) {
+        sun_shadows::install(crate::title::BUILD, base);
+    }
+    if extra(&["LARP_OBJECT_", "LARP_GRASS_DISTANCE"]) {
+        far_objects::install(crate::title::BUILD, base);
+    }
     // (Both ways to have finer trees change the same calls: ours, or the one that goes by `tree_quality` alone.)
-    plants::install(crate::title::BUILD, base);
-    if !plant_models::install(crate::title::BUILD, base) && !plants::reaches() {
+    let far = extra(&["LARP_PLANT_"]);
+    if far {
+        plants::install(crate::title::BUILD, base);
+    }
+    if !(far && plant_models::install(crate::title::BUILD, base)) && !plants::reaches() {
         // SAFETY: by contract.
         unsafe { tree_quality::install(crate::title::BUILD, base) }?;
     }

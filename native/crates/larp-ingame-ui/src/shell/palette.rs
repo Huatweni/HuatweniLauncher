@@ -43,9 +43,12 @@ macro_rules! theme {
 }
 
 /// `graphite` stays first: it is the default and the fallback for unknown ids. Its id is kept
-/// for old configs; it is shown as "Onyx".
+/// so that old configs get the launcher's own look; it is shown as "Huatweni". Its black and
+/// white colours from before 3.0 are the theme `onyx`.
 pub const THEMES: &[Palette] = &[
-    theme!("graphite", "Onyx", "Deep black and clean white — the default",
+    theme!("graphite", "Huatweni", "Quiet violet night",
+        0x0d0714, 0x160e20, 0x231930, 0xffffff, 0xaca2bd, 0xb07cff, 0x6d8cff, 0x0d0714, 0x34283f),
+    theme!("onyx", "Onyx", "Deep black and clean white",
         0x0b0b0d, 0x161619, 0x222227, 0xf4f4f6, 0x9c9ca6, 0xff5c8a, 0xffb36b, 0x0b0b0d, 0x34343b),
     theme!("mono", "Mono", "Pure black and white, no colour at all",
         0x080808, 0x151515, 0x232323, 0xfafafa, 0xa8a8a8, 0xffffff, 0xd1d1d1, 0x000000, 0x3c3c3c),
@@ -170,7 +173,7 @@ fn leak(s: &str) -> &'static str {
 pub fn to_theme_file(p: &Palette) -> String {
     let c = |v: u32| format!("#{v:06x}");
     format!(
-        "# Huatweni's Launcher theme\nid = {}\nname = {}\nblurb = {}\nbg = {}\nsurface = {}\nraised = {}\ntext = {}\nmuted = {}\naccent = {}\nsecondary = {}\non_accent = {}\nborder = {}\n",
+        "# Huatweni Launcher theme\nid = {}\nname = {}\nblurb = {}\nbg = {}\nsurface = {}\nraised = {}\ntext = {}\nmuted = {}\naccent = {}\nsecondary = {}\non_accent = {}\nborder = {}\n",
         p.id,
         p.name,
         p.blurb,

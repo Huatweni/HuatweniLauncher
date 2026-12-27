@@ -173,7 +173,18 @@ mod imp {
             let dpi = GetDpiForWindow(window).max(96);
             [wm::SM_CXICON, wm::SM_CXSMICON].map(|which| GetSystemMetricsForDpi(which, dpi).max(16) as u32)
         };
-        let [large, little] = icons(game, [big, small])?;
+        // The game runs in a locally generated program. The icon is linked
+        // into its companion library, which remains loaded for the whole run.
+        // SAFETY: a static module name and an integer resource ID, shared icons.
+        let embedded = unsafe {
+            use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+            let module = GetModuleHandleW(windows_sys::w!("tequila_native.dll"));
+            [big, small].map(|size| {
+                if module.is_null() { return 0; }
+                wm::LoadImageW(module, 101usize as *const u16, wm::IMAGE_ICON, size as i32, size as i32, wm::LR_SHARED) as isize
+            })
+        };
+        let [large, little] = if embedded.contains(&0) { icons(game, [big, small])? } else { embedded };
         // SAFETY: icons that are never destroyed. Posted, not sent: the engine's thread has the window and may be at work.
         unsafe {
             wm::PostMessageW(window, wm::WM_SETICON, wm::ICON_BIG as WPARAM, large);

@@ -408,6 +408,9 @@ fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|i| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t).round() as u8)
 }
 
+#[path = "../../../../native/crates/larp-ingame-ui/src/loading.rs"]
+mod loading;
+
 mod gdi {
     use super::{CHOICE, ENDED, HOVER, Look, Progress, Rgb, Theme, cats, lines, lock, mix};
     use std::sync::OnceLock;
@@ -586,7 +589,7 @@ mod gdi {
             fill(dc, &RECT { bottom: scaled(3), ..*client }, theme.accent);
             SetBkMode(dc, TRANSPARENT as i32);
             text(dc, look.title, [MARGIN, 18, right, 48], (22, true), theme.fg, DT_LEFT);
-            text(dc, "Huatweni's Launcher", [MARGIN, 18, right, 48], (13, true), theme.accent, DT_RIGHT);
+            text(dc, "Huatweni Launcher", [MARGIN, 18, right, 48], (13, true), theme.accent, DT_RIGHT);
             text(dc, &step, [MARGIN, 56, right, 78], (15, false), theme.fg, DT_LEFT);
             let bar = rect([MARGIN, BAR[0], right, BAR[1]]);
             let radius = (bar.bottom - bar.top) / 2;
@@ -598,9 +601,16 @@ mod gdi {
             });
             walk(dc, &bar, full as f32 / width.max(1) as f32, if p.finished { 0.0 } else { steps(now) }, if p.finished { 1.0 } else { 0.0 });
             text(dc, &count, [MARGIN, 146, right, 168], (15, false), theme.fg, DT_LEFT);
-            text(dc, &doing, [MARGIN, 168, right, 188], (13, false), theme.fg, DT_LEFT);
-            text(dc, look.about, [MARGIN, 200, right, 220], (13, false), theme.muted, DT_LEFT);
-            text(dc, look.play_about, [MARGIN, 220, right, 240], (13, false), theme.muted, DT_LEFT);
+            static CAPTIONS: std::sync::LazyLock<super::Mutex<super::loading::Captions>> = std::sync::LazyLock::new(Default::default);
+            static START: OnceLock<Instant> = OnceLock::new();
+            if p.total > 0 && !p.finished {
+                let elapsed = now.saturating_duration_since(*START.get_or_init(|| now)).as_secs_f64();
+                let line = lock(&CAPTIONS).update(p.percent().min(100) as u8, elapsed);
+                text(dc, line, [MARGIN, 166, right, 184], (13, false), theme.fg, DT_LEFT);
+            }
+            text(dc, &doing, [MARGIN, 185, right, 203], (13, false), theme.muted, DT_LEFT);
+            text(dc, look.about, [MARGIN, 204, right, 223], (13, false), theme.muted, DT_LEFT);
+            text(dc, look.play_about, [MARGIN, 224, right, 244], (13, false), theme.muted, DT_LEFT);
             let [play, quit] = buttons(look);
             let corner = scaled(8);
             let ground = if hover == 1 { mix(theme.accent, theme.fg, 0.25) } else { theme.accent };
@@ -701,7 +711,7 @@ mod gdi {
             AdjustWindowRect(&mut r, style, 0);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
-            let (none, title) = (std::ptr::null_mut(), wide("Huatweni's Launcher"));
+            let (none, title) = (std::ptr::null_mut(), wide("Huatweni Launcher"));
             let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, x.max(0), y.max(0), w, h, none, none, instance, std::ptr::null());
             if hwnd.is_null() {
                 println!("native         the window could not be made ({}): it goes on without", std::io::Error::last_os_error());
