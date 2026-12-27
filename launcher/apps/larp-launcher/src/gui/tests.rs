@@ -1697,6 +1697,10 @@ fn the_controls_strip_buttons_never_overlap() -> Result<()> {
 
 #[test]
 fn the_performance_page_reads_the_last_session_and_saves_a_report() -> Result<()> {
+    performance_picture(smoke::SPEC, std::env::var_os("LARP_PERF_SHOT").map(PathBuf::from))
+}
+
+pub(super) fn performance_picture(spec: OutputSpec, out: Option<PathBuf>) -> Result<()> {
     use super::performance::{PERF_PAGE, PERF_SAVE};
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
@@ -1725,7 +1729,8 @@ fn the_performance_page_reads_the_last_session_and_saves_a_report() -> Result<()
         frame(&mut a)?;
         std::thread::sleep(std::time::Duration::from_millis(16));
     }
-    if let Some(dir) = std::env::var_os("LARP_PERF_SHOT") {
+    if let Some(dir) = out {
+        a.paint(spec)?;
         larp_ui::soft::write_png(&a.software(), &Path::new(&dir).join("performance.png"))?;
     }
     let Action::Open(path) = click(&mut a, PERF_SAVE)? else {
@@ -2036,13 +2041,24 @@ fn the_windows_own_buttons_answer_on_every_screen() -> Result<()> {
 /// The screens the smoke run cannot reach, drawn once. `LARP_SHOTS` names a folder for them.
 #[test]
 fn pictures_of_the_other_screens() -> Result<()> {
+    other_screens(smoke::SPEC, std::env::var_os("LARP_SHOTS").map(PathBuf::from))
+}
+
+pub(super) fn other_screens(spec: OutputSpec, out: Option<PathBuf>) -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
-    let out = std::env::var_os("LARP_SHOTS").map(PathBuf::from);
-    let shot = |a: &mut AppState, name: &str| -> Result<()> {
-        frame(a)?;
+    #[cfg(windows)]
+    let mut surface = out.as_ref().map(|_| crate::window::Surface::new(true)).transpose()?;
+    #[allow(unused_mut)]
+    let mut shot = |a: &mut AppState, name: &str| -> Result<()> {
+        a.paint(spec)?;
+        a.soft_publish();
         if let Some(out) = &out {
-            larp_ui::soft::write_png(&a.software(), &out.join(format!("{name}.png")))?;
+            #[cfg(windows)]
+            let img = surface.as_mut().unwrap().draw(a, true)?.context("missing preview")?;
+            #[cfg(not(windows))]
+            let img = a.software();
+            larp_ui::soft::write_png(&img, &out.join(format!("{name}.png")))?;
         }
         Ok(())
     };
@@ -2053,6 +2069,10 @@ fn pictures_of_the_other_screens() -> Result<()> {
     settings_tab(&mut a, 3)?;
     a.hk_load();
     shot(&mut a, "keys")?;
+    a.goto(Page::Snapshots);
+    shot(&mut a, "history")?;
+    a.goto(Page::Overlay);
+    shot(&mut a, "overlay")?;
     a.goto(Page::Changelog);
     shot(&mut a, "changelog")?;
     a.goto(Page::Shader);
@@ -2070,8 +2090,82 @@ fn pictures_of_the_other_screens() -> Result<()> {
     a.cfg.ui.ui_theme = "light".into();
     shot(&mut a, "light")?;
     a.cfg.ui.ui_theme = "graphite".into();
+    if out.is_some() {
+        a.open_update_panel("3.1.0".into());
+        shot(&mut a, "update")?;
+        a.update_panel = None;
+        a.backdrop_theme.clear();
+    }
     let _keep = launch(&mut a);
     write_logs(d.path(), "prewarm-progress.json", r#"{"phase":"compiling_shaders","done":37,"total":100,"message":"Pipelines"}"#)?;
     poll_now(&mut a)?;
     shot(&mut a, "starting")
+}
+
+#[test]
+fn centred_sidebar_margins() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    for spec in smoke::PREVIEW_SIZES {
+        a.paint(spec)?;
+        a.soft_publish();
+        let scale = paint::canvas(spec.width, spec.height).0;
+        let width = ((shell::SIDEBAR_W - 4.) * scale).round();
+        for id in (0..MAIN_TABS.len()).map(|i| NAV + i as u32).chain([VERSION_BTN]) {
+            let r = a.hits.iter().find(|h| h.node == id).context("sidebar control")?.rect;
+            let right = width - r.right();
+            assert!((r.x - right).abs() <= 1., "node {id}: margins {} and {right}", r.x);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn centred_button_ink() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    for spec in smoke::PREVIEW_SIZES {
+        a.paint(spec)?;
+        let scale = paint::canvas(spec.width, spec.height).0;
+        let mut packet = std::mem::take(&mut a.packet);
+        packet.reset(spec, 1);
+        let mut text = a.text.take().unwrap();
+        let mut p = Painter::new(&mut packet, &mut text);
+        p.s = scale;
+        p.begin_slot(SLOT_MIDDLE);
+        let mut buttons = Vec::new();
+        // Symmetric capitals make the ink box independent of optical side bearings.
+        for (i, h) in [36., 44., 60.].into_iter().enumerate() {
+            let r = Rect::new(120., 100. + i as f32 * 90., 180., h);
+            a.btn(&mut p, 900 + i as u32, r, "HIH", kit::Tone::Secondary);
+            // The raised face excludes the shadow below it. Ask the same drawing
+            // routine for its resting geometry on a separate, unlabelled control.
+            let face = a.btn_body(&mut p, 950 + i as u32, Rect::new(340., r.y, r.w, h), kit::Tone::Secondary);
+            buttons.push(p.px(Rect::new(r.x, face.y, face.w, face.h)));
+        }
+        assert!(p.error().is_none());
+        packet.finish();
+        packet.require_atlas(text.atlas());
+        a.packet = packet;
+        a.text = Some(text);
+        let img = a.software();
+        for r in buttons {
+            let (mut l, mut t, mut right, mut b) = (img.width, img.height, 0, 0);
+            for y in r.y as u32..r.bottom() as u32 {
+                for x in r.x as u32..r.right() as u32 {
+                    if img.rgba[((y * img.width + x) * 4) as usize] >= 150 {
+                        l = l.min(x);
+                        t = t.min(y);
+                        right = right.max(x + 1);
+                        b = b.max(y + 1);
+                    }
+                }
+            }
+            assert!(right > l && b > t, "missing button label");
+            let dx = ((l + right) as f32 - r.x - r.right()) / 2.;
+            let dy = ((t + b) as f32 - r.y - r.bottom()) / 2.;
+            assert!(dx.abs() <= 1. && dy.abs() <= 1., "{r:?} offset {dx}, {dy}");
+        }
+    }
+    Ok(())
 }

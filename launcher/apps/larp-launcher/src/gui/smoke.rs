@@ -106,6 +106,10 @@ fn smoke(source: &Path, out: &Path) -> Result<String> {
     } else {
         SPEC
     };
+    smoke_at(source, out, spec)
+}
+
+fn smoke_at(source: &Path, out: &Path, spec: OutputSpec) -> Result<String> {
     let temp = tempfile::tempdir_in(out)?;
     let root = temp.path();
     let art = std::env::var_os("LARP_SMOKE_ART")
@@ -461,4 +465,59 @@ fn idle_title_fixture() {
     if std::env::var_os("LARP_IDLE_FIXTURE").is_some() {
         std::io::stdin().read_line(&mut String::new()).unwrap();
     }
+}
+
+#[cfg(test)]
+pub(super) const PREVIEW_SIZES: [OutputSpec; 3] = [
+    OutputSpec::new(1024, 704, 1),
+    SPEC,
+    OutputSpec::new(2560, 1440, 1),
+];
+
+#[cfg(test)]
+pub(super) fn preview_folder(spec: OutputSpec) -> Result<PathBuf> {
+    let root = std::env::var_os("LARP_SMOKE_FRAMES").context("Set LARP_SMOKE_FRAMES")?;
+    let out = PathBuf::from(root).join(format!("{}x{}", spec.width, spec.height));
+    fs::create_dir_all(&out)?;
+    Ok(out)
+}
+
+#[test]
+#[ignore = "explicit off-screen export"]
+fn preview_boot_frames() -> Result<()> {
+    let times = std::env::var("LARP_BOOT_MS").unwrap_or_else(|_| "0,520,2100,4000".into());
+    let dir = tempfile::tempdir()?;
+    let mut a = fixture(dir.path(), None, dir.path().join("art"))?;
+    a.cfg.ui.reduce_motion = false;
+    a.cfg.ui.intro_sound = "off".into();
+    for spec in PREVIEW_SIZES {
+        #[cfg(windows)]
+        let mut surface = crate::window::Surface::new(true)?;
+        let out = preview_folder(spec)?;
+        for time in times.split(',') {
+            let ms: u64 = time.trim().parse()?;
+            ensure!(ms <= 60000, "Preview times must be between 0 and 60000 ms");
+            a.splash = Some(super::splash::Splash::started_ago(ms));
+            a.paint(spec)?;
+            #[cfg(windows)]
+            let img = surface.draw(&mut a, true)?.context("missing boot frame")?;
+            #[cfg(not(windows))]
+            let img = a.software();
+            larp_ui::soft::write_png(&img, &out.join(format!("boot-{ms:05}.png")))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit off-screen export"]
+fn preview_all_pages() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for spec in PREVIEW_SIZES {
+        let out = preview_folder(spec)?;
+        smoke_at(dir.path(), &out, spec)?;
+        super::tests::other_screens(spec, Some(out.clone()))?;
+        super::tests::performance_picture(spec, Some(out))?;
+    }
+    Ok(())
 }

@@ -9,19 +9,19 @@ use sha2::{Digest, Sha256};
 const GOLDENS_1080P: [(Scene, &str); 4] = [
     (
         Scene::LauncherHome,
-        "11a346d671d6e57eb3799332fb590b9b9914e1241af3ffdf9b7458baf1ffc737",
+        "9143caa1c818dc5c8c8cce1c0b789e96f13ca146c953019362f255a22d853c4c",
     ),
     (
         Scene::LauncherGraphics,
-        "80f53a74f8d35056a2bb57657568c6cc90b3d947e0e5426c68afa2511f354e71",
+        "f6a2828459948b0005524e6ce71fac12600baaf69106b0b2cb2ff931a7639438",
     ),
     (
         Scene::IngameQuicksheetHud,
-        "6243938c17cd60908523af749642b8a77670c5df877031cc84bad3703dc4f99c",
+        "cb71cb3eae6496c7a6dc3eb7dcd86493d0d2047932b230b1c0c2c190ab256f9d",
     ),
     (
         Scene::IngameCompactHud,
-        "5851e1e30538cbebe7153ad471b1ba7cb991ca52fae6dde6421b7b2c1dd9d72d",
+        "0bcf72ab741ed241d64407ce706b608fc970df2a9144452ceb5c3d31242db42a",
     ),
 ];
 

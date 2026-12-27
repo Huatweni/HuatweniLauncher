@@ -49,26 +49,24 @@ impl AppState {
         let installed = sub == 1;
         let x = area.x;
         let right = x + area.w;
-        self.heading(
-            p,
+        p.text_left_mid(
+            if installed { "Installed mods" } else { "Mod catalog" },
             x,
-            area.y + 22.0,
-            if installed {
-                "Installed mods"
-            } else {
-                "Mod catalog"
-            },
+            area.y + 16.,
+            kit::tok(Size::Title),
+            kit::ink(Ink::Main),
+            false,
         );
         let note = if installed {
             "Only catalog installs can be changed here. Local files stay under your control."
         } else {
             "Third-party code runs on Play. Install only mods you trust. Both scripts require VISE."
         };
-        self.text(p, note, x, area.y + 52.0, Size::Body, Ink::Dim);
+        p.text_left_mid(note, x, area.y + 44., kit::tok(Size::Body), kit::ink(Ink::Dim), false);
         self.btn(
             p,
             REFRESH,
-            Rect::new(right - 140.0, area.y + 6.0, 140.0, 40.0),
+            Rect::new(right - 140.0, area.y + 10.0, 140.0, 40.0),
             "Refresh",
             Tone::Secondary,
         );
@@ -83,14 +81,7 @@ impl AppState {
         }
         let page = if installed { self.mods.page } else { 0 };
         if rows.is_empty() {
-            self.text(
-                p,
-                "No mods installed",
-                x,
-                area.y + 122.0,
-                Size::H,
-                Ink::Mute,
-            );
+            p.text_left_mid("No mods installed", x, area.y + 122., kit::tok(Size::H), kit::ink(Ink::Mute), false);
         }
         for (j, &i) in rows.iter().skip(page * PAGE).take(PAGE).enumerate() {
             let y = area.y + 84.0 + j as f32 * 120.0;
@@ -99,58 +90,55 @@ impl AppState {
             self.card(p, r, active);
             if i == OURS_ROW {
                 let on = self.mods.menu == Menu::On;
-                self.text(p, "Huatweni's Menu", x + 24.0, y + 43.0, Size::H, Ink::Main);
-                self.text(p, "Menu  (F4)", x + 24.0, y + 78.0, Size::Body, Ink::Dim);
+                p.text_left_mid("Huatweni's Menu", x + 24.0, y + 35., kit::tok(Size::H), kit::ink(Ink::Main), false);
+                p.text_left_mid("Menu  (F4)", x + 24.0, y + 71., kit::tok(Size::Body), kit::ink(Ink::Dim), false);
                 self.switch(p, OURS, x + 202.0, y + 59.0, on);
-                self.text(
-                    p,
+                p.text_right_mid(
                     if self.mods.clash {
                         "VISE menu is also on. Turn one off"
                     } else {
                         "Included with the launcher"
                     },
-                    right - 300.0,
-                    y + 52.0,
-                    Size::Body,
-                    if self.mods.clash { Ink::Accent } else { Ink::Mute },
+                    right - 24.,
+                    y + 53.,
+                    kit::tok(Size::Body),
+                    kit::ink(if self.mods.clash { Ink::Accent } else { Ink::Mute }),
+                    false,
                 );
                 continue;
             }
             let Some(item) = CATALOG.get(i) else {
-                let name =
-                    super::paint::fit(p, &self.mods.files[i - CATALOG.len()], area.w - 200.0, 17.0);
-                self.text(p, &name, x + 24.0, y + 58.0, Size::Body, Ink::Main);
-                self.text(
-                    p,
+                let name = super::paint::fit(p, &self.mods.files[i - CATALOG.len()], area.w - 200.0, 17.0);
+                p.text_left_mid(&name, x + 24.0, y + 53., kit::tok(Size::Body), kit::ink(Ink::Main), false);
+                p.text_right_mid(
                     "Local file",
-                    right - 132.0,
-                    y + 58.0,
-                    Size::Small,
-                    Ink::Mute,
+                    right - 24.,
+                    y + 53.,
+                    kit::tok(Size::Small),
+                    kit::ink(Ink::Mute),
+                    false,
                 );
                 continue;
             };
-            self.text(p, item.name, x + 24.0, y + 43.0, Size::H, Ink::Main);
-            if i == 0 && !active && matches!(self.mods.states[i], State::Enabled | State::Disabled)
-            {
-                self.text(
-                    p,
+            p.text_left_mid(item.name, x + 24.0, y + 35., kit::tok(Size::H), kit::ink(Ink::Main), false);
+            if i == 0 && !active && matches!(self.mods.states[i], State::Enabled | State::Disabled) {
+                p.text_left_mid(
                     "VISE menu  (F4)",
                     x + 24.0,
-                    y + 78.0,
-                    Size::Body,
-                    Ink::Dim,
+                    y + 71.,
+                    kit::tok(Size::Body),
+                    kit::ink(Ink::Dim),
+                    false,
                 );
                 self.switch(p, BASE + 3, x + 202.0, y + 59.0, self.mods.vise_menu);
             } else {
-                self.text(p, item.detail, x + 24.0, y + 74.0, Size::Body, Ink::Dim);
+                p.text_left_mid(item.detail, x + 24.0, y + 71., kit::tok(Size::Body), kit::ink(Ink::Dim), false);
             }
             let id = BASE + 4 * i as u32;
             let action = Rect::new(right - 174.0, y + 32.0, 150.0, 42.0);
             if active {
                 let t = self.mods.progress.load(Ordering::Relaxed);
-                self.text(
-                    p,
+                p.text_left_mid(
                     match t {
                         0..=10 if self.mods.states[i] == State::Available => "Downloading",
                         0..=10 => "Preparing files",
@@ -158,9 +146,10 @@ impl AppState {
                         _ => "Applying changes",
                     },
                     right - 282.0,
-                    y + 35.0,
-                    Size::Small,
-                    Ink::Accent,
+                    y + 35.,
+                    kit::tok(Size::Small),
+                    kit::ink(Ink::Accent),
+                    false,
                 );
                 self.progress(
                     p,
@@ -172,19 +161,20 @@ impl AppState {
             let state = self.mods.states[i];
             match state {
                 State::Available => self.btn_on(p, id, action, "Install", Tone::Main, SURFACE),
-                State::External => self.text(
-                    p,
-                    "Local installation",
-                    right - 185.0,
-                    y + 52.0,
-                    Size::Body,
-                    Ink::Mute,
-                ),
+                State::External => {
+                    p.text_right_mid(
+                        "Local installation",
+                        right - 24.,
+                        y + 53.,
+                        kit::tok(Size::Body),
+                        kit::ink(Ink::Mute),
+                        false,
+                    );
+                }
                 State::Enabled | State::Disabled => {
                     let on = state == State::Enabled;
                     let waiting = i != 0 && self.mods.states[0] != State::Enabled;
-                    self.text(
-                        p,
+                    p.text_left_mid(
                         if !on {
                             "Disabled"
                         } else if waiting {
@@ -193,9 +183,10 @@ impl AppState {
                             "Enabled"
                         },
                         right - 366.0,
-                        y + 58.0,
-                        Size::Body,
-                        if on && !waiting { Ink::Ok } else { Ink::Dim },
+                        y + 53.,
+                        kit::tok(Size::Body),
+                        kit::ink(if on && !waiting { Ink::Ok } else { Ink::Dim }),
+                        false,
                     );
                     self.switch(p, id + 1, right - 246.0, y + 41.0, on);
                     let confirm = self.mods.confirm == Some(i);
@@ -215,13 +206,13 @@ impl AppState {
             }
         }
         if rows.len() > PAGE {
-            self.text(
-                p,
+            p.text_left_mid(
                 &format!("{} / {}", page + 1, rows.len().div_ceil(PAGE)),
                 x,
-                area.y + 586.0,
-                Size::Body,
-                Ink::Dim,
+                area.y + 580.,
+                kit::tok(Size::Body),
+                kit::ink(Ink::Dim),
+                false,
             );
             if page > 0 {
                 self.btn(
@@ -294,9 +285,7 @@ impl AppState {
                 progress.store(0, Ordering::Relaxed);
                 let ours_was_on = self.mods.menu == Menu::On;
                 self.mods.worker = Some(std::thread::spawn(move || {
-                    catalog::change(&root, i, op, http.as_ref(), |n| {
-                        progress.store(n, Ordering::Relaxed)
-                    })?;
+                    catalog::change(&root, i, op, http.as_ref(), |n| progress.store(n, Ordering::Relaxed))?;
                     if ours_was_on && catalog::menu_state(&root) == Menu::Off {
                         return Ok("VISE menu enabled. Huatweni's Menu switched off".into());
                     }

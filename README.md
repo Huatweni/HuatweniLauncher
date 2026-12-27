@@ -2,24 +2,24 @@
 
 Huatweni Launcher combines **LMB (larp-more-better)**, **VODKA** and the native renderer of **Tequila** in one Windows port. Pick a quality preset, check your system and launch from one window. The installer includes the launcher, engines and runtime support files, plus Huatweni's Menu. Bring your own legally obtained Xbox Series GDK game files.
 
-[Download the Windows installer](https://github.com/Huatweni/HuatweniLauncher/releases/tag/v3.0.0) | [Release history](https://github.com/Huatweni/HuatweniLauncher/releases) | [Credits](CREDITS.md)
+[Download the Windows installer](https://github.com/Huatweni/HuatweniLauncher/releases/tag/v3.0.1) | [Release history](https://github.com/Huatweni/HuatweniLauncher/releases) | [Credits](CREDITS.md)
 
-## Updating from 2.2.1 or older
+## Updating from 3.0.0 or older
 
 Close the game, open the version menu at the bottom left and choose **Check for updates**. If your update feed is disabled, run the installer over your existing folder. Back up your settings and mods first.
 
-Settings, saves, logs and shader caches now live together in **%APPDATA%\HuatweniLauncher**. The first start copies what you have; nothing old is deleted. To keep everything beside the launcher instead, put an empty file called **portable.txt** next to it.
+Settings, saves, logs and shader caches now live together in **%APPDATA%\HuatweniLauncher**. When you update from 2.2.1 or older, the launcher copies your files on first start and leaves the originals in place. To keep everything beside the launcher instead, put an empty file called **portable.txt** next to it.
 
-Version 3.0.0 brings a new look, a new name, the native renderer as a regular part of the release, both renderers set up as in Tequila 0.7.1, a faster Classic on NVIDIA cards, and a better first person view and screenshots in Classic.
+Version 3.0.1 brings sharper launcher text, a new opening animation and a matching look for the in-game menu and FPS counter.
 
 ## Install and play
 
-1. On 64-bit Windows with a DirectX 12 GPU, download **Huatweni-Launcher-Setup-3.0.0.exe** and **SHA256SUMS**. Run the command below in PowerShell in your download folder. Check that the hash matches the installer entry before opening it.
+1. On 64-bit Windows with a DirectX 12 GPU, download **Huatweni-Launcher-Setup-3.0.1.exe** and **SHA256SUMS**. Run the command below in PowerShell in your download folder. Check that the hash matches the installer entry before opening it.
 2. Run setup. Choose a writable folder separate from your game files. If setup misses your game, browse to the folder containing `MicrosoftGame.config`.
 3. Open **Huatweni Launcher** and click **Play**. To compile shaders first, use the arrow beside Play. Two cats mark progress on the centered bar. The first run can take longer while caches fill.
 
 ~~~powershell
-Get-FileHash .\Huatweni-Launcher-Setup-3.0.0.exe -Algorithm SHA256
+Get-FileHash .\Huatweni-Launcher-Setup-3.0.1.exe -Algorithm SHA256
 ~~~
 
 For an upgrade, close the game and launcher, back up your installation and select the existing launcher folder in setup. Setup keeps your configuration and creates a backup under **settings-backup**. Click the version at the bottom left for updates, release notes and older versions. Keep your backup if you plan to downgrade.

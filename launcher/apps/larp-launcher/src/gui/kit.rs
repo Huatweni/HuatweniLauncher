@@ -63,19 +63,28 @@ pub(crate) enum Ink {
     Bad,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Dir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Check {
     Ok,
     Warn,
     Bad,
-    Pending,
 }
 
+/// The type scale: Inter, SemiBold for names, buttons and what is chosen, Regular for help.
+/// Sizes in use: 24, 20, 17, 15, 14 and 13. Labels are centred with `Painter::text_mid` and its
+/// two sisters, never with a baseline typed by hand.
 pub(crate) fn tok(size: Size) -> TypeToken {
     let (size, semibold) = match size {
-        Size::Title => (23., true),
+        Size::Title => (24., true),
         Size::H => (17., true),
         Size::Body => (14.5, false),
-        Size::Small => (12., false),
+        Size::Small => (13., false),
     };
     TypeToken {
         size,
@@ -84,9 +93,8 @@ pub(crate) fn tok(size: Size) -> TypeToken {
     }
 }
 pub(crate) fn bold(size: f32) -> TypeToken {
-    // The wide lettering takes more room than its height says.
     TypeToken {
-        size: size * 0.94,
+        size,
         line: size * 1.4,
         semibold: true,
     }
@@ -102,13 +110,31 @@ pub(crate) fn ink(i: Ink) -> Rgba {
         Ink::Bad => BAD,
     }
 }
+/// A thin arrow head centred on `(cx, cy)`, pointing along `dir`. `half` is half its long side.
+pub(crate) fn chevron(p: &mut Painter, cx: f32, cy: f32, half: f32, dir: Dir, w: f32, c: Rgba) {
+    let d = half * 0.5;
+    let at = |along: f32, across: f32| match dir {
+        Dir::Left => [cx - along, cy + across],
+        Dir::Right => [cx + along, cy + across],
+        Dir::Up => [cx + across, cy - along],
+        Dir::Down => [cx + across, cy + along],
+    };
+    lines(p, &[at(-d, -half), at(d, 0.), at(-d, half)], w, c);
+}
+/// A line through `points`, its joints round.
+pub(crate) fn lines(p: &mut Painter, points: &[[f32; 2]], w: f32, c: Rgba) {
+    for ab in points.windows(2) {
+        p.segment(ab[0], ab[1], w, c);
+    }
+}
 /// Cut `s` with an ellipsis so it fits `w`.
 pub(crate) fn clip_text(p: &mut Painter, s: &str, w: f32, token: TypeToken) -> String {
     if p.measure(s, token, false) <= w {
         return s.to_string();
     }
+    let room = w - p.measure("…", token, false);
     let mut t: String = s.chars().take(200).collect();
-    while !t.is_empty() && p.measure(&t, token, false) > w - 12. {
+    while !t.is_empty() && p.measure(&t, token, false) > room {
         t.pop();
     }
     t.push('…');
@@ -155,8 +181,10 @@ pub(crate) fn primary_fill(p: &mut Painter, r: Rect, glow: f32) {
 }
 /// An accent face over its darker base, `up` 0..1 standing.
 fn face(p: &mut Painter, r: Rect, radius: f32, up: f32, bright: bool) {
-    p.rect(r, ACCENT, radius);
-    p.rect(r, SHADE.alpha(0.45), radius);
+    // Only the foot of the base shows, so the upper corners stay clean.
+    let base = Rect::new(r.x, r.y + RISE, r.w, r.h - RISE);
+    p.rect(base, ACCENT, radius);
+    p.rect(base, SHADE.alpha(0.45), radius);
     let top = Rect::new(r.x, r.y + RISE * (1. - up), r.w, r.h - RISE);
     if bright {
         p.gradient(top, GRAD, 90., radius);
@@ -206,18 +234,34 @@ impl AppState {
     }
     pub(crate) fn btn_on(&mut self, p: &mut Painter, id: u32, r: Rect, label: &str, tone: Tone, _under: Rgba) {
         let top = self.btn_body(p, id, r, tone);
-        let size = (r.h * 0.36).clamp(12.5, 23.);
-        let token = bold(size);
+        let token = bold(match r.h {
+            h if h >= 52. => 17.,
+            h if h >= 44. => 15.,
+            _ => 14.,
+        });
         let ink = match tone {
             Tone::Primary => ON_ACCENT,
             Tone::Danger => BAD,
             _ => TEXT,
         };
-        p.heavy = tone == Tone::Primary;
-        // Little square buttons (− and +) keep most of their width for the sign.
-        let t = clip_text(p, label, r.w - (r.h * 0.7).min(r.w * 0.4), token);
-        p.text_center(&t, top.x + top.w * 0.5, top.y + top.h * 0.5 + size * 0.36, token, ink);
-        p.heavy = false;
+        let (cx, cy) = (top.x + top.w * 0.5, top.y + top.h * 0.5);
+        // Signs are drawn, so they sit in the very middle.
+        match label {
+            "+" | "−" | "-" => {
+                p.segment([cx - 5., cy], [cx + 5., cy], 1.8, ink);
+                if label == "+" {
+                    p.segment([cx, cy - 5.], [cx, cy + 5.], 1.8, ink);
+                }
+            }
+            "‹" => chevron(p, cx, cy, 5., Dir::Left, 1.8, ink),
+            "›" => chevron(p, cx, cy, 5., Dir::Right, 1.8, ink),
+            _ => {
+                p.heavy = tone == Tone::Primary;
+                let t = clip_text(p, label, r.w - (r.h * 0.7).min(r.w * 0.4), token);
+                p.text_mid(&t, cx, cy, token, ink);
+                p.heavy = false;
+            }
+        }
     }
     /// A button without its label: returns the face to draw on, which moves when it is pressed.
     pub(crate) fn btn_body(&mut self, p: &mut Painter, id: u32, r: Rect, tone: Tone) -> Rect {
@@ -239,8 +283,9 @@ impl AppState {
             Tone::Main | Tone::Secondary | Tone::Danger => {
                 let c = if tone == Tone::Danger { BAD } else { ACCENT };
                 halo(p, r2, radius, c.alpha(0.20 * h * up), 4. + 6. * h);
-                p.rect(r2, SURFACE_HI, radius);
-                p.rect(r2, SHADE.alpha(0.40), radius);
+                let base = Rect::new(r2.x, r2.y + RISE, r2.w, r2.h - RISE);
+                p.rect(base, SURFACE_HI, radius);
+                p.rect(base, SHADE.alpha(0.40), radius);
                 p.rect(top, SURFACE_HI, radius);
                 if h > 0.01 {
                     p.rect(top, c.alpha(0.10 * h), radius);
@@ -281,9 +326,12 @@ impl AppState {
             p.rect(r, SURFACE_HI.alpha(0.6 + 0.4 * h), radius);
             p.border(r, LINE, 1., radius, None);
         }
+        // Dark letters on the accent look thinner than they are.
+        p.heavy = on;
         let token = bold(13.);
         let t = clip_text(p, label, r.w - 16., token);
-        p.text_center(&t, r.x + r.w * 0.5, r.y + r.h * 0.5 + 5., token, if on { ON_ACCENT } else { TEXT });
+        p.text_mid(&t, r.x + r.w * 0.5, r.y + r.h * 0.5, token, if on { ON_ACCENT } else { TEXT });
+        p.heavy = false;
         if id != 0 {
             p.hit(id, Part::Button, r);
             self.ring(p, id, r);
@@ -321,8 +369,8 @@ impl AppState {
         }
         let knob = Rect::new(x + 3. + t * 22., y + 3., 18., 18.);
         halo(p, Rect::new(knob.x, knob.y + 1.5, 18., 18.), 9., SHADE.alpha(0.6), 4.);
-        p.rect(knob, TEXT_DIM.alpha(1. - t), 9.);
-        p.rect(knob, ON_ACCENT.alpha(t), 9.);
+        p.rect_free(knob, TEXT_DIM.alpha(1. - t), 9.);
+        p.rect_free(knob, ON_ACCENT.alpha(t), 9.);
     }
     /// `‹ value ›` whose click arrives as `id`.
     pub(crate) fn stepper(&mut self, p: &mut Painter, id: u32, r: Rect, value: &str, idx: usize, count: usize) {
@@ -348,26 +396,28 @@ impl AppState {
         }
         let cy = r.y + r.h * 0.5;
         let dim = |on: bool| if on { TEXT_DIM } else { TEXT_MUTE.alpha(0.35) };
-        p.text("‹", r.x + 14., cy + 6., bold(17.), dim(idx > 0 || count > 2), false);
-        p.text_right("›", r.right() - 14., cy + 6., bold(17.), dim(idx + 1 < count || count > 2), false);
-        let token = bold(13.5);
+        chevron(p, r.x + 16., cy, 4., Dir::Left, 1.6, dim(idx > 0 || count > 2));
+        chevron(p, r.right() - 16., cy, 4., Dir::Right, 1.6, dim(idx + 1 < count || count > 2));
+        let token = bold(14.);
         let t = clip_text(p, value, r.w - 56., token);
         let slide = self.kspring(id, 3, idx as f32, SPRING_SNAP);
         let off = (slide - idx as f32).clamp(-1., 1.) * 10.;
-        p.text_center(&t, r.x + r.w * 0.5 - off, cy + if count > 1 && count <= 12 { 3. } else { 5. }, token, TEXT);
-        if count > 1 && count <= 12 {
+        // With the dots under it the value moves up, so both together stand in the middle.
+        let dots = count > 1 && count <= 12;
+        p.text_mid(&t, r.x + r.w * 0.5 - off, if dots { cy - 4. } else { cy }, token, TEXT);
+        if dots {
             let dw = 7.;
             let gap = 3.;
             let total = count as f32 * dw + (count - 1) as f32 * gap;
             let x0 = r.x + (r.w - total) * 0.5;
             let pos = slide.clamp(0., (count - 1) as f32);
             for i in 0..count {
-                p.rect(Rect::new(x0 + i as f32 * (dw + gap), r.bottom() - 7., dw, 2.), TEXT_MUTE.alpha(0.45), 1.);
+                p.rect(Rect::new(x0 + i as f32 * (dw + gap), cy + 8., dw, 2.), TEXT_MUTE.alpha(0.45), 1.);
             }
-            p.rect(Rect::new(x0 + pos * (dw + gap), r.bottom() - 7., dw, 2.), ACCENT, 1.);
+            p.rect(Rect::new(x0 + pos * (dw + gap), cy + 8., dw, 2.), ACCENT, 1.);
         }
     }
-    /// A slider: `t` in 0..1, the value text to the right of the track.
+    /// A slider: `t` in 0..1, the value right of the track, ending 88 past it.
     pub(crate) fn slider(&mut self, p: &mut Painter, id: u32, track: Rect, t: f32, value: &str) {
         let t = (self.kspring(id, 4, t.clamp(0., 1.) * 100., SPRING_SNAP) / 100.).clamp(0., 1.);
         let h = ease(self.hover_t(id));
@@ -382,8 +432,8 @@ impl AppState {
         halo(p, Rect::new(kx - kr, cy - kr + 1.5, kr * 2., kr * 2.), kr, SHADE.alpha(0.6), 5.);
         halo(p, Rect::new(kx - kr, cy - kr, kr * 2., kr * 2.), kr, ACCENT.alpha(0.30 * h), 8.);
         let knob = Rect::new(kx - kr, cy - kr, kr * 2., kr * 2.);
-        p.rect(knob, TEXT, kr);
-        p.text(value, track.right() + 16., cy + 5., bold(13.5), TEXT, true);
+        p.rect_free(knob, TEXT, kr);
+        p.text_right_mid(value, track.right() + 88., cy, bold(14.), TEXT, true);
     }
     /// Joined choices; the selected one is raised. Clicks arrive as `base_id + i`.
     pub(crate) fn segmented(&mut self, p: &mut Painter, base_id: u32, r: Rect, items: &[&str], sel: usize) {
@@ -405,10 +455,10 @@ impl AppState {
             if !on && h > 0.01 {
                 p.rect(cell.inset(3., 3.), SURFACE_HI.alpha(0.8 * h), radius - 2.);
             }
-            let token = bold(13.5);
+            let token = bold(14.);
             let t = clip_text(p, s, w - 12., token);
             let c = if on || h > 0.5 { TEXT } else { TEXT_DIM };
-            p.text_center(&t, cell.x + w * 0.5, cell.y + cell.h * 0.5 + 4., token, c);
+            p.text_mid(&t, cell.x + w * 0.5, cell.y + cell.h * 0.5, token, c);
             p.hit(id, Part::Button, cell);
             self.ring(p, id, cell);
         }
@@ -445,7 +495,7 @@ impl AppState {
         self.ring(p, id, r);
         r2
     }
-    /// A round status mark: tick, warning, cross or a pulsing dot while checking.
+    /// A round status mark: tick, warning or cross.
     pub(crate) fn status(&mut self, p: &mut Painter, x: f32, y: f32, c: Check) {
         let r = Rect::new(x, y, 20., 20.);
         match c {
@@ -455,17 +505,13 @@ impl AppState {
             }
             Check::Warn => {
                 p.rect(r, WARN.alpha(0.18), 10.);
-                p.text_center("!", x + 10., y + 15., bold(14.), WARN);
+                p.segment([x + 10., y + 5.8], [x + 10., y + 10.8], 2., WARN);
+                p.rect_free(Rect::new(x + 8.9, y + 13., 2.2, 2.2), WARN, 1.1);
             }
             Check::Bad => {
                 p.rect(r, BAD.alpha(0.18), 10.);
                 p.segment([x + 6., y + 6.], [x + 14., y + 14.], 2., BAD);
                 p.segment([x + 14., y + 6.], [x + 6., y + 14.], 2., BAD);
-            }
-            Check::Pending => {
-                let t = (self.now() * 2.).sin() as f32 * 0.5 + 0.5;
-                self.animate = true;
-                p.rect(Rect::new(x + 6., y + 6., 8., 8.), TEXT_DIM.alpha(0.3 + 0.5 * t), 4.);
             }
         }
     }
@@ -494,7 +540,7 @@ impl AppState {
     /// The same with a small line of help under each entry that has one.
     pub(crate) fn menu_hints(&mut self, p: &mut Painter, base_id: u32, anchor: Rect, items: &[&str], hints: &[&str]) -> Rect {
         let row = if hints.iter().any(|h| !h.is_empty()) { 52. } else { 36. };
-        let w = anchor.w.max(220.);
+        let w = anchor.w.max(240.);
         let h = items.len() as f32 * row + 12.;
         let key = 0x4600_0000 + (base_id & 0x00ff_ffff);
         let open = ease(self.spring(key, 0., 100., SPRING_FOCUS) / 100.);
@@ -513,12 +559,13 @@ impl AppState {
                 p.rect(cell, ACCENT.alpha(0.16 * h), 9.);
             }
             let hint = hints.get(i).copied().unwrap_or("");
-            let y = if hint.is_empty() { cell.y + row * 0.5 + 5. } else { cell.y + 22. };
+            let cy = cell.y + row * 0.5;
             let name = clip_text(p, s, w - 36., bold(14.));
-            p.text(&name, cell.x + 12., y, bold(14.), TEXT, false);
+            let up = if hint.is_empty() { 0. } else { 9.5 };
+            p.text_left_mid(&name, cell.x + 12., cy - up, bold(14.), TEXT, false);
             if !hint.is_empty() {
                 let hint = clip_text(p, hint, w - 36., tok(Size::Small));
-                p.text(&hint, cell.x + 12., cell.y + 40., tok(Size::Small), TEXT_DIM, false);
+                p.text_left_mid(&hint, cell.x + 12., cy + 9.5, tok(Size::Small), TEXT_DIM, false);
             }
             p.hit(id, Part::Button, cell);
             self.ring(p, id, cell);

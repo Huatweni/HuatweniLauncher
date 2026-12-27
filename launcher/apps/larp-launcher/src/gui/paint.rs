@@ -43,26 +43,21 @@ const SIDE_X: f32 = 844.;
 const SIDE_W: f32 = 388.;
 
 pub(super) fn ty(size: f32) -> TypeToken {
-    // Montserrat runs wider than the face these pages were laid out for.
-    let size = size.max(16.5) * 0.86;
-    TypeToken {
-        size,
-        line: size * 1.43,
-        semibold: true,
-    }
-}
-pub(crate) fn label(p: &mut Painter, s: &str, x: f32, y: f32, size: f32, c: Rgba) {
-    p.text(s, x, y, ty(size), c, false);
+    let size = match size as u32 {
+        0..=13 => 13.,
+        14 => 14.,
+        15..=16 => 15.,
+        17..=19 => 17.,
+        20..=23 => 20.,
+        _ => 24.,
+    };
+    super::kit::bold(size)
 }
 pub(crate) fn fit(p: &mut Painter, s: &str, w: f32, size: f32) -> String {
-    let mut t = s.chars().take(150).collect::<String>();
-    if p.measure(&t, ty(size), false) > w {
-        while p.measure(&t, ty(size), false) > w - 22. && !t.is_empty() {
-            t.pop();
-        }
-        t.push('…')
-    }
-    t
+    super::kit::clip_text(p, s, w, ty(size))
+}
+pub(super) fn mid(p: &mut Painter, s: &str, x: f32, cy: f32, size: f32, c: Rgba) {
+    p.text_left_mid(s, x, cy, ty(size), c, false);
 }
 pub(crate) fn boxy(p: &mut Painter, r: Rect, c: Rgba) {
     let _ = c;
@@ -174,9 +169,8 @@ impl AppState {
         }
         for (i, name) in ["Off", "Game", "Full"].iter().enumerate() {
             let cx = x + step * (i as f32 + 0.5);
-            let w = p.measure(name, ty(12.), false);
             let c = if i != stop { SUB } else if stop == 0 { WHITE } else { DARK };
-            p.text(name, cx - w / 2., y + 20., ty(12.), c, false);
+            p.text_mid(name, cx, y + 15., ty(13.), c);
             p.hit(PRESENCE_STOP + i as u32, Part::Button, Rect::new(x + step * i as f32, y - 4., step, 38.));
         }
     }
@@ -193,11 +187,11 @@ impl AppState {
             let rec = recommended == i;
             let r = if enabled { self.live_card(p, PRESET + i as u32, r, on) } else { self.card(p, r, on); r };
             if rec {
-                label(p, "RECOMMENDED", r.x + 17., r.y + 26., 12., AMBER);
+                mid(p, "RECOMMENDED", r.x + 17., r.y + 22., 12., AMBER);
             }
             let y = r.y;
-            label(p, name, r.x + 17., y + 59., 20., WHITE);
-            p.wrap(subtitle, r.x + 17., y + 84., r.w - 30., TypeToken { size: 13., line: 18., semibold: false }, SUB);
+            mid(p, name, r.x + 17., y + 52., 20., WHITE);
+            p.wrap(subtitle, r.x + 17., y + 84., r.w - 34., TypeToken { size: 13., line: 18., semibold: false }, SUB);
         }
     }
     pub fn paint(&mut self, spec: OutputSpec) -> Result<()> {
@@ -223,7 +217,8 @@ impl AppState {
         packet.reset(spec, self.seq);
         let mut p = Painter::new(&mut packet, &mut text);
         p.s = s;
-        p.set_wide_font(true);
+        let ground = larp_settings::theme::palette(&self.cfg.ui.ui_theme).bg;
+        p.on_light = Rgba::hex(ground).relative_luminance() > 0.4;
         p.begin_slot(SLOT_MIDDLE);
         let (fw, fh) = (w as f32 / s, h as f32 / s);
         if self.splash.is_some() {
@@ -300,12 +295,12 @@ impl AppState {
                 } else {
                     CONTENT_TOP + 6.
                 };
-                let error = fit(&mut p, &error, 1186., 17.);
+                let error = fit(&mut p, &error, 1152., 15.);
                 let r = Rect::new(x + 48., top, 1184., 32.);
                 halo(&mut p, r, 10., BAD.alpha(0.35), 12.);
                 p.rect(r, ALERT, 10.);
                 p.border(r, BAD.alpha(0.6), 1., 10., None);
-                p.text_center(&error, x + 640., top + 22., ty(16.), BAD);
+                p.text_mid(&error, r.x + r.w * 0.5, r.y + r.h * 0.5, ty(16.), BAD);
             }
             if self.now() >= self.until {
                 self.until = 0.;
@@ -321,7 +316,7 @@ impl AppState {
                 p.rect(Rect::new(r.x + 16., r.y + 22., 8., 8.), ACCENT, 4.);
                 let undo = self.undo.is_some();
                 let t = fit(&mut p, &self.message.clone(), if undo { 420. } else { 530. }, 15.);
-                p.text(&t, r.x + 36., r.y + 32., super::kit::bold(15.), WHITE, false);
+                p.text_left_mid(&t, r.x + 36., r.y + r.h * 0.5, super::kit::bold(15.), WHITE, false);
                 if undo {
                     self.btn_on(
                         &mut p,
@@ -352,11 +347,11 @@ impl AppState {
         let r = Rect::new(x + 48., super::shell::CONTENT_TOP + 4., 1184., 36.);
         p.rect(r, ALERT, 10.);
         p.border(r, BAD.alpha(0.6), 1., 10., None);
-        label(
+        mid(
             p,
             "lmb.toml changed outside the launcher",
             r.x + 16.,
-            r.y + 25.,
+            r.y + r.h * 0.5,
             16.,
             BAD,
         );
@@ -384,20 +379,24 @@ impl AppState {
         for (id, text) in b.buttons.iter().rev() {
             let bw = (p.measure(text, ty(15.), false) + 28.).min(330.);
             right -= bw;
-            self.button(p, *id, Rect::new(right, r.y + 4., bw, 30.), text, false);
+            self.button(p, *id, Rect::new(right, r.y + (r.h - 30.) * 0.5, bw, 30.), text, false);
             right -= 6.;
         }
         let room = right - r.x - 24.;
         if r.h > 38. {
-            p.wrap(&b.text, r.x + 14., r.y + 25., room, ty(14.), WHITE);
+            let token = ty(14.);
+            let height = p.wrapped_height(&b.text, room, token);
+            let cy = r.y + (r.h - height + token.line) * 0.5;
+            let baseline = p.mid_baseline(token, cy);
+            p.wrap(&b.text, r.x + 14., baseline, room, token, WHITE);
             return;
         }
         let t = fit(p, &b.text, room, 15.);
-        label(
+        mid(
             p,
             &t,
             r.x + 14.,
-            r.y + r.h * 0.5 + 6.,
+            r.y + r.h * 0.5,
             15.,
             if b.alert { BAD } else { WHITE },
         );
@@ -457,7 +456,7 @@ impl AppState {
     }
     fn consent(&mut self, p: &mut Painter, r: Rect) {
         boxy(p, r, PANEL);
-        label(p, "Close Steam for me", r.x + 16., r.y + 29., 17., WHITE);
+        mid(p, "Close Steam for me", r.x + 16., r.y + r.h * 0.5, 17., WHITE);
         let on = self.close_steam;
         self.toggle(p, CONSENT, r.right() - 72., r.y + 8., on);
         p.hit(CONSENT, Part::Toggle, r);
@@ -490,7 +489,7 @@ impl AppState {
         let left = x + 96.;
         plate(p, Rect::new(x + 48., y + 70., 1184., 696.), 22., 22.);
         p.logo(Rect::new(x + 1082., y + 84., 96., 76.), 1.);
-        label(p, "HUATWENI LAUNCHER · SETUP", left, y + 113., 17., ACCENT);
+        mid(p, "HUATWENI LAUNCHER · SETUP", left, y + 104., 17., ACCENT);
         for (i, name) in SETUP_STEPS.iter().enumerate() {
             let step = i as u8 + 1;
             let r = Rect::new(left + i as f32 * 246., y + 124., 232., 38.);
@@ -499,7 +498,7 @@ impl AppState {
                 std::cmp::Ordering::Equal => WHITE,
                 std::cmp::Ordering::Greater => SUB,
             };
-            label(p, &format!("{step}  {name}"), r.x + 2., r.y + 22., 15., ink);
+            p.text_mid( &format!("{step}  {name}"), r.x + r.w * 0.5, r.y + 16., ty(15.), ink);
             let bar = Rect::new(r.x, r.bottom() - 6., r.w, 5.);
             if step <= n {
                 p.gradient(bar, GRAD, 90., 2.5);
@@ -521,12 +520,12 @@ impl AppState {
         self.button(p, BACK, Rect::new(left, y + 690., 150., 56.), back, false);
         match n {
             1 => {
-                label(p, "Choose your game", left, y + 210., 40., WHITE);
+                mid(p, "Choose your game", left, y + 201., 24., WHITE);
                 for (i, (k, v)) in self.hardware().iter().enumerate() {
                     let hx = left + i as f32 * 362.;
-                    label(p, k, hx, y + 252., 12., SUB);
+                    mid(p, k, hx, y + 245., 12., SUB);
                     let t = fit(p, v, 340., 16.);
-                    label(p, &t, hx, y + 276., 16., WHITE);
+                    mid(p, &t, hx, y + 270., 16., WHITE);
                 }
                 let current = self
                     .game
@@ -543,19 +542,21 @@ impl AppState {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    label(p, &name, r.x + 20., r.y + 28., 19., WHITE);
-                    let path = fit(p, &dir.display().to_string(), 1040., 13.);
-                    p.text(&path, r.x + 20., r.y + 52., ty(13.), SUB, false);
+                    let name = fit(p, &name, r.w - 40., 17.);
+                    mid(p, &name, r.x + 20., r.y + 22., 19., WHITE);
+                    let small = super::kit::tok(super::kit::Size::Small);
+                    let path = super::kit::clip_text(p, &dir.display().to_string(), 1040., small);
+                    p.text_left_mid(&path, r.x + 20., r.y + 44., small, SUB, false);
                 }
                 let below = y + 300. + titles.len().min(3) as f32 * 78.;
                 if titles.is_empty() {
-                    label(
-                        p,
+                    p.text_left_mid(
                         "No game found automatically. Browse to the folder that holds the game.",
                         left,
                         below + 24.,
-                        16.,
+                        super::kit::tok(super::kit::Size::Body),
                         SUB,
+                        false,
                     );
                 }
                 let by = if titles.is_empty() {
@@ -571,8 +572,9 @@ impl AppState {
                     false,
                 );
                 if let Some(dir) = current.filter(|c| !titles.contains(c)) {
-                    let t = fit(p, &format!("Selected · {}", dir.display()), 820., 15.);
-                    label(p, &t, left + 260., by + 32., 15., CYAN);
+                    let body = super::kit::tok(super::kit::Size::Body);
+                    let t = super::kit::clip_text(p, &format!("Selected · {}", dir.display()), 820., body);
+                    p.text_left_mid(&t, left + 260., by + 25., body, CYAN, false);
                 }
                 self.button(
                     p,
@@ -584,14 +586,14 @@ impl AppState {
             }
             2 => {
                 use super::kit::{Ink, Size, Tone};
-                label(p, "Bring your saves", left, y + 210., 40., WHITE);
-                self.text(
-                    p,
+                mid(p, "Bring your saves", left, y + 201., 24., WHITE);
+                p.text_left_mid(
                     "Import saves from another port, or skip this. You can also do it later under SAVES. Saves already here are backed up first.",
                     left,
-                    y + 242.,
-                    Size::Body,
-                    Ink::Dim,
+                    y + 237.,
+                    super::kit::tok(Size::Body),
+                    SUB,
+                    false,
                 );
                 let top = y + 262.;
                 let h = self.found_saves(p, left, top, 540.);
@@ -603,17 +605,18 @@ impl AppState {
                 } else {
                     (self.save_note.clone(), Ink::Ok)
                 };
-                self.text(p, &note, left + 256., by + 28., Size::Body, ink);
+                let note = super::kit::clip_text(p, &note, 264., super::kit::tok(Size::Body));
+                p.text_left_mid(&note, left + 256., by + 23., super::kit::tok(Size::Body), super::kit::ink(ink), false);
                 self.btn(p, SETUP_SKIP, Rect::new(left + 740., y + 690., 148., 56.), "Skip", Tone::Ghost);
                 self.button(p, NEXT, Rect::new(left + 904., y + 690., 184., 56.), "NEXT", false);
             }
             3 => {
-                label(p, "Pick a quality preset", left, y + 210., 40., WHITE);
+                mid(p, "Pick a quality preset", left, y + 201., 24., WHITE);
                 let gb = self
                     .hw
                     .dedicated_mib
                     .map_or("your".to_string(), readable_mib);
-                label(
+                mid(
                     p,
                     &format!(
                         "Recommended for your {gb} GPU: {}",
@@ -624,13 +627,13 @@ impl AppState {
                     18.,
                     AMBER,
                 );
-                label(
-                    p,
+                p.text_left_mid(
                     "You can change this any time on Home.",
                     left,
                     y + 290.,
-                    16.,
+                    super::kit::tok(super::kit::Size::Body),
                     SUB,
+                    false,
                 );
                 self.cards(p, left, y + 330., true);
                 self.button(
@@ -642,13 +645,13 @@ impl AppState {
                 );
             }
             _ => {
-                label(p, "Ready to explore Leonida", left, y + 210., 40., WHITE);
+                mid(p, "Ready to explore Leonida", left, y + 201., 24., WHITE);
                 let sub = fit(p, &self.subtitle(), 1000., 18.);
-                label(p, &sub, left, y + 256., 18., SUB);
+                mid(p, &sub, left, y + 256., 18., SUB);
                 if !self.steam.is_empty() && !self.installed {
                     let r = Rect::new(left, y + 300., 560., 46.);
                     boxy(p, r, PANEL);
-                    label(p, "Add to Steam", r.x + 16., r.y + 29., 17., WHITE);
+                    mid(p, "Add to Steam", r.x + 16., r.y + r.h * 0.5, 17., WHITE);
                     let on = self.first_steam;
                     self.toggle(p, STEAM, r.right() - 72., r.y + 8., on);
                     p.hit(STEAM, Part::Toggle, r);
@@ -764,17 +767,17 @@ impl AppState {
                 self.button(p, id, Rect::new(x + LIST_X + offset, top + 15., 200., 30.), title, false);
             }
         }
-        let bar = Rect::new(x + LIST_X + 14., top + 23., 4., 16.);
+        let bar = Rect::new(x + LIST_X + 10., top + 22., 4., 16.);
         p.rect(bar, ACCENT, 2.);
-        p.text(section.title(), x + LIST_X + 28., top + 37., bold(15.5), WHITE, false);
+        p.text_left_mid(section.title(), x + LIST_X + 22., top + 30., bold(17.), WHITE, false);
         // On the Expert page: how many of a group's values are not the preset's.
         let n = if self.page == Page::Expert { self.changes(section) } else { 0 };
         if n > 0 {
             let badge = format!("{n} changed");
-            let bw = p.measure(&badge, bold(12.5), false) + 20.;
-            let br = Rect::new(x + LIST_X + LIST_W - bw - 12., top + 21., bw, 22.);
+            let bw = p.measure(&badge, bold(13.), false) + 20.;
+            let br = Rect::new(x + LIST_X + LIST_W - bw - 18., top + 19., bw, 22.);
             p.rect(br, AMBER.alpha(0.18), 11.);
-            p.text_center(&badge, br.x + bw * 0.5, br.y + 16., bold(12.5), AMBER);
+            p.text_mid(&badge, br.x + bw * 0.5, br.y + br.h * 0.5, bold(13.), AMBER);
         }
     }
     fn warp(&mut self, p: &mut Painter, x: f32, top: f32) {
@@ -782,17 +785,17 @@ impl AppState {
         let r = r.inset(10., 0.);
         p.rect(r, ALERT, 12.);
         p.border(r, BAD.alpha(0.6), 1., 12., None);
-        label(
+        mid(
             p,
             "Frame Warp conflicts with frame generation",
             r.x + 16.,
-            r.y + 28.,
+            r.y + 22.,
             17.,
             BAD,
         );
         let detail = "Turn frame generation off, or allow both with the experimental bypass.";
         let d = fit(p, detail, LIST_W - 32., 14.);
-        p.text(&d, r.x + 16., r.y + 52., ty(14.), WHITE, false);
+        p.text_left_mid(&d, r.x + 16., r.y + 46., ty(14.), WHITE, false);
         self.button(
             p,
             WARP_FG_OFF,
@@ -821,8 +824,8 @@ impl AppState {
                     else { "Update needed - using Classic" };
                 format!("{state}   /   {} MiB download   /   {} GiB free needed for setup", m.size.div_ceil(1<<20), updater::native::space(root))
             }).unwrap_or_else(|| "Local build".into());
-            label(p, &info, r.x + 16., top + 66., 14., CYAN);
-            label(p, "First start takes several minutes (about 7 on a fast PC). The rest finishes after you close the game.", r.x + 16., top + 88., 14., WHITE);
+            mid(p, &info, r.x + 16., top + 66., 14., CYAN);
+            mid(p, "First start takes several minutes (about 7 on a fast PC). The rest finishes after you close the game.", r.x + 16., top + 88., 14., WHITE);
             let mut left = r.x + 16.;
             for (action, text) in self.native_buttons() {
                 let width = if action == INSTALL_NATIVE { 108. } else if action == REMOVE_NATIVE { 166. } else { 212. };
@@ -847,21 +850,21 @@ impl AppState {
             _ => 250.,
         };
         let title = super::rows::title(row);
-        let t = clip_text(p, title, words - 14., bold(14.));
-        p.text(&t, r.x + 16., r.y + 20., bold(14.), WHITE.alpha(a), false);
+        let t = clip_text(p, title, words - 14., bold(15.));
+        p.text_left_mid(&t, r.x + 16., r.y + 14., bold(15.), WHITE.alpha(a), false);
         if self.row_changed(i) {
             // Not what the preset sets.
-            let tw = p.measure(&t, bold(14.), false);
-            p.rect(Rect::new(r.x + 25. + tw, r.y + 12., 6., 6.), AMBER.alpha(a), 3.);
+            let tw = p.measure(&t, bold(15.), false);
+            p.rect(Rect::new(r.x + 25. + tw, r.y + 11., 6., 6.), AMBER.alpha(a), 3.);
         }
         let hint = clip_text(p, super::rows::hint(row), words, tok(Size::Small));
-        p.text(&hint, r.x + 16., r.y + 37., tok(Size::Small), SUB.alpha(0.86 * a), false);
+        p.text_left_mid(&hint, r.x + 16., r.y + 32., tok(Size::Small), SUB.alpha(0.86 * a), false);
         let control = Rect::new(r.right() - 238., r.y + 7., 226., 32.);
         if !enabled {
             p.hit(id, Part::Label, r);
             self.ring(p, id, r);
-            let v = clip_text(p, &self.value_label(i), 226., bold(13.5));
-            p.text_right(&v, r.right() - 20., r.y + 28., bold(13.5), SUB.alpha(a), false);
+            let v = clip_text(p, &self.value_label(i), 226., bold(14.));
+            p.text_right_mid(&v, r.right() - 12., r.y + r.h * 0.5, bold(14.), SUB.alpha(a), false);
             return;
         }
         let typing = self
@@ -899,7 +902,7 @@ impl AppState {
                     p.border(field, ACCENT, 1.5, 9., Some((ACCENT.alpha(0.3), 8.)));
                 }
                 let v = clip_text(p, &shown, 296., tok(Size::Body));
-                p.text(&v, field.x + 12., field.y + 21., tok(Size::Body), WHITE, false);
+                p.text_left_mid(&v, field.x + 12., field.y + field.h * 0.5, tok(Size::Body), WHITE, false);
                 p.hit(id, Part::Row, r);
                 p.hit(id, Part::Value, field);
             }
@@ -952,7 +955,7 @@ impl AppState {
             "Point at a setting to read what it does and what it costs. Changes save by themselves. Undo is in the message at the bottom.",
             |row| row.help,
         );
-        let title_type = super::kit::bold(18.);
+        let title_type = super::kit::bold(17.);
         let inner = SIDE_W - 40.;
         let title_h = p.wrapped_height(title, inner, title_type);
         let help_h = p.wrapped_height(help, inner, small);
@@ -972,18 +975,18 @@ impl AppState {
                 super::rows::Effect::Gain => super::kit::OK,
                 super::rows::Effect::Note => SUB,
             };
-            let w = p.measure(text, super::kit::bold(12.), false) + 20.;
+            let w = p.measure(text, super::kit::bold(13.), false) + 20.;
             if left + w > r.right() - 16. {
                 break;
             }
             let tag = Rect::new(left, line - 4., w, 24.);
             p.rect(tag, c.alpha(0.14), 12.);
             p.border(tag, c.alpha(0.5), 1., 12., None);
-            p.text_center(text, tag.x + w * 0.5, tag.y + 16.5, super::kit::bold(12.), c);
+            p.text_mid(text, tag.x + w * 0.5, tag.y + tag.h * 0.5, super::kit::bold(13.), c);
             left += w + 8.;
         }
         if row.is_some_and(|row| row.key.starts_with("hdr_")) && !self.cfg.display.hdr {
-            label(p, "Turn on HDR to change this.", r.x + 20., r.bottom() - 18., 14., AMBER);
+            mid(p, "Turn on HDR to change this.", r.x + 20., r.bottom() - 18., 14., AMBER);
         }
         if !matches!(self.page, Page::Upscaling | Page::Graphics) {
             return;
@@ -1041,14 +1044,14 @@ impl AppState {
     fn tile(&mut self, p: &mut Painter, id: u32, r: Rect, title: &str, what: &str, state: &str) -> Rect {
         use super::kit::{Size, bold, clip_text, tok};
         let r = self.live_card(p, id, r, false);
-        let mark = Rect::new(r.x + 18., r.y + 20., 4., 18.);
+        let mark = Rect::new(r.x + 8., r.y + 20., 4., 18.);
         p.rect(mark, ACCENT, 2.);
         let t = clip_text(p, title, r.w - 60., bold(17.));
-        p.text(&t, r.x + 32., r.y + 35., bold(17.), WHITE, false);
+        p.text_left_mid(&t, r.x + 18., r.y + 29., bold(17.), WHITE, false);
         p.wrap(what, r.x + 18., r.y + 62., r.w - 36., TypeToken { size: 13., line: 18., semibold: false }, SUB);
         if !state.is_empty() {
             let t = clip_text(p, state, r.w - 36., tok(Size::Small));
-            p.text(&t, r.x + 18., r.bottom() - 18., tok(Size::Small), ACCENT, false);
+            p.text_left_mid(&t, r.x + 18., r.bottom() - 23., tok(Size::Small), ACCENT, false);
         }
         r
     }
@@ -1057,7 +1060,7 @@ impl AppState {
         let at = Rect::new(r.x + 10., r.bottom() - 44., r.w - 20., 36.);
         let h = ease(self.hover_t(id));
         p.rect(at, SURFACE_HI.alpha(0.35 + 0.35 * h), 10.);
-        p.text(words, at.x + 10., at.y + 23., super::kit::bold(13.), WHITE, false);
+        p.text_left_mid(words, at.x + 10., at.y + at.h * 0.5, super::kit::bold(13.), WHITE, false);
         self.switch_draw(p, id, at.right() - 56., at.y + 6., on);
         p.hit(id, Part::Toggle, at);
         self.ring(p, id, at);
@@ -1131,7 +1134,7 @@ impl AppState {
                     } else {
                         steam
                     };
-                    p.text(note, r.x + 18., r.y + 84., super::kit::tok(super::kit::Size::Small), ACCENT, false);
+                    p.text_left_mid(note, r.x + 18., r.y + 79., super::kit::tok(super::kit::Size::Small), ACCENT, false);
                 }
                 REPORT => {
                     let on = self.include_save;
@@ -1158,7 +1161,7 @@ impl AppState {
         }
         if let Some(path) = self.last_report.clone() {
             let t = fit(p, &format!("Last report: {}", path.display()), x + 1080. - left, 15.);
-            label(p, &t, left, below + 27., 15., SUB);
+            mid(p, &t, left, below + 21., 15., SUB);
             self.button(p, REPORT_REVEAL, Rect::new(x + 1092., below, 140., 42.), "Show file", false);
         }
     }
@@ -1168,9 +1171,9 @@ impl AppState {
         let r = Rect::new(x + 48., y, 1184., 210.);
         plate(p, r, 16., 10.);
         let custom = !self.cfg.meta.cache_dir.trim().is_empty();
-        label(p, if custom { "Your folder" } else { "Default folder" }, r.x + 22., r.y + 34., 15., SUB);
+        mid(p, if custom { "Your folder" } else { "Default folder" }, r.x + 22., r.y + 28., 15., SUB);
         let t = fit(p, &dir.display().to_string(), r.w - 44., 18.);
-        label(p, &t, r.x + 22., r.y + 62., 18., WHITE);
+        mid(p, &t, r.x + 22., r.y + 56., 18., WHITE);
         let buttons = [
             (CACHE_PICK, "Choose folder…"),
             (CACHE_OPEN, "Open folder"),
@@ -1201,7 +1204,7 @@ impl AppState {
     /// SAVES: save folders found on this PC, the backups made here, and where to look.
     fn saves(&mut self, p: &mut Painter, a: Rect) {
         use super::kit::{Ink, Size, Tone};
-        self.heading(p, a.x, a.y + 38., "Save manager");
+        p.text_left_mid("Save manager", a.x, a.y + 27., super::kit::tok(Size::Title), WHITE, false);
         let kept = saves::home::home(&self.root);
         let place = if kept == self.root {
             "Your saves are kept in the launcher's own data folder.".into()
@@ -1209,8 +1212,8 @@ impl AppState {
             let folder = kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             format!(r"Your saves are kept in %APPDATA%\{folder}, safe when this folder goes.")
         };
-        let place = super::kit::clip_text(p, &place, a.w - 610., super::kit::tok(Size::Body));
-        self.text(p, &place, a.x, a.y + 62., Size::Body, Ink::Dim);
+        let place = super::kit::clip_text(p, &place, a.w - 628., super::kit::tok(Size::Body));
+        p.text_left_mid(&place, a.x, a.y + 55., super::kit::tok(Size::Body), super::kit::ink(Ink::Dim), false);
         self.btn(p, SAVE_FOLDER, Rect::new(a.right() - 612., a.y + 16., 146., 46.), "Open folder", Tone::Ghost);
         self.btn(p, SAVE_PICK, Rect::new(a.right() - 454., a.y + 16., 236., 46.), "Import from folder…", Tone::Secondary);
         self.btn(p, SAVE_BACKUP, Rect::new(a.right() - 206., a.y + 16., 206., 46.), "Back up now", Tone::Main);
@@ -1252,18 +1255,19 @@ impl AppState {
         let h = 56. + rows.len().max(1) as f32 * 54.;
         let card = Rect::new(at.x, at.y, at.w, h);
         self.card(p, card, false);
-        self.text(p, title, card.x + 22., card.y + 34., Size::H, Ink::Main);
+        p.text_left_mid(title, card.x + 22., card.y + 26., super::kit::tok(Size::H), super::kit::ink(Ink::Main), false);
         if rows.is_empty() {
-            self.text(p, empty, card.x + 22., card.y + 76., Size::Body, Ink::Dim);
+            let empty = clip_text(p, empty, card.w - 44., tok(Size::Body));
+            p.text_left_mid(&empty, card.x + 22., card.y + 77., super::kit::tok(Size::Body), super::kit::ink(Ink::Dim), false);
         }
         for (i, row) in rows.iter().enumerate() {
             let y = card.y + 50. + i as f32 * 54.;
             p.rect(Rect::new(card.x + 22., y, card.w - 44., 1.), LINE, 0.);
             let (name, detail) = row.split_once('|').unwrap_or((row, ""));
             let name = clip_text(p, name, card.w - 200., tok(Size::Body));
-            self.text(p, &name, card.x + 22., y + if detail.is_empty() { 33. } else { 24. }, Size::Body, Ink::Main);
-            self.text(p, detail, card.x + 22., y + 43., Size::Small, Ink::Dim);
-            self.btn(p, base + i as u32, Rect::new(card.right() - 152., y + 9., 130., 37.), action, Tone::Secondary);
+            p.text_left_mid(&name, card.x + 22., y + if detail.is_empty() { 27. } else { 17. }, super::kit::tok(Size::Body), super::kit::ink(Ink::Main), false);
+            p.text_left_mid(detail, card.x + 22., y + 37., super::kit::tok(Size::Small), super::kit::ink(Ink::Dim), false);
+            self.btn(p, base + i as u32, Rect::new(card.right() - 152., y + 9., 130., 36.), action, Tone::Secondary);
         }
         h
     }
@@ -1275,33 +1279,33 @@ impl AppState {
         let cells = saves::SAVE_HINTS.len() + 1;
         let card = Rect::new(x, y, w, 56. + cells.div_ceil(columns) as f32 * ROW_H);
         self.card(p, card, false);
-        self.text(p, "Where other ports keep their saves", card.x + 22., card.y + 34., Size::H, Ink::Main);
+        p.text_left_mid("Where other ports keep their saves", card.x + 22., card.y + 26., super::kit::tok(Size::H), super::kit::ink(Ink::Main), false);
         let cell_w = (card.w - 44.) / columns as f32;
         let tip = ("Hidden folder?", "Type %APPDATA% in the folder window. A port's main folder works too.");
         for (i, (port, place)) in saves::SAVE_HINTS.into_iter().chain([tip]).enumerate() {
             let cx = card.x + 22. + (i % columns) as f32 * cell_w;
             let cy = card.y + 48. + (i / columns) as f32 * ROW_H;
-            self.text(p, port, cx, cy + 16., Size::Body, Ink::Main);
+            p.text_left_mid(port, cx, cy + 11., super::kit::tok(Size::Body), super::kit::ink(Ink::Main), false);
             let place = clip_text(p, place, cell_w - 8., tok(Size::Small));
-            self.text(p, &place, cx, cy + 34., Size::Small, Ink::Dim);
+            p.text_left_mid(&place, cx, cy + 30., super::kit::tok(Size::Small), super::kit::ink(Ink::Dim), false);
         }
     }
     fn history(&mut self, p: &mut Painter, x: f32, y: f32) {
         let y = y + 96.;
         let rows: Vec<_> = self.snapshots.iter().skip(self.offset).take(PAGE_SIZE).cloned().collect();
         if rows.is_empty() {
-            label(p, "No earlier settings yet. They appear here after your first change.", x + 48., y + 34., 17., SUB);
+            mid(p, "No earlier settings yet. They appear here after your first change.", x + 48., y + 34., 17., SUB);
         }
         for (i, snap) in rows.iter().enumerate() {
             let r = Rect::new(x + 48., y + i as f32 * 74., 1184., 64.);
             plate(p, r, 14., 7.);
             if snap.pinned {
-                p.rect(Rect::new(r.x + 20., r.y + 20., 8., 8.), AMBER, 4.);
+                p.rect(Rect::new(r.x + 20., r.y + 29., 8., 8.), AMBER, 4.);
             }
             let summary = if snap.summary.is_empty() { "Settings saved" } else { snap.summary.as_str() };
             let t = fit(p, summary, 940., 16.);
-            label(p, &t, r.x + 38., r.y + 29., 16., WHITE);
-            label(p, &snap.display_time, r.x + 38., r.y + 51., 13., SUB);
+            mid(p, &t, r.x + 38., r.y + 21., 16., WHITE);
+            mid(p, &snap.display_time, r.x + 38., r.y + 43., 13., SUB);
             self.button(p, RESTORE + i as u32, Rect::new(r.right() - 158., r.y + 12., 142., 40.), "Restore", false);
         }
         let foot = y + PAGE_SIZE as f32 * 74. + 6.;
@@ -1325,15 +1329,16 @@ impl AppState {
         };
         let percent = fraction.map(|f| (f * 100.) as u8);
         let big = percent.map_or(phase.clone(), |f| format!("{f}%"));
-        p.text_center(&big, cx, r.y + 166., bold(38.), WHITE);
+        let big = clip_text(p, &big, r.w - 100., bold(24.));
+        p.text_mid(&big, cx, r.y + 154., bold(24.), WHITE);
         self.progress(p, Rect::new(r.x + 60., r.y + 190., r.w - 120., 12.), fraction.unwrap_or(-1.));
         let line = self.captions.update(percent.unwrap_or(0), self.now());
         let line = clip_text(p, line, r.w - 100., tok(Size::Small));
-        p.text_center(&line, cx, r.y + 230., tok(Size::Small), SUB);
-        p.text_center(
+        p.text_mid(&line, cx, r.y + 225., tok(Size::Small), SUB);
+        p.text_mid(
             "The launcher steps aside when the game window opens and comes back when you quit.",
             cx,
-            r.y + 284.,
+            r.y + 279.,
             tok(Size::Small),
             SUB.alpha(0.7),
         );
@@ -1353,19 +1358,19 @@ impl AppState {
         let r = Rect::new(r.x, r.y, r.w, height);
         plate(p, r, 18., 8.);
         p.border(r, BAD.alpha(0.5), 1., 18., None);
-        label(p, "The game closed unexpectedly", left, r.y + 40., 16., BAD);
+        mid(p, "The game closed unexpectedly", left, r.y + 40., 16., BAD);
         let t = fit(p, &diag.title, inner, 28.);
-        label(p, &t, left, r.y + 78., 28., WHITE);
-        label(p, &format!("Exit code {}", diag.code_hex), left, r.y + 106., 15., SUB);
+        mid(p, &t, left, r.y + 78., 28., WHITE);
+        p.text_left_mid(&format!("Exit code {}", diag.code_hex), left, r.y + 106., super::kit::tok(super::kit::Size::Body), SUB, false);
         p.wrap(&diag.summary, left, r.y + 138., inner, body, WHITE);
         let mut top = r.y + 138. + words;
         if !diag.faulting_pipelines.is_empty() {
-            label(p, "Shaders it was drawing with", left, top + 12., 15., AMBER);
+            mid(p, "Shaders it was drawing with", left, top + 12., 15., AMBER);
             let mut shown = diag.faulting_pipelines.iter().take(4).cloned().collect::<Vec<_>>().join("  ");
             if diag.faulting_pipelines.len() > 4 {
                 shown.push_str(&format!("  +{} more", diag.faulting_pipelines.len() - 4));
             }
-            p.text(&shown, left, top + 36., ty(14.), WHITE, true);
+            p.text_left_mid(&shown, left, top + 31., ty(14.), WHITE, true);
             top += shaders;
         }
         for (i, fix) in fixes.iter().enumerate() {

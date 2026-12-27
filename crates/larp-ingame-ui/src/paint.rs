@@ -1,6 +1,6 @@
 use larp_ui::hits::Part;
 use larp_ui::primitives::{Rect, SLOT_CORNER, SLOT_MIDDLE, SLOT_TOP, Shape};
-use larp_ui::theme::{Rgba, TypeToken, ty, vd};
+use larp_ui::theme::{Rgba, TypeToken, vd};
 use larp_ui::views::Painter;
 
 use crate::achievements::{
@@ -13,6 +13,7 @@ use crate::extra::Extras;
 use crate::host::{DisplayInfo, ScreenshotNotice, ToastKind};
 use crate::input::Device;
 use crate::line::Line;
+use crate::look::{self, ty};
 use crate::prewarm::{self, PrewarmLook, PrewarmView};
 use crate::restart::PendingSet;
 use crate::settings::{Control, HEAD_H, ROW_H, RowRef, Rows, SETTING_COUNT, SettingId, Settings, Tab, When, row_disabled_reason};
@@ -21,10 +22,12 @@ use crate::telemetry::{FgHealth, PerfStats, PerfStatus, SPARK_FRAMES, VRAM_PARTS
 
 pub const ACH_ROW_H: f32 = 64.0;
 pub const HUD_MARGIN: f32 = 28.0;
-pub const HUD_COMPACT_H: f32 = 48.0;
+pub const HUD_COMPACT_H: f32 = 54.0;
 pub const HUD_EXPANDED_W: f32 = 340.0;
 /// The detailed HUD at its tallest (every VRAM line); fewer lines make it shorter.
-pub const HUD_EXPANDED_H: f32 = 324.0 + 16.0 * VRAM_PARTS as f32;
+pub const HUD_EXPANDED_H: f32 = 342.0 + PART_H * VRAM_PARTS as f32;
+/// One line of what holds the video memory.
+const PART_H: f32 = 18.0;
 pub const SPARK_MS_RANGE: f32 = 25.0;
 pub const VRAM_AMBER: f32 = 0.85;
 pub const VRAM_CORAL: f32 = 0.93;
@@ -41,11 +44,6 @@ const BUTTON_H: f32 = 34.0;
 const BUTTON_W: f32 = 118.0;
 pub const FULL_MENU_LABEL: &str = "Full Menu";
 pub const EXIT_GAME_LABEL: &str = "Exit Game";
-const FOOTER_TYPE: TypeToken = TypeToken {
-    size: 13.0,
-    line: 20.0,
-    semibold: true,
-};
 const PILL_PLATE: f32 = 0.9;
 const PILL_TINT: f32 = 0.063;
 /// The window at its largest, and the least room left around it.
@@ -231,8 +229,6 @@ pub fn overlay_with(
     extras: &Extras,
 ) {
     p.set_screen_origin();
-    // Names, buttons and figures in the lettering of the logo, as in the launcher.
-    p.set_wide_font(true);
     let fw = p.full_w();
     let boot = v.prewarm.filter(|w| w.look == PrewarmLook::Boot && w.level > VISIBLE);
     let banner = v.prewarm.filter(|w| w.look == PrewarmLook::Banner && w.level > VISIBLE);
@@ -270,14 +266,7 @@ pub fn overlay_with(
             achievement_toast(p, v, notice, lane, 0.0, other_top);
         }
     }
-    p.set_wide_font(false);
     p.set_opacity(1.0);
-}
-
-fn sheen_line(p: &mut Painter, r: Rect, strength: f32) {
-    let edge = faded(WHITE, 0.0);
-    let mid = faded(WHITE, strength);
-    p.gradient(Rect::new(r.x, r.y, r.w, 1.0), [edge, mid, edge], 90.0, 0.0);
 }
 
 fn sheet(p: &mut Painter, v: &View, achievements: Option<&AchievementsSnapshot>, extras: &Extras) {
@@ -293,15 +282,13 @@ fn sheet(p: &mut Painter, v: &View, achievements: Option<&AchievementsSnapshot>,
     } else {
         (level * 2.5).min(1.0)
     });
-    let radius = 12.0;
+    let radius = look::CARD_RADIUS;
     // The glass pass dims its backdrop even for light themes. Tint the surface separately.
     p.glass(win, OBSIDIAN, [radius; 4], 0.08);
     p.rect(win, OBSIDIAN, radius);
-    p.border(win, vd::ACCENT_CYAN.with_alpha(136), 1.0, radius, Some((vd::ACCENT_CYAN.with_alpha(67), 12.0)));
+    p.border(win, vd::BORDER_HAIRLINE, 1.0, radius, Some((faded(look::SHADE, 0.40), 18.0)));
     p.hit(node::SHEET, Part::Row, win);
     p.push_clip(win);
-    // Between the rounded corners.
-    p.gradient(Rect::new(win.x + radius, win.y, win.w - radius * 2.0, 2.0), vd::SUNSET_STOPS, 90.0, 0.0);
 
     let x = win.x + PAD;
     let right = win.right() - PAD;
@@ -331,7 +318,7 @@ fn sheet(p: &mut Painter, v: &View, achievements: Option<&AchievementsSnapshot>,
     let hints = Rect::new(x, footer_top, right - step * 3.0 - x, FOOTER_H);
     p.push_clip(hints);
     if v.exit_confirm {
-        p.text("Exit to the desktop? Press Exit Game again to confirm", x, cy + 5.0, FOOTER_TYPE, vd::TEXT_PRIMARY, false);
+        p.text_left_mid("Exit to the desktop? Press Exit Game again to confirm", x, cy, ty::BUTTON, vd::TEXT_PRIMARY, false);
     } else {
         glyph_bar(p, v, x, cy, hints.right());
     }
@@ -353,59 +340,38 @@ fn exit_game_button(p: &mut Painter, v: &View, r: Rect) {
 
 fn footer_button(p: &mut Painter, v: &View, r: Rect, slot: usize, label: &str, node: u32) {
     let focused = v.sheet_open && v.focus_visible && v.focus == slot;
-    let lean = r.h * 0.24;
-    let fill = if focused { vd::TEXT_PRIMARY } else { vd::SURFACE_RAISED };
-    p.slant(r, lean, fill);
-    p.slant_frame(r, lean, 1.0, vd::BORDER_HAIRLINE);
-    let ink = if focused { vd::SURFACE_VOID } else { vd::TEXT_PRIMARY };
-    p.text_center(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 5.0, FOOTER_TYPE, ink);
+    look::button(p, r, label, focused);
     p.hit(node, Part::Button, r);
 }
 
 fn header(p: &mut Painter, v: &View, top: f32, x: f32, right: f32) {
-    p.logo(Rect::new(x, top + 10.0, 20.0, 20.0), 1.0);
-    p.text(HUD_TITLE, x + 26.0, top + 25.0, ty::OVERLINE, vd::ACCENT_CYAN, false);
-    p.text(v.tab.label(), x, top + 62.0, ty::TITLE_L, vd::TEXT_PRIMARY, false);
+    p.logo(Rect::new(x, top + 14.0, 20.0, 20.0), 1.0);
+    p.text_left_mid(HUD_TITLE, x + 28.0, top + 24.0, ty::OVERLINE, vd::TEXT_SECONDARY, false);
+    p.text_left_mid(v.tab.label(), x, top + 53.0, ty::TITLE_L, vd::TEXT_PRIMARY, false);
     let y = top + 18.0;
-    let close = Rect::new(right - 38.0, y, 38.0, 38.0);
-    p.rect(close, faded(vd::SURFACE_BASE, 0.85), vd::RADIUS_M);
-    p.border(close, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_M, None);
-    let (cx, cy, s) = (close.x + 19.0, close.y + 19.0, 6.5);
-    p.segment([cx - s, cy - s], [cx + s, cy + s], 2.0, vd::TEXT_PRIMARY);
-    p.segment([cx - s, cy + s], [cx + s, cy - s], 2.0, vd::TEXT_PRIMARY);
+    let close = Rect::new(right - 36.0, y, 36.0, 36.0);
+    let face = look::raised(p, close);
+    let (cx, cy, s) = (face.x + face.w * 0.5, face.y + face.h * 0.5, 5.5);
+    p.segment([cx - s, cy - s], [cx + s, cy + s], 1.8, vd::TEXT_PRIMARY);
+    p.segment([cx - s, cy + s], [cx + s, cy - s], 1.8, vd::TEXT_PRIMARY);
     p.hit(node::CLOSE, Part::Button, close);
 
-    let labels = ["Simple", "Advanced"];
     let seg_w = 104.0;
-    let seg = Rect::new(close.x - 14.0 - seg_w * 2.0, y, seg_w * 2.0, 38.0);
-    p.rect(seg, faded(vd::SURFACE_BASE, 0.85), vd::RADIUS_PILL);
-    p.border(seg, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_PILL, None);
-    let knob = Rect::new(
-        seg.x + 3.0 + seg_w * v.mode_pos.clamp(0.0, 1.0),
-        seg.y + 3.0,
-        seg_w - 6.0,
-        seg.h - 6.0,
-    );
-    p.rect(knob, vd::SURFACE_HOVER, vd::RADIUS_PILL);
-    p.border(knob, vd::ACCENT_CYAN.with_alpha(145), 1.0, vd::RADIUS_PILL, Some((vd::ACCENT_CYAN.with_alpha(64), 5.0)));
-    for (i, label) in labels.iter().enumerate() {
-        let active = (i == 1) == (v.mode == ViewMode::Advanced);
-        let color = if active { vd::TEXT_PRIMARY } else { vd::TEXT_SECONDARY };
-        let cx = seg.x + seg_w * (i as f32 + 0.5);
-        p.text_center(label, cx, seg.y + 25.0, ty::CAPTION, color);
-        let id = if i == 0 { node::MODE_SIMPLE } else { node::MODE_ADVANCED };
+    let seg = Rect::new(close.x - 14.0 - seg_w * 2.0, y, seg_w * 2.0, 36.0);
+    look::segmented(p, seg, &["Simple", "Advanced"], v.mode_pos.clamp(0.0, 1.0));
+    for (i, id) in [node::MODE_SIMPLE, node::MODE_ADVANCED].into_iter().enumerate() {
         p.hit(id, Part::Button, Rect::new(seg.x + seg_w * i as f32, seg.y, seg_w, seg.h));
     }
 
-    let base = top + 82.0;
+    let base = top + 84.0;
     let rate_left = rate_badge(p, v, right, base);
-    let about_w = p.text(v.tab.about(), x, base, ty::CAPTION, vd::TEXT_SECONDARY, false);
+    let about_w = p.text(v.tab.about(), x, base, ty::HELP, vd::TEXT_SECONDARY, false);
     let room = rate_left - 18.0 - (x + about_w + 18.0);
     for long in [true, false] {
         let line = display_line(&v.display, long);
-        let w = p.measure(line.as_str(), ty::CAPTION, true);
+        let w = p.measure(line.as_str(), ty::HELP, true);
         if w <= room {
-            p.text(line.as_str(), rate_left - 18.0 - w, base, ty::CAPTION, vd::TEXT_TERTIARY, true);
+            p.text(line.as_str(), rate_left - 18.0 - w, base, ty::HELP, vd::TEXT_TERTIARY, true);
             break;
         }
     }
@@ -432,18 +398,19 @@ fn display_line(d: &DisplayInfo, long: bool) -> Line<96> {
 fn rate_badge(p: &mut Painter, v: &View, right: f32, baseline: f32) -> f32 {
     let mut edge = right;
     if let Some((label, color)) = v.fps_delta.and_then(delta_label) {
-        let w = p.measure(label.as_str(), ty::CAPTION, true) + 20.0;
+        let w = p.measure(label.as_str(), ty::HELP, true) + 20.0;
         let pill = Rect::new(right - w, baseline - 17.0, w, 24.0);
+        let cy = pill.y + pill.h * 0.5;
         p.rect(pill, faded(vd::SURFACE_VOID, PILL_PLATE), vd::RADIUS_PILL);
         p.rect(pill, faded(color, PILL_TINT), vd::RADIUS_PILL);
-        p.text(label.as_str(), pill.x + 10.0, baseline, ty::CAPTION, color, true);
+        p.text_left_mid(label.as_str(), pill.x + 10.0, cy, ty::HELP, color, true);
         edge = pill.x - 8.0;
     }
     p.text_right(
         rate_line(&v.stats).as_str(),
         edge,
         baseline,
-        ty::CAPTION,
+        ty::HELP,
         vd::TEXT_PRIMARY,
         true,
     )
@@ -463,8 +430,12 @@ fn tabs(p: &mut Painter, v: &View, y: f32, x: f32, right: f32) {
     }
     let tabs = &shown[..count];
     let mut widths = [0.0f32; Tab::ALL.len()];
+    let mut names = [0.0f32; Tab::ALL.len()];
     for (i, tab) in tabs.iter().enumerate() {
-        widths[i] = p.measure(tab.label(), ty::CAPTION, false) + 12.0;
+        widths[i] = p.measure(tab.label(), ty::BUTTON, false) + 12.0;
+    }
+    for i in 0..count {
+        names[i] = widths[i] - 12.0;
     }
     let total = widths.iter().sum::<f32>();
     let extra = ((inner - total) / count as f32).max(0.0);
@@ -475,8 +446,7 @@ fn tabs(p: &mut Painter, v: &View, y: f32, x: f32, right: f32) {
         widths[i] = widths[i] * scale + extra;
         xs[i + 1] = xs[i] + widths[i];
     }
-    let bar = Rect::new(x, y, inner, h);
-    p.rect(bar, faded(vd::SURFACE_BASE, 0.85), vd::RADIUS_PILL);
+    p.rect(Rect::new(x, y + h - 1.0, inner, 1.0), faded(vd::BORDER_HAIRLINE, 0.75), 0.0);
     let last = count - 1;
     // The place among the tabs shown, between two while the marker slides.
     let place = |at: f32| shown[..count].iter().filter(|t| (t.index() as f32) < at).count() as f32;
@@ -486,17 +456,9 @@ fn tabs(p: &mut Painter, v: &View, y: f32, x: f32, right: f32) {
     let i1 = (i0 + 1).min(last);
     let ix = lerp(xs[i0], xs[i1], frac);
     let iw = lerp(widths[i0], widths[i1], frac);
-    p.rect(
-        Rect::new(ix + 3.0, y + 3.0, iw - 6.0, h - 6.0),
-        vd::SURFACE_HOVER,
-        vd::RADIUS_PILL,
-    );
-    p.gradient(
-        Rect::new(ix + iw * 0.5 - 16.0, y + h - 7.0, 32.0, 3.0),
-        vd::SUNSET_STOPS,
-        90.0,
-        1.5,
-    );
+    // The line under the open tab is as wide as its name.
+    let line_w = lerp(names[i0], names[i1], frac).min(iw);
+    p.rect(Rect::new(ix + (iw - line_w) * 0.5, y + h - 2.0, line_w, 2.0), vd::ACCENT_CYAN, 1.0);
     for (i, tab) in tabs.iter().enumerate() {
         let color = if *tab == v.tab {
             vd::TEXT_PRIMARY
@@ -505,13 +467,7 @@ fn tabs(p: &mut Painter, v: &View, y: f32, x: f32, right: f32) {
         };
         let slot = Rect::new(xs[i], y, widths[i], h);
         p.push_clip(slot);
-        p.text_center(
-            tab.label(),
-            xs[i] + widths[i] * 0.5,
-            y + 28.0,
-            ty::CAPTION,
-            color,
-        );
+        p.text_mid(tab.label(), xs[i] + widths[i] * 0.5, y + h * 0.5, ty::BUTTON, color);
         p.pop_clip();
         p.hit(node::TAB_BASE + tab.index() as u32, Part::Tab, slot);
     }
@@ -546,14 +502,8 @@ fn octagon(p: &mut Painter, x: f32, cy: f32, size: f32) {
 }
 
 fn focus_frame(p: &mut Painter, r: Rect) {
-    p.rect(r, vd::FOCUS_FILL, vd::RADIUS_M);
-    p.border(
-        r,
-        vd::FOCUS_RING,
-        2.0,
-        vd::RADIUS_M,
-        Some((vd::FOCUS_GLOW, 12.0)),
-    );
+    p.rect(r, faded(vd::SURFACE_RAISED, 0.7), look::ROW_RADIUS);
+    look::ring(p, r, look::ROW_RADIUS);
 }
 
 /// How a row looks right now, a catalog setting or one of the host's.
@@ -638,6 +588,8 @@ fn rows(p: &mut Painter, v: &View, extras: &Extras, list: Rect) {
     let (x, right) = (list.x + 14.0, list.right() - SCROLL_W - 24.0);
     let row_w = right + 14.0 - list.x;
     let ring = v.sheet_open && v.focus_visible && v.focus < n;
+    // One width for the list, so all the boxes stand under each other.
+    let step_w = (row_w * 0.36).clamp(150.0, 226.0);
     if ring {
         let fy = list.y + v.focus_y.clamp(0.0, v.rows.top(n - 1)) - v.scroll;
         focus_frame(p, Rect::new(list.x, fy, row_w, ROW_H - 6.0));
@@ -654,8 +606,8 @@ fn rows(p: &mut Painter, v: &View, extras: &Extras, list: Rect) {
             continue;
         };
         if let Some(title) = v.rows.head(i) {
-            let w = p.text(title, x, y - 12.0, ty::OVERLINE, vd::ACCENT_CYAN, false);
-            p.rect(Rect::new(x + w + 12.0, y - 17.0, (right - x - w - 12.0).max(0.0), 1.0), vd::BORDER_HAIRLINE, 0.0);
+            p.rect(Rect::new(list.x + 2.0, y - 25.0, 4.0, 16.0), vd::ACCENT_CYAN, 2.0);
+            p.text_left_mid(title, x, y - 17.0, ty::SECTION, vd::TEXT_PRIMARY, false);
         }
         let row = Rect::new(list.x, y, row_w, ROW_H - 6.0);
         let focused = ring && i == v.focus;
@@ -663,12 +615,16 @@ fn rows(p: &mut Painter, v: &View, extras: &Extras, list: Rect) {
         let chosen = v.sheet_open && !v.focus_visible && i == v.focus;
         let hovered = v.sheet_open && v.hover == Some(i);
         if hovered && !focused {
-            p.rect(row, vd::SURFACE_HOVER, vd::RADIUS_M);
+            p.rect(row, faded(vd::SURFACE_RAISED, 0.8), look::ROW_RADIUS);
         } else if chosen {
-            p.rect(row, faded(vd::SURFACE_HOVER, 0.55), vd::RADIUS_M);
+            p.rect(row, faded(vd::SURFACE_RAISED, 0.5), look::ROW_RADIUS);
+        }
+        // A thin line between two rows of a group.
+        if i + 1 < n && v.rows.head(i + 1).is_none() {
+            p.rect(Rect::new(x, y + ROW_H - 4.0, right - x, 1.0), faded(vd::BORDER_HAIRLINE, 0.6), 0.0);
         }
         if chosen {
-            p.rect(Rect::new(row.x, row.y + 10.0, 3.0, row.h - 20.0), vd::ACCENT_CYAN, 1.5);
+            p.rect(Rect::new(row.x, row.y + 14.0, 3.0, row.h - 28.0), vd::ACCENT_CYAN, 1.5);
         }
         let flash = match row_ref {
             RowRef::Setting(id) => v.flash[id.index()],
@@ -679,31 +635,32 @@ fn rows(p: &mut Painter, v: &View, extras: &Extras, list: Rect) {
                 row,
                 faded(vd::ACCENT_CYAN, 0.95 * flash),
                 2.0,
-                vd::RADIUS_M,
+                look::ROW_RADIUS,
                 Some((faded(vd::ACCENT_CYAN, 0.3 * flash), 10.0)),
             );
         }
-        let label_w = p.text(s.label, x, y + 24.0, ty::LABEL, vd::TEXT_PRIMARY, false);
+        let label_w = p.text_left_mid(s.label, x, y + 17.0, ty::LABEL, vd::TEXT_PRIMARY, false);
         if matches!(row_ref, RowRef::Setting(id) if v.conflicts.involves(id)) {
-            octagon(p, x + label_w + 10.0, y + 18.0, 18.0);
+            octagon(p, x + label_w + 10.0, y + 17.0, 18.0);
         }
-        p.rect(Rect::new(x + 1.0, y + 35.0, 6.0, 6.0), s.tone, vd::RADIUS_PILL);
-        p.text(s.badge, x + 13.0, y + 42.0, ty::OVERLINE, s.tone, false);
+        p.rect_free(Rect::new(x + 1.0, y + 33.0, 6.0, 6.0), s.tone, 3.0);
+        p.text_left_mid(s.badge, x + 13.0, y + 36.0, ty::HELP, s.tone, false);
 
         let cy = y + row.h * 0.5;
-        let value_color = if focused || hovered || chosen { vd::TEXT_PRIMARY } else { vd::TEXT_SECONDARY };
+        let value_color = vd::TEXT_PRIMARY;
         let node = node::ROW_BASE + row_code(row_ref);
         p.hit(node, Part::Label, row);
         match s.control {
             _ if !s.editable => {
-                p.text_right(s.value, right, cy + 6.0, ty::LABEL, vd::TEXT_TERTIARY, false);
+                p.text_right_mid(s.value, right, cy, ty::BUTTON, vd::TEXT_TERTIARY, false);
             }
             Control::Toggle => {
-                let track = toggle(p, right, cy, s.at != 0);
+                let track = look::switch(p, right, cy, s.at != 0);
                 p.hit(node, Part::Toggle, arrow_target(track, row));
             }
             Control::Choice => {
-                let (left, right_arrow) = stepper(p, right, cy, s.value, value_color);
+                let field = Rect::new(right - step_w, cy - 17.0, step_w, 34.0);
+                let (left, right_arrow) = look::stepper(p, field, s.value, s.at, s.last, value_color);
                 p.hit(node, Part::StepLeft, arrow_target(left, row));
                 p.hit(node, Part::StepRight, arrow_target(right_arrow, row));
             }
@@ -743,8 +700,7 @@ fn inspector(p: &mut Painter, v: &View, extras: &Extras, r: Rect) {
         bottom -= h + GAP;
     }
     let card = Rect::new(r.x, r.y, r.w, (bottom - r.y).max(0.0));
-    p.rect(card, faded(vd::SURFACE_BASE, 0.85), vd::RADIUS_M);
-    p.border(card, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_M, None);
+    look::card(p, card);
     let Some((row, s)) = v.explained().and_then(|row| Some((row, shown(v, extras, row)?))) else {
         return;
     };
@@ -752,10 +708,10 @@ fn inspector(p: &mut Painter, v: &View, extras: &Extras, r: Rect) {
     let x = card.x + 18.0;
     let w = card.w - 36.0;
     let mut y = p.wrap(s.label, x, card.y + 36.0, w, ty::TITLE_M, vd::TEXT_PRIMARY);
+    y += 24.0;
+    p.rect_free(Rect::new(x + 1.0, y - 8.0, 6.0, 6.0), s.tone, 3.0);
+    p.text_left_mid(s.badge, x + 13.0, y - 5.0, ty::OVERLINE, s.tone, false);
     y += 26.0;
-    p.rect(Rect::new(x + 1.0, y - 7.0, 6.0, 6.0), s.tone, vd::RADIUS_PILL);
-    p.text(s.badge, x + 13.0, y, ty::OVERLINE, s.tone, false);
-    y += 28.0;
     match row {
         RowRef::Setting(id) => {
             for line in id.spec().blurb {
@@ -776,10 +732,10 @@ fn inspector(p: &mut Painter, v: &View, extras: &Extras, r: Rect) {
     let reset_y = card.bottom() - 52.0;
     if s.editable && s.control != Control::Slider && u32::from(s.last) < node::CHIPS {
         y += 8.0;
-        let (mut cx, h) = (x, 32.0);
+        let (mut cx, h) = (x, 30.0);
         for i in 0..=s.last {
             let label = option(i);
-            let cw = (p.measure(label, ty::CAPTION, false) + 24.0).min(w);
+            let cw = (p.measure(label, ty::OVERLINE, false) + 24.0).min(w);
             if cx > x && cx + cw > x + w {
                 cx = x;
                 y += h + 8.0;
@@ -789,29 +745,24 @@ fn inspector(p: &mut Painter, v: &View, extras: &Extras, r: Rect) {
             }
             let chip = Rect::new(cx, y, cw, h);
             let on = known && i == s.at;
-            p.rect(chip, if on { vd::TEXT_PRIMARY } else { vd::SURFACE_RAISED }, vd::RADIUS_PILL);
-            if !on {
-                p.border(chip, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_PILL, None);
-            }
-            let ink = if on { vd::SURFACE_VOID } else { vd::TEXT_PRIMARY };
             p.push_clip(chip);
-            p.text_center(label, cx + cw * 0.5, y + 21.0, ty::CAPTION, ink);
+            look::chip(p, chip, label, on);
             p.pop_clip();
             p.hit(node::CHIP_BASE + row_code(row) * node::CHIPS + u32::from(i), Part::Chip, chip);
             cx += cw + 8.0;
         }
     }
     p.rect(Rect::new(x, reset_y, w, 1.0), vd::BORDER_HAIRLINE, 0.0);
-    let base = reset_y + 31.0;
+    let mid = reset_y + 26.0;
     if s.editable && (!known || s.at != s.default) {
         let label = "Back to default";
-        let lw = p.text(label, x, base, ty::CAPTION, vd::ACCENT_CYAN, false);
+        let lw = p.text_left_mid(label, x, mid, ty::BUTTON, vd::ACCENT_CYAN, false);
         p.hit(node::RESET_BASE + row_code(row), Part::Button, Rect::new(x - 8.0, reset_y + 6.0, lw + 16.0, 38.0));
         p.push_clip(Rect::new(x + lw + 12.0, reset_y, w - lw - 12.0, 50.0));
-        p.text_right(option(s.default), x + w, base, ty::CAPTION, vd::TEXT_SECONDARY, false);
+        p.text_right_mid(option(s.default), x + w, mid, ty::CAPTION, vd::TEXT_SECONDARY, false);
         p.pop_clip();
     } else {
-        p.text("Default value", x, base, ty::CAPTION, vd::TEXT_TERTIARY, false);
+        p.text_left_mid("Default value", x, mid, ty::CAPTION, vd::TEXT_TERTIARY, false);
     }
     p.pop_clip();
 }
@@ -827,51 +778,22 @@ fn arrow_target(painted: Rect, row: Rect) -> Rect {
     )
 }
 
-fn toggle(p: &mut Painter, right: f32, cy: f32, on: bool) -> Rect {
-    let track = Rect::new(right - 46.0, cy - 12.0, 46.0, 24.0);
-    p.rect(track, if on { vd::TEXT_PRIMARY } else { vd::SURFACE_HOVER }, 12.0);
-    if !on {
-        p.border(track, vd::BORDER_HAIRLINE, 1.0, 12.0, None);
-    }
-    let kx = track.x + if on { 25.0 } else { 3.0 };
-    let knob = if on { vd::SURFACE_VOID } else { vd::TEXT_SECONDARY };
-    p.rect(Rect::new(kx, cy - 9.0, 18.0, 18.0), knob, 9.0);
-    track
-}
-
-fn stepper(p: &mut Painter, right: f32, cy: f32, value: &str, color: Rgba) -> (Rect, Rect) {
-    let right_arrow = Rect::new(right - 9.0, cy - 7.0, 9.0, 14.0);
-    p.shape(right_arrow, Shape::TriangleRight, vd::TEXT_SECONDARY);
-    let x = p.text_right(value, right - 22.0, cy + 6.0, ty::LABEL, color, false);
-    let left_arrow = Rect::new(x - 22.0, cy - 7.0, 9.0, 14.0);
-    p.shape(left_arrow, Shape::TriangleLeft, vd::TEXT_SECONDARY);
-    (left_arrow, right_arrow)
-}
-
 fn slider(p: &mut Painter, right: f32, cy: f32, s: &Shown, color: Rgba) -> (Rect, f32) {
-    let tw = p.measure(s.value, ty::LABEL, true);
-    let value_x = right - tw.max(84.0);
-    p.text(s.value, value_x, cy + 6.0, ty::LABEL, color, true);
-    let w = 200.0;
-    let x = value_x - 18.0 - w;
+    let tw = p.measure(s.value, ty::BUTTON, true).max(64.0);
+    p.text_right_mid(s.value, right, cy, ty::BUTTON, color, true);
+    let w = 190.0;
     let steps = f32::from(s.last.max(1));
-    let f = f32::from(s.at) / steps;
-    let d = f32::from(s.default) / steps;
-    let track = Rect::new(x, cy - 3.0, w, 6.0);
-    p.rect(track, vd::BORDER_CONTROL, vd::RADIUS_PILL);
-    p.rect(Rect::new(x, cy - 3.0, w * f, 6.0), vd::ACCENT_CYAN, vd::RADIUS_PILL);
-    p.rect(Rect::new(x + w * d - 1.0, cy - 9.0, 2.0, 18.0), vd::TEXT_TERTIARY, 1.0);
-    let kx = x + w * f;
-    p.rect(Rect::new(kx - 9.0, cy - 9.0, 18.0, 18.0), vd::TEXT_PRIMARY, vd::RADIUS_PILL);
-    (track, kx)
+    let track = Rect::new(right - tw - 18.0 - w, cy - 3.0, w, 6.0);
+    let knob = look::slider(p, track, f32::from(s.at) / steps, f32::from(s.default) / steps);
+    (track, knob)
 }
 
 fn conflict_card(p: &mut Painter, v: &View, r: Rect) {
     let Some(c) = v.conflicts.first() else {
         return;
     };
-    p.rect(r, faded(vd::SURFACE_VOID, 0.55), vd::RADIUS_M);
-    p.rect(r, faded(vd::STATUS_DANGER, 0.10), vd::RADIUS_M);
+    p.rect(r, vd::SURFACE_BASE, vd::RADIUS_M);
+    p.rect(r, faded(vd::STATUS_DANGER, 0.035), vd::RADIUS_M);
     p.border(r, faded(vd::STATUS_DANGER, 0.55), 1.0, vd::RADIUS_M, None);
     octagon(p, r.x + 18.0, r.y + 30.0, 24.0);
     let more = v.conflicts.count().saturating_sub(1);
@@ -884,27 +806,12 @@ fn conflict_card(p: &mut Painter, v: &View, r: Rect) {
     p.wrap(c.why(), r.x + 18.0, y + 26.0, r.w - 36.0, ty::CAPTION, vd::TEXT_SECONDARY);
 
     let label = "Auto-Fix";
-    let lw = p.measure(label, ty::LABEL, false);
-    let pill = Rect::new(r.right() - 16.0 - lw - 32.0, r.bottom() - 48.0, lw + 32.0, 36.0);
-    p.border(
-        pill,
-        faded(vd::ACCENT_CYAN, 0.0),
-        1.0,
-        vd::RADIUS_PILL,
-        Some((faded(vd::ACCENT_CYAN, 0.45), 10.0)),
-    );
-    p.rect(pill, vd::ACCENT_CYAN, vd::RADIUS_PILL);
-    p.text(
-        label,
-        pill.x + 16.0,
-        pill.y + 24.0,
-        ty::LABEL,
-        vd::ON_ACCENT,
-        false,
-    );
+    let lw = p.measure(label, ty::BUTTON, false);
+    let pill = Rect::new(r.right() - 16.0 - lw - 32.0, r.bottom() - 48.0, lw + 32.0, 34.0);
+    look::accent_button(p, pill, label);
     let gw = glyph_width(p, v.device, Cue::Fix);
     let gx = pill.x - 10.0 - gw;
-    glyph(p, v.device, Cue::Fix, gx, pill.y + 18.0);
+    glyph(p, v.device, Cue::Fix, gx, pill.y + 16.0);
     p.hit(
         node::FIX,
         Part::Button,
@@ -918,8 +825,8 @@ fn conflict_card(p: &mut Painter, v: &View, r: Rect) {
 }
 
 fn restart_banner(p: &mut Painter, v: &View, r: Rect) {
-    p.rect(r, faded(vd::SURFACE_VOID, 0.62), vd::RADIUS_M);
-    p.rect(r, faded(vd::STATUS_WARNING, 0.09), vd::RADIUS_M);
+    p.rect(r, vd::SURFACE_BASE, vd::RADIUS_M);
+    p.rect(r, faded(vd::STATUS_WARNING, 0.025), vd::RADIUS_M);
     p.border(r, faded(vd::STATUS_WARNING, 0.55), 1.0, vd::RADIUS_M, None);
     p.restart_icon(r.x + 30.0, r.y + 30.0, 11.0, vd::STATUS_WARNING);
     let (head, tail) = restart_banner_lines(v.pending.count());
@@ -927,7 +834,7 @@ fn restart_banner(p: &mut Painter, v: &View, r: Rect) {
     p.wrap(head.as_str(), x, r.y + 34.0, r.w - 70.0, ty::CAPTION, vd::TEXT_PRIMARY);
     let link = &tail[tail.len() - "Restart later".len()..];
     let (lx, ly) = (x, r.bottom() - 20.0);
-    let kw = p.text(link, lx, ly, ty::CAPTION, vd::ACCENT_CYAN, false);
+    let kw = p.text(link, lx, ly, ty::BUTTON, vd::ACCENT_CYAN, false);
     p.rect(Rect::new(lx, ly + 4.0, kw, 1.5), vd::ACCENT_CYAN, 0.0);
     let link_r = Rect::new(lx - 8.0, ly - 18.0, kw + 16.0, 30.0);
     if v.sheet_open && v.focus == v.rows.len() {
@@ -1020,7 +927,7 @@ fn face(p: &mut Painter, f: Face, x: f32, cy: f32) {
     let (cx, s) = (x + FACE * 0.5, FACE * 0.22);
     let letter = |p: &mut Painter, fill: Rgba, c: &str| {
         p.rect(r, fill, vd::RADIUS_PILL);
-        p.text_center(c, cx, cy + 5.0, ty::OVERLINE, vd::ON_ACCENT);
+        look::on_accent(p, |p| p.text_mid(c, cx, cy, ty::OVERLINE, vd::ON_ACCENT));
     };
     match f {
         Face::A => letter(p, vd::STATUS_SUCCESS, "A"),
@@ -1085,10 +992,10 @@ fn glyph_bar(p: &mut Painter, v: &View, x: f32, cy: f32, end: f32) {
             break;
         }
         cx += glyph(p, v.device, cue, cx, cy) + 8.0;
-        cx += p.text(
+        cx += p.text_left_mid(
             cue_label(v, cue),
             cx,
-            cy + 5.0,
+            cy,
             ty::CAPTION,
             vd::TEXT_SECONDARY,
             false,
@@ -1144,8 +1051,8 @@ fn chip(p: &mut Painter, x: f32, y: f32, label: &str, fill: Option<Rgba>) -> f32
     let w = p.measure(label, HUD_SMALL, false) + 14.0;
     let r = Rect::new(x, y, w, 18.0);
     let fg = fill.is_none();
-    p.rect(r, if fg { faded(vd::ACCENT_CYAN, 0.16) } else { faded(WHITE, 0.07) }, vd::RADIUS_PILL);
-    p.text(label, x + 7.0, y + 13.0, HUD_SMALL, if fg { vd::ACCENT_CYAN } else { vd::TEXT_SECONDARY }, false);
+    p.rect(r, if fg { faded(vd::ACCENT_CYAN, 0.10) } else { vd::SURFACE_RAISED }, vd::RADIUS_PILL);
+    p.text_mid(label, x + w * 0.5, y + 9.0, HUD_SMALL, if fg { vd::ACCENT_CYAN } else { vd::TEXT_SECONDARY });
     w
 }
 
@@ -1209,15 +1116,15 @@ pub const HUD_TITLE: &str = "HUATWENI LAUNCHER";
 /// The HUD's sheet: the F10 overlay's liquid glass.
 const HUD_SHEET: Rgba = vd::SURFACE_VOID.with_alpha(236);
 const HUD_PAD: f32 = 12.0;
-// The HUD's type: smaller than the F10 sheet's.
-const HUD_SMALL: TypeToken = TypeToken { size: 11.5, line: 14.0, semibold: true };
-const HUD_TEXT: TypeToken = TypeToken { size: 12.5, line: 16.0, semibold: false };
-const HUD_VALUE: TypeToken = TypeToken { size: 13.5, line: 17.0, semibold: true };
-const HUD_BIG: TypeToken = TypeToken { size: 20.0, line: 24.0, semibold: true };
+// The HUD's type, from the same scale.
+const HUD_SMALL: TypeToken = ty::OVERLINE;
+const HUD_TEXT: TypeToken = ty::HELP;
+const HUD_VALUE: TypeToken = ty::LABEL;
+const HUD_BIG: TypeToken = ty::TITLE_M;
 
 /// The detailed HUD's height for the VRAM lines it lists.
 fn expanded_height(st: &PerfStatus) -> f32 {
-    324.0 + 16.0 * st.vram_parts_n.min(VRAM_PARTS) as f32
+    342.0 + PART_H * st.vram_parts_n.min(VRAM_PARTS) as f32
 }
 
 fn version_text(st: &PerfStatus) -> Line<24> {
@@ -1289,11 +1196,12 @@ fn hud_footprint(p: &mut Painter, v: &View) -> Option<Rect> {
 
 /// The heading row both sizes share: the title top left, the version top right.
 fn hud_heading(p: &mut Painter, st: &PerfStatus, x: f32, right: f32, y: f32) {
-    p.logo(Rect::new(x, y - 15.0, 20.0, 20.0), 1.0);
-    p.text(HUD_TITLE, x + 24.0, y, HUD_SMALL, vd::ACCENT_CYAN, false);
+    let cy = y - 5.0;
+    p.logo(Rect::new(x, cy - 9.0, 18.0, 18.0), 1.0);
+    p.text_left_mid(HUD_TITLE, x + 24.0, cy, HUD_SMALL, vd::TEXT_SECONDARY, false);
     let ver = version_text(st);
     if !ver.as_str().is_empty() {
-        p.text_right(ver.as_str(), right, y, HUD_SMALL, vd::TEXT_TERTIARY, true);
+        p.text_right_mid(ver.as_str(), right, cy, HUD_SMALL, vd::TEXT_TERTIARY, true);
     }
 }
 
@@ -1303,25 +1211,24 @@ fn hud(p: &mut Painter, v: &View) {
     let c = chips(&v.status);
     let (compact, expanded) = hud_frames(p, v);
     let r = lerp_rect(compact, expanded, morph);
-    let radius = 10.0;
+    let radius = 12.0;
     p.set_opacity(vis);
-    // The F10 sheet: dark glass, a hairline rim, light falling down the left edge.
+    // The F10 sheet: dark glass and a hairline rim.
     p.glass(r, HUD_SHEET, [radius; 4], 0.08);
     p.rect(r, HUD_SHEET, radius);
-    p.border(r, vd::ACCENT_CYAN.with_alpha(125), 1.0, radius, Some((vd::ACCENT_CYAN.with_alpha(54), 5.0)));
-    p.gradient(Rect::new(r.x + radius, r.y, r.w - radius * 2.0, 2.0), vd::SUNSET_STOPS, 90.0, 0.0);
+    p.border(r, vd::BORDER_HAIRLINE, 1.0, radius, None);
     p.push_clip(r);
     let compact_alpha = (1.0 - morph * 2.5).clamp(0.0, 1.0) * vis;
     if compact_alpha > VISIBLE && classic_counter() {
         p.set_opacity(compact_alpha);
         let line = rate_line_with_status(&v.stats, &v.status);
-        p.logo(Rect::new(compact.x + HUD_PAD, compact.y + 6.0, 20.0, 20.0), 1.0);
-        p.text(line.as_str(), compact.x + HUD_PAD + 24.0, compact.y + 21.0, HUD_TEXT, vd::TEXT_PRIMARY, true);
+        p.logo(Rect::new(compact.x + HUD_PAD, compact.y + 7.0, 18.0, 18.0), 1.0);
+        p.text_left_mid(line.as_str(), compact.x + HUD_PAD + 24.0, compact.y + 16.0, HUD_TEXT, vd::TEXT_PRIMARY, true);
     } else if compact_alpha > VISIBLE {
         p.set_opacity(compact_alpha);
         let x = compact.x + HUD_PAD;
-        hud_heading(p, &v.status, x, compact.right() - HUD_PAD, compact.y + 17.0);
-        let base = compact.y + 38.0;
+        hud_heading(p, &v.status, x, compact.right() - HUD_PAD, compact.y + 22.0);
+        let base = compact.y + 42.0;
         let (rate, sub) = compact_rate(&v.stats, &v.status);
         let mut cx = x;
         cx += p.text(rate.as_str(), cx, base, HUD_VALUE, vd::TEXT_PRIMARY, true);
@@ -1329,7 +1236,7 @@ fn hud(p: &mut Painter, v: &View) {
             cx += 7.0;
             cx += p.text(sub.as_str(), cx, base, HUD_TEXT, vd::TEXT_SECONDARY, true);
         }
-        draw_chips(p, &c, cx + 9.0, base - 13.0);
+        draw_chips(p, &c, cx + 9.0, base - 14.0);
     }
     let expanded_alpha = ((morph - 0.35) / 0.65).clamp(0.0, 1.0) * vis;
     if expanded_alpha > VISIBLE {
@@ -1347,8 +1254,8 @@ fn meter(p: &mut Painter, x: f32, y: f32, w: f32, label: &str, pct: Option<f32>)
         None => Line::format(format_args!("-")),
     };
     p.text_right(value.as_str(), x + w, y, HUD_VALUE, vd::TEXT_PRIMARY, true);
-    let bar = Rect::new(x, y + 6.0, w, 4.0);
-    p.rect(bar, faded(WHITE, 0.08), vd::RADIUS_PILL);
+    let bar = Rect::new(x, y + 7.0, w, 4.0);
+    p.rect(bar, vd::SURFACE_RAISED, vd::RADIUS_PILL);
     if let Some(v) = pct {
         let f = (v / 100.0).clamp(0.0, 1.0);
         let fill = if f > 0.97 { vd::STATUS_WARNING } else { vd::ACCENT_CYAN };
@@ -1370,18 +1277,18 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect) {
     let right = x + inner;
     let s = &v.stats;
     let st = &v.status;
-    hud_heading(p, st, x, right, r.y + 20.0);
+    hud_heading(p, st, x, right, r.y + 24.0);
     if !st.gpu_name.is_empty() {
-        p.text(st.gpu_name, x, r.y + 37.0, HUD_TEXT, vd::TEXT_SECONDARY, false);
+        p.text(st.gpu_name, x, r.y + 43.0, HUD_TEXT, vd::TEXT_SECONDARY, false);
     }
-    p.rect(Rect::new(x, r.y + 45.0, inner, 1.0), vd::BORDER_HAIRLINE, 0.0);
+    p.rect(Rect::new(x, r.y + 53.0, inner, 1.0), vd::BORDER_HAIRLINE, 0.0);
 
     // Shown and native rates, side by side: the shown one in the accent.
     let half = inner / 2.0;
     let big = |p: &mut Painter, at: f32, value: &str, unit: &str, note: &str, accent: bool| {
-        let w = p.text(value, at, r.y + 72.0, HUD_BIG, if accent { vd::ACCENT_CYAN } else { vd::TEXT_PRIMARY }, true);
-        p.text(unit, at + w + 4.0, r.y + 72.0, HUD_SMALL, vd::TEXT_SECONDARY, false);
-        p.text(note, at, r.y + 88.0, HUD_TEXT, vd::TEXT_SECONDARY, false);
+        let w = p.text(value, at, r.y + 81.0, HUD_BIG, if accent { vd::ACCENT_CYAN } else { vd::TEXT_PRIMARY }, true);
+        p.text(unit, at + w + 4.0, r.y + 81.0, HUD_SMALL, vd::TEXT_SECONDARY, false);
+        p.text(note, at, r.y + 99.0, HUD_TEXT, vd::TEXT_SECONDARY, false);
     };
     if s.samples == 0 {
         big(p, x, "--", "FPS", "waiting for frames", false);
@@ -1399,22 +1306,20 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect) {
         big(p, x, fps.as_str(), "FPS", note.as_str(), true);
     }
     let detail = chips(&PerfStatus { upscaler: st.live_upscaler, ..*st });
-    draw_chips(p, &detail, x, r.y + 97.0);
+    draw_chips(p, &detail, x, r.y + 109.0);
     let line = resolutions(st);
-    let y = r.y + 133.0;
+    let y = r.y + 146.0;
     let used = p.text(line.as_str(), x, y, HUD_SMALL, vd::TEXT_PRIMARY, true);
     if !st.quality.is_empty() && used + 6.0 + p.measure(st.quality, HUD_SMALL, false) <= inner {
         p.text_right(st.quality, right, y, HUD_SMALL, vd::TEXT_SECONDARY, false);
     }
-    let r = Rect::new(r.x, r.y + 20.0, r.w, r.h - 20.0);
-
-    sparkline(p, v, Rect::new(x, r.y + 123.0, inner, 44.0));
+    sparkline(p, v, Rect::new(x, r.y + 156.0, inner, 44.0));
 
     // How hard the CPU and the card work.
     let gap = 14.0;
     let mw = (inner - gap) / 2.0;
-    meter(p, x, r.y + 188.0, mw, "CPU", st.cpu_pct);
-    meter(p, x + mw + gap, r.y + 188.0, mw, "GPU", st.gpu_pct);
+    meter(p, x, r.y + 222.0, mw, "CPU", st.cpu_pct);
+    meter(p, x + mw + gap, r.y + 222.0, mw, "GPU", st.gpu_pct);
 
     let low = if s.low1_fps > 0.0 {
         Line::format(format_args!("{:.0} fps", s.low1_fps))
@@ -1429,22 +1334,22 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect) {
     let col_w = inner / 3.0;
     for (i, (label, text)) in cols.iter().enumerate() {
         let cx = x + col_w * i as f32;
-        p.text(label, cx, r.y + 218.0, HUD_SMALL, vd::TEXT_SECONDARY, false);
-        p.text(text.as_str(), cx, r.y + 234.0, HUD_VALUE, vd::TEXT_PRIMARY, true);
+        p.text(label, cx, r.y + 253.0, HUD_SMALL, vd::TEXT_SECONDARY, false);
+        p.text(text.as_str(), cx, r.y + 271.0, HUD_VALUE, vd::TEXT_PRIMARY, true);
     }
 
     // Video memory, and what holds it.
-    let vy = r.y + 258.0;
+    let vy = r.y + 297.0;
     p.text("VRAM", x, vy, HUD_SMALL, vd::TEXT_SECONDARY, false);
     let vram: Line<32> = Line::format(format_args!("{:.1} / {:.1} GB", st.vram_used_gb, st.vram_total_gb));
     p.text_right(vram.as_str(), right, vy, HUD_VALUE, vd::TEXT_PRIMARY, true);
     let frac = st.vram_fraction();
-    let bar = Rect::new(x, vy + 6.0, inner, 4.0);
-    p.rect(bar, faded(WHITE, 0.08), vd::RADIUS_PILL);
+    let bar = Rect::new(x, vy + 7.0, inner, 4.0);
+    p.rect(bar, vd::SURFACE_RAISED, vd::RADIUS_PILL);
     let fill = if frac > VRAM_CORAL { vd::STATUS_WARNING } else { vd::ACCENT_CYAN };
     p.rect(Rect::new(bar.x, bar.y, bar.w * frac, bar.h), fill, vd::RADIUS_PILL);
     for (i, (what, gb)) in st.vram_parts[..st.vram_parts_n.min(VRAM_PARTS)].iter().enumerate() {
-        let ly = vy + 28.0 + i as f32 * 16.0;
+        let ly = vy + 29.0 + i as f32 * PART_H;
         p.text(what, x, ly, HUD_TEXT, vd::TEXT_SECONDARY, false);
         let amount: Line<24> = if *gb >= 1.0 {
             Line::format(format_args!("{gb:.2} GB"))
@@ -1456,7 +1361,7 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect) {
 
     // Frame generation's line: grey, or amber when something needs a look.
     let (line, warn) = fg_line(st);
-    let fy = r.bottom() - 12.0;
+    let fy = r.bottom() - 14.0;
     let color = if warn { vd::STATUS_WARNING } else { vd::TEXT_TERTIARY };
     p.text(line.as_str(), x, fy, HUD_TEXT, color, false);
 }
@@ -1466,7 +1371,8 @@ fn spark_range(frame_ms: f32) -> f32 {
 }
 
 fn sparkline(p: &mut Painter, v: &View, g: Rect) {
-    p.rect(g, faded(WHITE, 0.04), vd::RADIUS_S);
+    p.rect(g, faded(vd::SURFACE_BASE, 0.9), vd::RADIUS_S);
+    p.border(g, faded(vd::BORDER_HAIRLINE, 0.75), 1.0, vd::RADIUS_S, None);
     let plot = g.inset(6.0, 6.0);
     let range = spark_range(v.stats.frame_ms);
     let to_y = |ms: f32| plot.bottom() - (ms.clamp(0.0, range) / range) * plot.h;
@@ -1474,7 +1380,7 @@ fn sparkline(p: &mut Painter, v: &View, g: Rect) {
         let y = to_y(ms);
         p.rect(
             Rect::new(plot.x + 30.0, y, plot.w - 30.0, 1.0),
-            faded(WHITE, 0.08),
+            vd::BORDER_HAIRLINE,
             0.0,
         );
         p.text(label, plot.x, y + 4.0, HUD_SMALL, vd::TEXT_TERTIARY, true);
@@ -1574,9 +1480,10 @@ fn toast_rect(lane: ToastLane, w: f32, level: f32, motion: f32) -> Rect {
 
 fn toast_shell(p: &mut Painter, r: Rect, level: f32) {
     p.set_opacity(level.clamp(0.0, 1.0));
-    p.glass(r, vd::GLASS_TINT_FULL, [r.h * 0.5; 4], vd::SHEEN_MAX);
-    p.rect(r, HUD_SHEET, r.h * 0.5);
-    sheen_line(p, Rect::new(r.x + r.h * 0.5, r.y, r.w - r.h, 1.0), 0.40);
+    let radius = look::CARD_RADIUS;
+    p.glass(r, HUD_SHEET, [radius; 4], 0.08);
+    p.rect(r, HUD_SHEET, radius);
+    p.border(r, vd::BORDER_HAIRLINE, 1.0, radius, None);
 }
 
 fn segments_width(p: &mut Painter, segments: &[(&str, Tone)], token: TypeToken) -> f32 {
@@ -1591,15 +1498,10 @@ fn hint_toast(p: &mut Painter, v: &View, lane: ToastLane) {
     let tw = segments_width(p, &segments, ty::LABEL);
     let r = toast_rect(lane, tw + 64.0, v.hint, v.motion());
     toast_shell(p, r, v.hint);
-    p.gradient(
-        Rect::new(r.x + 22.0, r.y + 18.0, 8.0, 8.0),
-        vd::SUNSET_STOPS,
-        vd::SUNSET_ANGLE_DEG,
-        vd::RADIUS_PILL,
-    );
+    p.rect(Rect::new(r.x + 22.0, r.y + 14.0, 4.0, 16.0), vd::ACCENT_CYAN, 2.0);
     let mut x = r.x + 42.0;
     for (s, tone) in segments {
-        x += p.text(s, x, r.y + 28.0, ty::LABEL, tone.color(), false);
+        x += p.text_left_mid(s, x, r.y + r.h * 0.5, ty::LABEL, tone.color(), false);
     }
     p.set_opacity(1.0);
 }
@@ -1684,10 +1586,10 @@ fn notice_toast(p: &mut Painter, v: &View, lane: ToastLane) {
     } else {
         p.check(r.x + 18.0, cy - 7.0, 14.0, vd::ACCENT_CYAN);
     }
-    p.text(
+    p.text_left_mid(
         msg.as_str(),
         r.x + 42.0,
-        cy + 6.0,
+        cy,
         ty::LABEL,
         vd::TEXT_PRIMARY,
         false,
@@ -1700,10 +1602,10 @@ fn notice_toast(p: &mut Painter, v: &View, lane: ToastLane) {
             0.0,
         );
         glyph(p, v.device, Cue::Fix, ux, cy);
-        p.text(
+        p.text_left_mid(
             "Undo",
             ux + gw + 8.0,
-            cy + 6.0,
+            cy,
             ty::LABEL,
             vd::ACCENT_CYAN,
             false,
@@ -1717,12 +1619,12 @@ fn notice_toast(p: &mut Painter, v: &View, lane: ToastLane) {
     p.set_opacity(1.0);
 }
 
-const ACH_GOLD: Rgba = Rgba::hex(0xF5C451);
-const ACH_GOLD_LIGHT: Rgba = Rgba::hex(0xFFE58F);
-const ACH_GOLD_DEEP: Rgba = Rgba::hex(0xC99326);
-const ACH_EMERALD: Rgba = Rgba::hex(0x2ECC8F);
-const ACH_SILVER: Rgba = Rgba::hex(0xD4DCE6);
-const ACH_GRAPHITE: Rgba = Rgba::hex(0x11131A).with_alpha(242);
+pub(crate) const ACH_GOLD: Rgba = Rgba::hex(0xF5C451);
+pub(crate) const ACH_GOLD_LIGHT: Rgba = Rgba::hex(0xFFE58F);
+pub(crate) const ACH_GOLD_DEEP: Rgba = Rgba::hex(0xC99326);
+pub(crate) const ACH_EMERALD: Rgba = Rgba::hex(0x2ECC8F);
+pub(crate) const ACH_SILVER: Rgba = Rgba::hex(0xD4DCE6);
+pub(crate) const ACH_GRAPHITE: Rgba = Rgba::hex(0x11131A).with_alpha(242);
 
 fn tier_accent(tier: AchievementTier) -> Rgba {
     match tier {
@@ -1750,6 +1652,8 @@ fn draw_trophy_emblem(
     };
     let fill = if !unlocked {
         faded(vd::SURFACE_BASE, 0.92)
+    } else if p.on_light {
+        vd::SURFACE_BASE
     } else if tier.is_rare() {
         Rgba::hex(0x241C0E).with_alpha(244)
     } else if tier == AchievementTier::Silver {
@@ -1929,10 +1833,9 @@ fn achievement_toast(
         ACH_EMERALD
     };
     p.set_opacity(level);
-    p.glass(r, ACH_GRAPHITE, [14.0; 4], vd::SHEEN_MAX);
+    p.glass(r, ACH_GRAPHITE, [14.0; 4], 0.08);
     p.rect(r, HUD_SHEET, 14.0);
     p.border(r, faded(accent, 0.55), 1.0, 14.0, None);
-    sheen_line(p, Rect::new(r.x + 14.0, r.y, r.w - 28.0, 1.0), 0.42);
 
     // Left vertical accent bar (gold for Gold/Mythic, emerald for Bronze/Silver).
     let bar = Rect::new(r.x + 7.0, r.y + 10.0, 4.0, r.h - 20.0);
@@ -1961,18 +1864,18 @@ fn achievement_toast(
         r.right() - 18.0
     };
     p.push_clip(Rect::new(text_x, r.y + 4.0, (text_right - text_x).max(0.0), r.h - 8.0));
-    p.text(
+    p.text_left_mid(
         notice.title.as_str(),
         text_x,
-        r.y + 30.0,
+        r.y + 24.0,
         ty::LABEL,
         vd::TEXT_PRIMARY,
         false,
     );
-    p.text(
+    p.text_left_mid(
         notice.subtitle.as_str(),
         text_x,
-        r.y + 51.0,
+        r.y + 45.0,
         ty::CAPTION,
         if notice.tier.is_rare() { ACH_GOLD_LIGHT } else { vd::TEXT_SECONDARY },
         false,
@@ -1985,11 +1888,11 @@ fn achievement_toast(
         p.rect(badge_r, faded(vd::SURFACE_VOID, 0.90), vd::RADIUS_PILL);
         p.rect(badge_r, faded(accent, 0.14), vd::RADIUS_PILL);
         p.border(badge_r, faded(accent, 0.50), 1.0, vd::RADIUS_PILL, None);
-        p.text_center(
+        p.text_mid(
             badge_text.as_str(),
             badge_r.x + badge_r.w * 0.5,
-            badge_r.y + 19.0,
-            ty::CAPTION,
+            badge_r.y + badge_r.h * 0.5,
+            ty::BUTTON,
             if notice.tier.is_rare() { ACH_GOLD_LIGHT } else { vd::TEXT_PRIMARY },
         );
     }
@@ -2017,8 +1920,7 @@ fn achievements_tab(
     let has_ext = !ach.external_mod.as_str().is_empty();
     let summary_h = if has_ext { 92.0 } else { 66.0 };
     let summary_r = Rect::new(card_x, top, card_w, summary_h);
-    p.rect(summary_r, faded(vd::SURFACE_BASE, 0.88), vd::RADIUS_M);
-    p.border(summary_r, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_M, None);
+    look::card(p, summary_r);
 
     let count_line = Line::<48>::format(format_args!(
         "{} / {} Unlocked",
@@ -2028,8 +1930,8 @@ fn achievements_tab(
         "{} / {} G",
         ach.earned_gamerscore, ach.total_gamerscore
     ));
-    p.text(count_line.as_str(), x, top + 28.0, ty::LABEL, vd::TEXT_PRIMARY, true);
-    p.text_right(gs_line.as_str(), right, top + 28.0, ty::LABEL, ACH_GOLD_LIGHT, true);
+    p.text_left_mid(count_line.as_str(), x, top + 23.0, ty::LABEL, vd::TEXT_PRIMARY, true);
+    p.text_right_mid(gs_line.as_str(), right, top + 23.0, ty::LABEL, ACH_GOLD_LIGHT, true);
 
     // Overall progress bar.
     let bar_y = top + 42.0;
@@ -2069,10 +1971,10 @@ fn achievements_tab(
             )),
         };
         p.push_clip(pill_r);
-        p.text(
+        p.text_left_mid(
             note.as_str(),
             pill_r.x + 12.0,
-            pill_r.y + 16.0,
+            pill_r.y + pill_r.h * 0.5,
             ty::OVERLINE,
             vd::STATUS_WARNING,
             false,
@@ -2097,26 +1999,8 @@ fn achievements_tab(
     for (i, (filt, cnt, hit_node)) in filter_specs.iter().enumerate() {
         let cr = Rect::new(card_x + (chip_w + chip_gap) * i as f32, filter_y, chip_w, filter_h);
         let active = v.ach_filter == *filt;
-        let bg = if active {
-            vd::SURFACE_HOVER
-        } else {
-            faded(vd::SURFACE_BASE, 0.85)
-        };
-        let border = if active {
-            vd::ACCENT_CYAN
-        } else {
-            vd::BORDER_HAIRLINE
-        };
-        p.rect(cr, bg, vd::RADIUS_PILL);
-        p.border(cr, border, 1.0, vd::RADIUS_PILL, None);
         let lbl = Line::<32>::format(format_args!("{} ({cnt})", filt.label()));
-        p.text_center(
-            lbl.as_str(),
-            cr.x + cr.w * 0.5,
-            cr.y + 22.0,
-            ty::CAPTION,
-            if active { vd::TEXT_PRIMARY } else { vd::TEXT_SECONDARY },
-        );
+        look::chip(p, cr, lbl.as_str(), active);
         p.hit(*hit_node, Part::Button, cr);
     }
 
@@ -2124,8 +2008,7 @@ fn achievements_tab(
     let strip_h = 112.0;
     let strip_y = bottom - GAP - strip_h;
     let strip_r = Rect::new(card_x, strip_y, card_w, strip_h);
-    p.rect(strip_r, faded(vd::SURFACE_BASE, 0.88), vd::RADIUS_M);
-    p.border(strip_r, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_M, None);
+    look::card(p, strip_r);
 
     let filtered_count = ach.filtered_count(v.ach_filter);
     let ctrl_base = 1 + filtered_count;
@@ -2138,42 +2021,42 @@ fn achievements_tab(
 
     let ctrl_labels = [
         (
-            "TOASTS",
+            "Toasts",
             Line::<24>::format(format_args!("{}", cfg.toasts.label())),
             node::ACH_CTRL_TOASTS,
             false,
             false,
         ),
         (
-            "SOUND",
+            "Sound",
             Line::<24>::format(format_args!("{}", if cfg.sound { "On" } else { "Off" })),
             node::ACH_CTRL_SOUND,
             false,
             false,
         ),
         (
-            "VOLUME",
+            "Volume",
             Line::<24>::format(format_args!("{}%", cfg.volume)),
             node::ACH_CTRL_VOLUME,
             true,
             false,
         ),
         (
-            "POSITION",
+            "Position",
             Line::<24>::format(format_args!("{}", cfg.position.short_label())),
             node::ACH_CTRL_POSITION,
             false,
             false,
         ),
         (
-            "SECRETS",
+            "Secrets",
             Line::<24>::format(format_args!("{}", if cfg.hide_secrets { "Hidden" } else { "Shown" })),
             node::ACH_CTRL_SECRETS,
             false,
             false,
         ),
         (
-            "PREVIEW",
+            "Preview",
             Line::<24>::format(format_args!("Test Toast")),
             node::ACH_CTRL_TEST_TOAST,
             false,
@@ -2194,24 +2077,17 @@ fn achievements_tab(
         if focused {
             focus_frame(p, cr);
         } else if *is_action {
-            p.rect(cr, faded(ACH_GOLD, 0.16), vd::RADIUS_M);
-            p.border(cr, faded(ACH_GOLD, 0.55), 1.0, vd::RADIUS_M, None);
+            look::raised(p, cr);
         } else {
-            p.rect(cr, faded(vd::SURFACE_RAISED, 0.90), vd::RADIUS_M);
-            p.border(cr, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_M, None);
+            look::well(p, cr, look::ROW_RADIUS);
         }
         p.push_clip(cr);
         if *is_action {
-            p.text_center(
-                val.as_str(),
-                cr.x + cr.w * 0.5,
-                cr.y + cr.h * 0.5 + 5.0,
-                ty::CAPTION,
-                ACH_GOLD_LIGHT,
-            );
+            p.text_mid(val.as_str(), cr.x + cr.w * 0.5, cr.y + cr.h * 0.5 - 1.0, ty::BUTTON, vd::TEXT_PRIMARY);
         } else {
-            p.text(k, cr.x + 10.0, cr.y + 14.0, ty::OVERLINE, vd::TEXT_TERTIARY, false);
-            p.text(val.as_str(), cr.x + 10.0, cr.y + 33.0, ty::CAPTION, vd::TEXT_PRIMARY, true);
+            let cy = cr.y + cr.h * 0.5;
+            p.text_left_mid(k, cr.x + 14.0, cy, ty::CAPTION, vd::TEXT_SECONDARY, false);
+            p.text_right_mid(val.as_str(), cr.right() - 14.0, cy, ty::BUTTON, vd::TEXT_PRIMARY, true);
         }
         p.pop_clip();
         if *is_stepper {
@@ -2233,7 +2109,7 @@ fn achievements_tab(
             AchievementFilter::Locked => "All achievements unlocked!",
             AchievementFilter::All => "No achievements recorded for this title.",
         };
-        p.text_center(
+        p.text_mid(
             empty,
             sheet.x + sheet.w * 0.5,
             list_top + list_h * 0.45,
@@ -2306,7 +2182,7 @@ fn paint_achievement_row(
             } else {
                 faded(vd::SURFACE_BASE, 0.72)
             },
-            vd::RADIUS_M,
+            look::ROW_RADIUS,
         );
         p.border(
             r,
@@ -2316,7 +2192,7 @@ fn paint_achievement_row(
                 faded(vd::BORDER_HAIRLINE, 0.65)
             },
             1.0,
-            vd::RADIUS_M,
+            look::ROW_RADIUS,
             None,
         );
     }
@@ -2345,7 +2221,7 @@ fn paint_achievement_row(
     p.text(
         title,
         text_x,
-        r.y + 23.0,
+        r.y + 22.0,
         ty::LABEL,
         if row.unlocked() { vd::TEXT_PRIMARY } else { vd::TEXT_SECONDARY },
         false,
@@ -2356,7 +2232,7 @@ fn paint_achievement_row(
             "Continue playing to unlock this secret achievement.",
             text_x,
             r.y + 44.0,
-            ty::CAPTION,
+            ty::HELP,
             vd::TEXT_TERTIARY,
             false,
         );
@@ -2377,7 +2253,7 @@ fn paint_achievement_row(
             prog.as_str(),
             text_x + bar_w + 10.0,
             r.y + 45.0,
-            ty::CAPTION,
+            ty::HELP,
             vd::TEXT_TERTIARY,
             true,
         );
@@ -2386,7 +2262,7 @@ fn paint_achievement_row(
             row.description.as_str(),
             text_x,
             r.y + 44.0,
-            ty::CAPTION,
+            ty::HELP,
             vd::TEXT_TERTIARY,
             false,
         );
@@ -2405,8 +2281,8 @@ fn paint_achievement_row(
         p.text_right(
             badge.as_str(),
             r.right() - 12.0,
-            r.y + 23.0,
-            ty::CAPTION,
+            r.y + 22.0,
+            ty::BUTTON,
             if row.unlocked() {
                 tier_accent(row.tier)
             } else {
@@ -2434,7 +2310,7 @@ fn paint_achievement_row(
         if row.unlocked() {
             ACH_EMERALD
         } else {
-            vd::TEXT_DISABLED
+            vd::TEXT_SECONDARY
         },
         true,
     );
@@ -2699,7 +2575,7 @@ mod tests {
         packet.reset(OutputSpec::new(1920, 1080, 1), 1);
         let mut p = Painter::new(&mut packet, &mut text);
         for label in [FULL_MENU_LABEL, "Bug Bundle", EXIT_GAME_LABEL] {
-            let w = p.measure(label, FOOTER_TYPE, false);
+            let w = p.measure(label, ty::BUTTON, false);
             assert!(w + 18.0 <= BUTTON_W, "{label} is {w:.0} wide");
         }
         assert!(bundle::BUTTON_LABEL.contains(bundle::HOTKEY));

@@ -62,7 +62,7 @@ unsafe fn show() -> windows::core::Result<()> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let fonts = 0u32;
-        let bytes = include_bytes!("../../../assets/fonts/Huatweni-Wide.ttf");
+        let bytes = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
         let font = AddFontMemResourceEx(bytes.as_ptr().cast(), bytes.len() as u32, None, &fonts);
         let class = w!("HuatweniImport");
         let made = WNDCLASSW {
@@ -172,7 +172,7 @@ unsafe fn fill(dc: HDC, area: RECT, rgb: u32) {
 unsafe fn write(dc: HDC, text: &str, (top, bottom): (i32, i32), wide: i32, size: i32, rgb: u32, face: windows::core::PCWSTR) {
     // SAFETY: the font is made and let go of here; the text outlives the call.
     unsafe {
-        let font = CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face);
+        let font = CreateFontW(-size, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face);
         let was = SelectObject(dc, font.into());
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, color(rgb));
@@ -201,12 +201,12 @@ unsafe fn draw(dc: HDC, wide: i32, high: i32, percent: u32) {
             ..Default::default()
         };
         SetDIBitsToDevice(dc, (wide - side) / 2, s(26), side as u32, side as u32, 0, 0, 0, side as u32, logo(side as u32).as_ptr().cast(), &head, DIB_RGB_COLORS);
-        write(dc, "Moving your settings and saves", (s(124), s(152)), wide, s(17), TEXT, w!("Huatweni Wide SemiBold"));
-        write(dc, "Only this once. Your old files stay where they are.", (s(152), s(176)), wide, s(12), MUTED, w!("Segoe UI"));
+        write(dc, "Moving your settings and saves", (s(124), s(152)), wide, s(17), TEXT, w!("Inter SemiBold"));
+        write(dc, "Only this once. Your old files stay where they are.", (s(152), s(176)), wide, s(13), MUTED, w!("Inter SemiBold"));
         let (left, right, top, bottom) = (s(60), wide - s(60), s(196), s(202));
         fill(dc, RECT { left, top, right, bottom }, RAISED);
         fill(dc, RECT { left, top, right: left + (right - left) * percent as i32 / 100, bottom }, ACCENT);
-        write(dc, &format!("{percent}%"), (s(208), s(230)), wide, s(12), MUTED, w!("Segoe UI"));
+        write(dc, &format!("{percent}%"), (s(208), s(230)), wide, s(13), MUTED, w!("Inter SemiBold"));
     }
 }
 
@@ -214,7 +214,7 @@ unsafe fn draw(dc: HDC, wide: i32, high: i32, percent: u32) {
 fn the_window_shows_what_is_done() {
     // SAFETY: a picture in memory, let go of at the end.
     unsafe {
-        let bytes = include_bytes!("../../../assets/fonts/Huatweni-Wide.ttf");
+        let bytes = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
         let count = 0u32;
         let font = AddFontMemResourceEx(bytes.as_ptr().cast(), bytes.len() as u32, None, &count);
         assert!(!font.is_invalid());

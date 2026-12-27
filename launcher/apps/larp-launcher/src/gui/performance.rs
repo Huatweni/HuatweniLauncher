@@ -1,7 +1,7 @@
 //! Tools → Performance: the last session's report (`larp_launcher::perf`), compared with the
 //! one before, plus the recent history. Read from the logs when the page opens; nothing runs.
 use super::kit::BAD;
-use super::paint::{AMBER, LINE, PANEL, SUB, WHITE, boxy, fit, label};
+use super::paint::{AMBER, LINE, PANEL, SUB, WHITE, boxy, fit};
 use super::*;
 use larp_launcher::perf::{self, Session, Summary};
 
@@ -69,15 +69,15 @@ impl AppState {
     }
 
     pub(crate) fn performance(&mut self, p: &mut Painter, x: f32, y: f32) {
-        let body = TypeToken { size: 15., line: 22., semibold: false };
-        let small = TypeToken { size: 13., line: 18., semibold: true };
+        let body = super::kit::tok(super::kit::Size::Body);
+        let small = super::kit::tok(super::kit::Size::Small);
         self.back(p, x, y, "Performance");
         self.button(p, PERF_REFRESH, Rect::new(x + 1232. - 300., y + 100., 120., 42.), "Refresh", false);
         self.button(p, PERF_SAVE, Rect::new(x + 1232. - 170., y + 100., 170., 42.), "Save report", false);
         if let Some(problem) = self.perf.problem.clone() {
             let r = Rect::new(x + 48., y + 170., 1184., 80.);
             boxy(p, r, PANEL);
-            label(p, &problem, r.x + 24., r.y + 48., 17., SUB);
+            super::paint::mid(p, &problem, r.x + 24., r.y + r.h * 0.5, 17., SUB);
             return;
         }
         let s = self.perf.summary.clone();
@@ -93,7 +93,7 @@ impl AppState {
             s.gameplay_minutes
         );
         let head = fit(p, &head, 1184., 15.);
-        p.text(&head, x + 48., y + 176., body, SUB, false);
+        p.text_left_mid(&head, x + 48., y + 176., body, SUB, false);
 
         // Six numbers, each with the change since the previous session.
         // `higher_better`: None for a number that is neither good nor bad by itself.
@@ -127,19 +127,19 @@ impl AppState {
         for (i, (title, value, detail, (change, tone))) in cards.iter().enumerate() {
             let r = Rect::new(x + 48. + i as f32 * (cw + gap), cy, cw, 118.);
             boxy(p, r, PANEL.alpha(0.92));
-            label(p, title, r.x + 16., r.y + 26., 12., SUB.alpha(0.8));
-            label(p, value, r.x + 16., r.y + 60., 26., WHITE);
-            let d = fit(p, detail, cw - 28., 13.);
-            p.text(&d, r.x + 16., r.y + 84., small, SUB, false);
-            let c = fit(p, change, cw - 28., 13.);
-            p.text(&c, r.x + 16., r.y + 104., small, *tone, false);
+            super::paint::mid(p, title, r.x + 16., r.y + 21., 13., SUB.alpha(0.8));
+            super::paint::mid(p, value, r.x + 16., r.y + 51., 24., WHITE);
+            let d = fit(p, detail, cw - 32., 13.);
+            p.text_left_mid(&d, r.x + 16., r.y + 79., small, SUB, false);
+            let c = fit(p, change, cw - 32., 13.);
+            p.text_left_mid(&c, r.x + 16., r.y + 97., small, *tone, false);
         }
 
         // What it means.
         let findings = s.findings(&self.perf.session);
         let fr = Rect::new(x + 48., y + 328., 1184., 236.);
         boxy(p, fr, PANEL.alpha(0.92));
-        label(p, "WHAT THIS MEANS", fr.x + 20., fr.y + 30., 12., SUB.alpha(0.8));
+        super::paint::mid(p, "WHAT THIS MEANS", fr.x + 20., fr.y + 30., 12., SUB.alpha(0.8));
         p.push_clip(fr);
         let mut ty = fr.y + 60.;
         for f in &findings {
@@ -152,7 +152,7 @@ impl AppState {
 
         // Recent sessions.
         let hy = y + 578.;
-        label(p, "RECENT SESSIONS", x + 48., hy, 12., SUB.alpha(0.8));
+        super::paint::mid(p, "RECENT SESSIONS", x + 60., hy, 12., SUB.alpha(0.8));
         let cols: [(&str, f32); 8] = [
             ("When", 0.),
             ("Settings", 130.),
@@ -164,12 +164,12 @@ impl AppState {
             ("Least free", 1060.),
         ];
         for (name, cx) in cols {
-            p.text(name, x + 60. + cx, hy + 26., small, SUB, false);
+            p.text_left_mid(name, x + 60. + cx, hy + 20., small, SUB, false);
         }
         p.rect(Rect::new(x + 48., hy + 34., 1184., 1.), LINE, 0.);
         let rows: Vec<Summary> = self.perf.history.iter().take(5).cloned().collect();
         for (i, h) in rows.iter().enumerate() {
-            let ry = hy + 58. + i as f32 * 26.;
+            let ry = hy + 48. + i as f32 * 26.;
             let tone = if i == 0 { WHITE } else { SUB };
             let settings = fit(p, &h.settings, 410., 13.);
             let cells = [
@@ -183,7 +183,7 @@ impl AppState {
                 h.min_free_mb.map_or("?".into(), |f| format!("{f} MB")),
             ];
             for ((_, cx), cell) in cols.iter().zip(cells.iter()) {
-                p.text(cell, x + 60. + cx, ry, small, tone, false);
+                p.text_left_mid(cell, x + 60. + cx, ry, small, tone, false);
             }
         }
     }

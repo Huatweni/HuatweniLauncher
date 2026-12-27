@@ -646,7 +646,7 @@ impl Surface {
                 0,
                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
-            let _ = ShowWindow(hwnd, if smoke { SW_SHOWNOACTIVATE } else { SW_SHOW });
+            let _ = ShowWindow(hwnd, if smoke { SW_HIDE } else { SW_SHOW });
             let tier = match std::env::var("LARP_GUI_RENDERER").as_deref() {
                 Ok("warp") => 1,
                 Ok("soft") => 2,

@@ -22,8 +22,8 @@ pub fn link() {
 #pragma code_page(65001)
 101 ICON "{icon}"
 1 VERSIONINFO
-FILEVERSION 3,0,0,0
-PRODUCTVERSION 3,0,0,0
+FILEVERSION 3,0,1,0
+PRODUCTVERSION 3,0,1,0
 BEGIN
  BLOCK "StringFileInfo"
  BEGIN
@@ -31,8 +31,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "{title}\0"
    VALUE "ProductName", "{title}\0"
-   VALUE "ProductVersion", "3.0.0\0"
-   VALUE "FileVersion", "3.0.0\0"
+   VALUE "ProductVersion", "3.0.1\0"
+   VALUE "FileVersion", "3.0.1\0"
   END
  END
  BLOCK "VarFileInfo"

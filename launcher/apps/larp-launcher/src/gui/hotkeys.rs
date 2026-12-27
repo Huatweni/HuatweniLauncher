@@ -6,7 +6,7 @@
 //! are truekeys' helper keys (other sections press them with `key:F21` and the like), so they are
 //! never shown, moved or written.
 use super::kit;
-use super::paint::{AMBER, CYAN, DARK, LINE, PANEL, SUB, WHITE, boxy, fit, label};
+use super::paint::{AMBER, CYAN, DARK, LINE, PANEL, SUB, WHITE, boxy, fit};
 use super::*;
 
 pub(crate) const HK_GROUP: u32 = 1050;
@@ -621,11 +621,11 @@ pub(crate) fn layout() -> Vec<Cap> {
     ]);
     // Navigation cluster and arrows.
     let nx = 15.25;
-    row(0., nx, &[("Pause", "Pause", 1.)]);
-    row(y, nx, &[("Insert", "Ins", 1.), ("Home", "Home", 1.), ("PageUp", "PgUp", 1.)]);
-    row(y + 1., nx, &[("Delete", "Del", 1.), ("End", "End", 1.), ("PageDown", "PgDn", 1.)]);
-    row(y + 3., nx + 1., &[("Up", "↑", 1.)]);
-    row(y + 4., nx, &[("Left", "←", 1.), ("Down", "↓", 1.), ("Right", "→", 1.)]);
+    row(0., nx, &[("Pause", "Pause", 1.25)]);
+    row(y, nx, &[("Insert", "Ins", 1.), ("Home", "Home", 1.12), ("PageUp", "PgUp", 1.)]);
+    row(y + 1., nx, &[("Delete", "Del", 1.), ("End", "End", 1.12), ("PageDown", "PgDn", 1.)]);
+    row(y + 3., nx + 1.06, &[("Up", "↑", 1.)]);
+    row(y + 4., nx, &[("Left", "←", 1.), ("Down", "↓", 1.12), ("Right", "→", 1.)]);
     // Number pad.
     let px = 18.5;
     row(y, px + 1., &[("NumDiv", "/", 1.), ("NumMul", "*", 1.), ("NumSub", "-", 1.)]);
@@ -975,21 +975,22 @@ impl AppState {
         if let Some(problem) = self.hk.problem.clone() {
             let r = Rect::new(x + 48., y + 160., 1184., 80.);
             boxy(p, r, PANEL);
-            label(p, &problem, r.x + 24., r.y + 48., 18., AMBER);
+            p.text_left_mid(&problem, r.x + 24., r.y + r.h / 2., kit::bold(17.), AMBER, false);
             return;
         }
         // The mouse: truekeys' speeds and invert Y, live like the keys.
         let strip = Rect::new(x + 48., y + 144., 1184., 44.);
         kit::plate(p, strip, 12., 6.);
-        label(p, "SENSITIVITY", strip.x + 16., strip.y + 28., 12., SUB.alpha(0.8));
+        let cy = strip.y + strip.h / 2.;
+        p.text_left_mid("SENSITIVITY", strip.x + 16., cy, kit::bold(13.), SUB.alpha(0.8), false);
         let text = self.hk.text.clone().unwrap_or_default();
         let mut mx = strip.x + 124.;
         for (i, (key, name)) in MOUSE.iter().enumerate() {
             let value = mouse_value(&text, key).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
-            p.text(name, mx, strip.y + 28., small(14.), WHITE, false);
+            p.text_left_mid(name, mx, cy, small(14.), WHITE, false);
             let bx = mx + 70.;
             self.button(p, HK_MOUSE + 2 * i as u32, Rect::new(bx, strip.y + 6., 32., 32.), "−", false);
-            p.text_center(&format!("{value:.2}"), bx + 66., strip.y + 28., small(15.), WHITE);
+            p.text_mid(&format!("{value:.2}"), bx + 66., cy, small(15.), WHITE);
             self.button(p, HK_MOUSE + 2 * i as u32 + 1, Rect::new(bx + 100., strip.y + 6., 32., 32.), "+", false);
             mx = bx + 144.;
         }
@@ -1016,11 +1017,13 @@ impl AppState {
             .map(|k| k.to_ascii_lowercase())
             .collect();
         used.dedup();
-        let (u, gap) = (40., 4.);
+        let gap = 4.;
+        let ux = (strip.w + gap) / 26.5; // Last mouse key ends at 26.5 units.
+        let uy = 40.;
         let (kx, ky) = (x + 48., y + 198.);
         for (i, c) in layout().iter().enumerate() {
             let id = HK_KEY + i as u32;
-            let r = Rect::new(kx + c.x * u, ky + c.y * u, c.w * u - gap, c.h * u - gap);
+            let r = Rect::new(kx + c.x * ux, ky + c.y * uy, c.w * ux - gap, c.h * uy - gap);
             let lower = c.name.to_ascii_lowercase();
             let is_sel = sel_key.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(c.name));
             let is_info = self.hk.info.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(c.name));
@@ -1054,14 +1057,14 @@ impl AppState {
                 None,
             );
             let r = face;
-            let mut size = if c.cap.chars().count() > 3 { 11.5 } else { 14. };
-            while size > 8. && p.measure(c.cap, small(size), false) > r.w - 5. {
+            let mut size = 14.;
+            while size > 12.5 && p.measure(c.cap, small(size), false) > r.w - 5. {
                 size -= 0.5;
             }
-            p.text_center(
+            p.text_mid(
                 c.cap,
                 r.x + r.w * 0.5,
-                r.y + r.h * 0.5 + size * 0.36,
+                r.y + r.h * 0.5,
                 small(size),
                 if is_sel {
                     DARK
@@ -1074,7 +1077,7 @@ impl AppState {
             p.hit(id, Part::Button, r);
             self.ring(p, id, r);
         }
-        label(p, "MOUSE", kx + 23. * u, ky + 0.62 * u, 13., SUB.alpha(0.7));
+        p.text_mid("MOUSE", kx + 24.75 * ux - gap / 2., ky + (uy - gap) / 2., small(13.), SUB.alpha(0.7));
         // The line under the keyboard: what is selected, or what a clicked key does.
         let info_r = Rect::new(x + 48., y + 466., 1184., 36.);
         kit::plate(p, info_r, 11., 5.);
@@ -1124,7 +1127,7 @@ impl AppState {
         let page = self.hk.page.min(pages - 1);
         let pager = if pages > 1 { 150. } else { 0. };
         let t = fit(p, &info, 1040. - pager, 15.);
-        p.text(&t, info_r.x + 18., info_r.y + 24., small(15.), WHITE, false);
+        p.text_left_mid(&t, info_r.x + 18., info_r.y + info_r.h / 2., small(15.), WHITE, false);
         if selected.is_some() || self.hk.info.is_some() {
             self.button(p, HK_CLEAR, Rect::new(info_r.right() - 96. - pager, info_r.y + 3., 90., 30.), "Clear", false);
         }
@@ -1146,11 +1149,11 @@ impl AppState {
             let cap = key.as_deref().map(cap_of).unwrap_or("—").to_string();
             let kw = (p.measure(&cap, small(13.), false) + 18.).max(34.);
             let name = fit(p, &a.label, cw - kw - 30., 15.);
-            p.text(&name, r.x + 12., r.y + 22., small(15.), WHITE, false);
+            p.text_left_mid(&name, r.x + 12., r.y + rh / 2., small(15.), WHITE, false);
             let kr = Rect::new(r.right() - kw - 6., r.y + 4., kw, rh - 8.);
             p.rect(kr, if on { CYAN } else { kit::BG }, 6.);
             p.border(kr, LINE, 1., 6., None);
-            p.text_center(&cap, kr.x + kw * 0.5, kr.y + 16., small(13.), if on { DARK } else { WHITE });
+            p.text_mid(&cap, kr.x + kw * 0.5, kr.y + kr.h / 2., small(13.), if on { DARK } else { WHITE });
             p.hit(id, Part::Button, r);
             self.ring(p, id, r);
         }
@@ -1158,7 +1161,7 @@ impl AppState {
             let by = info_r.y + 3.;
             let bx = info_r.right() - 144.;
             self.button(p, HK_PREV, Rect::new(bx, by, 36., 30.), "‹", false);
-            p.text_center(&format!("{} / {}", page + 1, pages), bx + 69., by + 20., small(14.), SUB);
+            p.text_mid(&format!("{} / {}", page + 1, pages), bx + 69., by + 15., small(14.), SUB);
             self.button(p, HK_NEXT, Rect::new(bx + 102., by, 36., 30.), "›", false);
         }
     }

@@ -155,7 +155,7 @@ fn noise(seed: &mut u32) -> f32 {
     *seed as i32 as f32 / 2147483648.
 }
 
-// Everything heard while the text types out, at `t` seconds. It fades out under the glare.
+// Everything heard while the logo is drawn and the name typed, at `t` seconds. It fades out under the glare.
 struct Titles {
     seed: u32,
     air: f32,
@@ -180,7 +180,7 @@ impl Titles {
         let drone = (TAU * 55. * t).sin() + 0.6 * (TAU * 82.5 * t).sin();
         let mut out = 0.024 * grow * drone + 0.11 * grow * grow * (self.air - self.floor);
 
-        // The deep hit under the first letter: a falling boom with a short thud.
+        // The deep hit as the first light appears: a falling boom with a short thud.
         let hit = t - step;
         if hit >= 0. {
             let phase = TAU * (44. * hit + 46. * 0.12 * (1. - (-hit / 0.12).exp()));
@@ -190,16 +190,17 @@ impl Titles {
         }
 
         // A soft key tick as each letter appears.
-        for (i, c) in super::TITLE.chars().chain(super::VERSION.chars()).enumerate() {
-            let age = t - (i + 1) as f32 * step;
+        let typing = super::TYPE_MS as f32 / 1000.;
+        for (i, c) in super::TITLE.chars().enumerate() {
+            let age = t - typing - (i + 1) as f32 * step;
             if c != ' ' && (0.0..0.03).contains(&age) {
                 let env = (age / 0.001).min(1.) * (-age / 0.006).exp();
                 out += env * (0.022 * (TAU * 2100. * age).sin() + 0.018 * white);
             }
         }
 
-        // A quiet chime when the version starts.
-        let chime = t - (super::TITLE.len() + 1) as f32 * step;
+        // A quiet chime when the last letter stands.
+        let chime = t - typing - super::TITLE.len() as f32 * step;
         if chime >= 0. {
             let tone = (TAU * 659.25 * chime).sin() + 0.6 * (TAU * 987.77 * chime).sin();
             out += 0.02 * (chime / 0.008).min(1.) * (-chime / 0.3).exp() * tone;
@@ -208,8 +209,8 @@ impl Titles {
     }
 }
 
-/// The built-in sound: a deep hit and a rising build as the text types out, then a shimmer with
-/// the first sweep of light.
+/// The built-in sound: a deep hit and a rising build while the logo is drawn and the name typed,
+/// then a shimmer with the light around the logo.
 fn synthesize() -> Pcm {
     use std::f32::consts::TAU;
     let glare = super::glare_start();

@@ -549,6 +549,7 @@ dependencies = [
  "fontdue",
  "png",
  "sha2",
+ "ttf-parser",
 ]
 
 [[package]]

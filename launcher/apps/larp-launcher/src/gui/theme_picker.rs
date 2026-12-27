@@ -151,11 +151,11 @@ impl AppState {
 
     /// The theme grid, `top` is where its header starts.
     pub(crate) fn theme_grid(&mut self, p: &mut Painter, x: f32, top: f32, w: f32) {
-        p.text("Theme", x + 4., top + 26., bold(18.), TEXT, false);
-        p.text(
+        p.text_left_mid("Theme", x, top + 20., bold(17.), TEXT, false);
+        p.text_left_mid(
             "Colours of the launcher, the counter and the menu in the game. Themes are small files you can share.",
-            x + 4.,
-            top + 48.,
+            x,
+            top + 43.,
             tok(Size::Small),
             TEXT_MUTE,
             false,
@@ -173,9 +173,9 @@ impl AppState {
         let name = palette(&self.cfg.ui.ui_theme).name;
         let custom = format!("Customize “{name}”");
         let cw1 = (p.measure(&custom, bold(14.), false) + 56.).min(330.);
-        self.btn(p, THEME_CUSTOM, Rect::new(x + 4., by, cw1, 40.), &custom, Tone::Main);
-        self.btn(p, THEME_IMPORT, Rect::new(x + cw1 + 16., by, 200., 40.), "Import theme file…", Tone::Secondary);
-        self.btn(p, THEME_FOLDER, Rect::new(x + cw1 + 228., by, 200., 40.), "Open themes folder", Tone::Ghost);
+        self.btn(p, THEME_CUSTOM, Rect::new(x, by, cw1, 40.), &custom, Tone::Main);
+        self.btn(p, THEME_IMPORT, Rect::new(x + cw1 + 12., by, 200., 40.), "Import theme file…", Tone::Secondary);
+        self.btn(p, THEME_FOLDER, Rect::new(x + cw1 + 224., by, 200., 40.), "Open themes folder", Tone::Ghost);
     }
 
     fn theme_card(&mut self, p: &mut Painter, id: u32, r: Rect, t: &Palette, on: bool) {
@@ -195,23 +195,26 @@ impl AppState {
         let b1 = Rect::new(bx, pv.y + 10., bw * 0.62, 18.);
         p.rect(b1, raw(t.raised), 5.);
         p.rect(Rect::new(b1.x + 7., b1.y + 6., 6., 6.), raw(t.secondary), 3.);
-        p.text("Aa", b1.x + 18., b1.y + 13., bold(9.5), raw(t.text), false);
+        p.text_left_mid("Aa", b1.x + 18., b1.y + b1.h / 2., bold(13.), raw(t.text), false);
         let b2 = Rect::new(pv.right() - 10. - bw * 0.5, pv.y + 33., bw * 0.5, 18.);
         p.rect(b2, raw(t.accent), 5.);
-        p.text("Hi team", b2.x + 7., b2.y + 13., bold(9.), raw(t.on_accent), false);
+        let heavy = p.heavy;
+        p.heavy = true;
+        p.text_mid("Hi", b2.x + b2.w / 2., b2.y + b2.h / 2., bold(13.), raw(t.on_accent));
+        p.heavy = heavy;
         let b3 = Rect::new(bx, pv.y + 56., bw * 0.5, 16.);
         p.rect(b3, raw(t.surface), 5.);
         p.rect(Rect::new(b3.x + 7., b3.y + 5., 6., 6.), Rgba::hex(0x3ddc96), 3.);
-        p.text("ok", b3.x + 18., b3.y + 12., bold(9.), raw(t.text), false);
+        p.text_left_mid("ok", b3.x + 18., b3.y + b3.h / 2., bold(13.), raw(t.text), false);
         let sy = pv.bottom() - 7.;
         p.rect(Rect::new(bx, sy, bw * 0.45, 3.), raw(t.accent), 1.5);
         p.rect(Rect::new(bx + bw * 0.48, sy, bw * 0.28, 3.), raw(t.secondary), 1.5);
         p.rect(Rect::new(bx + bw * 0.79, sy, bw * 0.21, 3.), raw(0xff5d6c), 1.5);
         // Name and blurb.
-        let name = clip_text(p, t.name, r.w - 24., bold(14.5));
-        p.text(&name, r.x + 12., r.y + 120., bold(14.5), TEXT, false);
+        let name = clip_text(p, t.name, r.w - 24., bold(15.));
+        p.text_left_mid(&name, r.x + 12., r.y + 114., bold(15.), TEXT, false);
         let blurb = clip_text(p, t.blurb, r.w - 24., tok(Size::Small));
-        p.text(&blurb, r.x + 12., r.y + 140., tok(Size::Small), TEXT_MUTE, false);
+        p.text_left_mid(&blurb, r.x + 12., r.y + 135., tok(Size::Small), TEXT_MUTE, false);
         if on {
             let d = Rect::new(r.right() - 34., r.y + 16., 18., 18.);
             p.rect(d, ACCENT, 9.);

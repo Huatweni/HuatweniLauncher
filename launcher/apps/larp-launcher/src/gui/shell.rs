@@ -1,4 +1,4 @@
-//! The window's frame: the window buttons and the glow along its edge, the logo and main tabs on
+//! The window's frame: the window buttons and the line along its edge, the logo and main tabs on
 //! a panel down the left side, the sub tabs and setting search along the top, and the dock at the
 //! bottom (status, PLAY with its menu).
 use super::kit::*;
@@ -6,6 +6,18 @@ use super::paint::{AMBER, GRAD, canvas};
 use super::*;
 
 pub(crate) const SIDEBAR_W: f32 = 176.;
+/// The panel itself, painted from the window's left edge. Everything on it stands in one column
+/// with the same room left and right, and icons, card and version text share one left edge.
+const PANEL_W: f32 = SIDEBAR_W - 4.;
+const PANEL_PAD: f32 = 12.;
+const COLUMN_W: f32 = PANEL_W - 2. * PANEL_PAD;
+const COLUMN_INSET: f32 = 14.;
+/// The dock's height, and the version button in it, level with PLAY.
+const DOCK_H: f32 = 72.;
+const VERSION_H: f32 = 48.;
+fn version_rect(fh: f32) -> Rect {
+    Rect::new(PANEL_PAD, fh - (DOCK_H + VERSION_H) * 0.5, COLUMN_W, VERSION_H)
+}
 pub(crate) const SUB_H: f32 = 52.;
 /// Where page content starts and the bottom bar begins (canvas units).
 pub(crate) const CONTENT_TOP: f32 = SUB_H + 4.;
@@ -33,39 +45,52 @@ pub(crate) fn content(x: f32) -> Rect {
     Rect::new(x + 48., CONTENT_TOP + 8., 1184., BOTTOM_TOP - CONTENT_TOP - 16.)
 }
 
-/// The five main tabs' pictures, 18 x 18, drawn from simple shapes.
+/// The five main tabs' pictures, 18 x 18, all in the same thin line with round ends.
 fn nav_icon(p: &mut Painter, i: usize, x: f32, y: f32, c: Rgba) {
+    const W: f32 = 1.6;
+    let at = |dx: f32, dy: f32| [x + dx, y + dy];
     match i {
+        // A house.
         0 => {
-            p.shape(Rect::new(x, y, 18., 9.), Shape::TriangleUp, c);
-            p.rect_corners(Rect::new(x + 3., y + 9., 12., 8.), c, [0., 0., 2., 2.]);
+            lines(p, &[at(1.2, 8.6), at(9., 1.8), at(16.8, 8.6)], W, c);
+            lines(p, &[at(3.6, 7.), at(3.6, 16.2), at(14.4, 16.2), at(14.4, 7.)], W, c);
+            lines(p, &[at(7., 16.), at(7., 11.2), at(11., 11.2), at(11., 16.)], W, c);
         }
+        // Three sliders. The lines stop at the knobs.
         1 => {
-            for (n, k) in [5., 11., 3.].into_iter().enumerate() {
-                let ly = y + 3. + n as f32 * 6.;
-                p.rect(Rect::new(x, ly, 18., 1.8), c, 0.9);
-                p.rect(Rect::new(x + k, ly - 2., 5., 5.8), c, 2.);
+            for (cx, cy) in [(6., 3.), (12., 9.), (5., 15.)] {
+                p.segment(at(1., cy), at(cx - 2.4, cy), W, c);
+                p.segment(at(cx + 2.4, cy), at(17., cy), W, c);
+                p.border_free(Rect::new(x + cx - 2.8, y + cy - 2.8, 5.6, 5.6), c, W, 2.8);
             }
         }
+        // Three tiles and a plus.
         2 => {
-            for (dx, dy) in [(0., 0.), (10., 0.), (0., 10.)] {
-                p.rect(Rect::new(x + dx, y + dy, 8., 8.), c, 2.);
+            for (dx, dy) in [(1., 1.), (10.4, 1.), (1., 10.4)] {
+                p.border_free(Rect::new(x + dx, y + dy, 6.6, 6.6), c, W, 1.8);
             }
-            p.border(Rect::new(x + 10., y + 10., 8., 8.), c, 1.6, 2., None);
+            p.segment(at(13.7, 10.8), at(13.7, 16.6), W, c);
+            p.segment(at(10.8, 13.7), at(16.6, 13.7), W, c);
         }
+        // A disk.
         3 => {
-            p.border(Rect::new(x + 1., y + 1., 16., 16.), c, 1.8, 3., None);
-            p.rect(Rect::new(x + 5., y + 1., 8., 6.), c, 1.);
-            p.rect(Rect::new(x + 4.5, y + 10.5, 9., 6.), c, 1.);
+            let edge = [
+                at(2.6, 1.8), at(12.6, 1.8), at(16.2, 5.4), at(16.2, 15.4), at(15.4, 16.2),
+                at(2.6, 16.2), at(1.8, 15.4), at(1.8, 2.6), at(2.6, 1.8),
+            ];
+            lines(p, &edge, W, c);
+            lines(p, &[at(5.4, 2.), at(5.4, 6.), at(11., 6.), at(11., 2.)], W, c);
+            lines(p, &[at(5., 16.), at(5., 10.6), at(13., 10.6), at(13., 16.)], W, c);
         }
+        // A chip.
         _ => {
-            p.border(Rect::new(x + 3., y + 3., 12., 12.), c, 1.8, 2.5, None);
-            p.rect(Rect::new(x + 7., y + 7., 4., 4.), c, 1.);
-            for k in [5.6, 10.8] {
-                p.rect(Rect::new(x + k, y, 1.6, 3.), c, 0.);
-                p.rect(Rect::new(x + k, y + 15., 1.6, 3.), c, 0.);
-                p.rect(Rect::new(x, y + k, 3., 1.6), c, 0.);
-                p.rect(Rect::new(x + 15., y + k, 3., 1.6), c, 0.);
+            p.border_free(Rect::new(x + 3., y + 3., 12., 12.), c, W, 2.6);
+            p.border_free(Rect::new(x + 6.6, y + 6.6, 4.8, 4.8), c, W, 1.2);
+            for k in [6.4, 11.6] {
+                p.segment(at(k, 0.8), at(k, 3.), W, c);
+                p.segment(at(k, 15.), at(k, 17.2), W, c);
+                p.segment(at(0.8, k), at(3., k), W, c);
+                p.segment(at(15., k), at(17.2, k), W, c);
             }
         }
     }
@@ -104,19 +129,15 @@ impl AppState {
         }
     }
 
-    /// The window's own buttons and the light along its edge. Painted over everything.
+    /// The window's own buttons and the line along its edge. Painted over everything.
     pub(crate) fn frame(&mut self, p: &mut Painter, fw: f32, fh: f32) {
         if !self.maximized {
-            // Light from the edge inwards, and a bright line round the window's own corners.
-            for (i, a) in [0.07, 0.045, 0.028, 0.016, 0.008, 0.004].into_iter().enumerate() {
-                let d = 1.5 + i as f32 * 1.5;
-                p.border(Rect::new(d, d, fw - 2. * d, fh - 2. * d), ACCENT.alpha(a), 1.5, (9. - d).max(0.), None);
-            }
-            p.border(Rect::new(0., 0., fw, fh), ACCENT.alpha(0.55), 1.5, 8., None);
+            // One thin line round the window's own corners.
+            p.border(Rect::new(0., 0., fw, fh), LINE, 1., 8., None);
         }
         let left = fw - WIN_ROOM + 4.;
         for (i, id) in [WIN_MIN, WIN_MAX, WIN_CLOSE].into_iter().enumerate() {
-            let r = Rect::new(left + i as f32 * WIN_W, 6., WIN_W - 4., WIN_H);
+            let r = Rect::new(left + i as f32 * WIN_W, (SUB_H - WIN_H) * 0.5, WIN_W - 4., WIN_H);
             let h = ease(self.hover_t(id));
             let down = self.press_t(id);
             let c = if id == WIN_CLOSE { BAD } else { ACCENT };
@@ -132,16 +153,18 @@ impl AppState {
             let ink = if h > 0.5 { TEXT } else { TEXT_DIM };
             let (cx, cy) = (up.x + up.w * 0.5, up.y + up.h * 0.5);
             match id {
-                WIN_MIN => p.rect(Rect::new(cx - 5.5, cy + 3., 11., 1.6), ink, 0.8),
+                WIN_MIN => p.segment([cx - 5., cy], [cx + 5., cy], 1.5, ink),
                 WIN_MAX if self.maximized => {
-                    p.border(Rect::new(cx - 2.5, cy - 5.5, 8., 8.), ink, 1.4, 2., None);
-                    p.rect(Rect::new(cx - 5.5, cy - 2.5, 8., 8.), BG, 2.);
-                    p.border(Rect::new(cx - 5.5, cy - 2.5, 8., 8.), ink, 1.4, 2., None);
+                    p.border_free(Rect::new(cx - 5.75, cy - 2.75, 8.5, 8.5), ink, 1.5, 2.);
+                    let back = [
+                        [cx - 2., cy - 5.], [cx + 4., cy - 5.], [cx + 5., cy - 4.], [cx + 5., cy + 2.],
+                    ];
+                    lines(p, &back, 1.5, ink);
                 }
-                WIN_MAX => p.border(Rect::new(cx - 5.5, cy - 5.5, 11., 11.), ink, 1.5, 2.5, None),
+                WIN_MAX => p.border_free(Rect::new(cx - 5.5, cy - 5.5, 11., 11.), ink, 1.5, 2.5),
                 _ => {
-                    p.segment([cx - 5., cy - 5.], [cx + 5., cy + 5.], 1.6, ink);
-                    p.segment([cx + 5., cy - 5.], [cx - 5., cy + 5.], 1.6, ink);
+                    p.segment([cx - 5., cy - 5.], [cx + 5., cy + 5.], 1.5, ink);
+                    p.segment([cx + 5., cy - 5.], [cx - 5., cy + 5.], 1.5, ink);
                 }
             }
             p.hit(id, Part::Label, r);
@@ -186,20 +209,19 @@ impl AppState {
 
     /// The logo and the main tabs, on a panel standing at the left edge.
     pub(crate) fn sidebar(&mut self, p: &mut Painter, fh: f32) {
-        let panel = Rect::new(12., 12., SIDEBAR_W - 16., fh - 24.);
-        p.rect(Rect::new(0., 0., SIDEBAR_W - 4., fh), SURFACE, 0.);
-        p.rect(Rect::new(SIDEBAR_W - 5., 0., 1., fh), LINE.alpha(0.6), 0.);
+        p.rect(Rect::new(0., 0., PANEL_W, fh), SURFACE, 0.);
+        p.rect(Rect::new(PANEL_W - 1., 0., 1., fh), LINE.alpha(0.6), 0.);
         // The logo in its own light.
-        p.logo(Rect::new(panel.x + 18., 22., panel.w - 36., 88.), 1.);
+        p.logo(Rect::new(PANEL_PAD, 22., COLUMN_W - 20., 88.), 1.);
 
         let live = !matches!(self.page, Page::Setup(_) | Page::Launching | Page::Crash);
         let current = self.page.tab();
-        let rect = |i: usize| Rect::new(panel.x + 10., 132. + i as f32 * 52., panel.w - 20., 44.);
+        let rect = |i: usize| Rect::new(PANEL_PAD, 132. + i as f32 * 50., COLUMN_W, 44.);
         let slide = current.map(|c| self.spring(0x4700_0001, rect(c).y, rect(c).y, SPRING_SNAP));
         if let Some(y) = slide {
             let r = Rect::new(rect(0).x, y, rect(0).w, 44.);
             p.rect(r, SURFACE_HI, 11.);
-            p.gradient(Rect::new(r.x, y + 10., 4., 24.), GRAD, 180., 2.);
+            p.gradient(Rect::new(r.x, y + 12., 3., 20.), GRAD, 180., 1.5);
         }
         for (i, t) in MAIN_TABS.iter().enumerate() {
             let id = NAV + i as u32;
@@ -207,14 +229,14 @@ impl AppState {
             let on = current == Some(i) && slide.is_some_and(|y| (y - r.y).abs() < r.h * 0.5);
             let h = if live { ease(self.hover_t(id)) } else { 0. };
             let down = self.press_t(id);
-            // Under the pointer a tab comes forward and moves a little to the right.
-            let at = Rect::new(r.x + if on { 0. } else { 3. * h }, r.y + down * 1.5, r.w, r.h);
+            let at = Rect::new(r.x, r.y + down * 1.5, r.w, r.h);
             if !on && h > 0.01 {
                 p.rect(at, SURFACE_HI.alpha(0.6 * h), 11.);
             }
             let c = if on || h > 0.5 { TEXT } else { TEXT_DIM };
-            nav_icon(p, i, at.x + 14., at.y + 13., if on { ACCENT } else { c });
-            p.text(t, at.x + 42., at.y + 27., bold(14.), c, false);
+            let cy = at.y + at.h * 0.5;
+            nav_icon(p, i, at.x + COLUMN_INSET, cy - 9., if on { ACCENT } else { c });
+            p.text_left_mid(t, at.x + COLUMN_INSET + 30., cy, bold(14.), c, false);
             if live {
                 p.hit(id, Part::Tab, r);
                 self.ring(p, id, r);
@@ -222,14 +244,18 @@ impl AppState {
         }
 
         // The graphics card, quietly, over the version.
-        let vr = Rect::new(panel.x + 10., panel.bottom() - 58., panel.w - 20., 48.);
+        let vr = version_rect(fh);
+        let (tx, room) = (vr.x + COLUMN_INSET, vr.w - 2. * COLUMN_INSET);
         if let Some(gpu) = self.hw.gpu.clone() {
             let gpu = gpu.replace("NVIDIA GeForce ", "").replace("AMD Radeon ", "Radeon ");
-            let gpu = clip_text(p, &gpu, vr.w - 8., tok(Size::Small));
-            p.text(&gpu, vr.x + 6., vr.y - 30., tok(Size::Small), TEXT_DIM, false);
-            if let Some(m) = self.hw.dedicated_mib {
-                let vram = format!("{:.0} GB video memory", m as f64 / 1024.);
-                p.text(&vram, vr.x + 6., vr.y - 13., tok(Size::Small), TEXT_MUTE, false);
+            let gpu = clip_text(p, &gpu, room, tok(Size::Small));
+            // One line stands where the second would, next to the button.
+            let memory = self.hw.dedicated_mib;
+            let cy = vr.y - 20. - if memory.is_some() { 18. } else { 0. };
+            p.text_left_mid(&gpu, tx, cy, tok(Size::Small), TEXT_DIM, false);
+            if let Some(m) = memory {
+                let vram = format!("{:.0} GB memory", m as f64 / 1024.);
+                p.text_left_mid(&vram, tx, vr.y - 20., tok(Size::Small), TEXT_MUTE, false);
             }
         }
         self.version_button(p, vr);
@@ -240,8 +266,10 @@ impl AppState {
         let live = !matches!(self.page, Page::Setup(_));
         let at = self.btn_body(p, if live { VERSION_BTN } else { 0 }, r, Tone::Ghost);
         let version = format!("v{}", env!("CARGO_PKG_VERSION"));
-        let version = clip_text(p, &version, at.w - 36., bold(14.));
-        p.text(&version, at.x + 12., at.y + 20., bold(14.), TEXT, true);
+        let (tx, cy) = (at.x + COLUMN_INSET, at.y + at.h * 0.5);
+        let room = at.w - 2. * COLUMN_INSET;
+        let version = clip_text(p, &version, room - 16., bold(14.));
+        p.text_left_mid(&version, tx, cy - 9., bold(14.), TEXT, false);
         let (line, ink) = if self.update.is_some() {
             ("Update available", AMBER)
         } else if self.update_job.is_some() || self.releases_job.is_some() {
@@ -249,8 +277,9 @@ impl AppState {
         } else {
             ("Updates & news", TEXT_MUTE)
         };
-        p.text(line, at.x + 12., at.y + 37., tok(Size::Small), ink, false);
-        p.shape(Rect::new(at.right() - 19., at.y + 13., 9., 6.), Shape::TriangleUp, TEXT_DIM);
+        let line = clip_text(p, line, room, tok(Size::Small));
+        p.text_left_mid(&line, tx, cy + 9.5, tok(Size::Small), ink, false);
+        chevron(p, at.right() - COLUMN_INSET - 4., cy - 9., 4., Dir::Up, 1.6, TEXT_DIM);
     }
 
     /// Sub tabs and search. `fw` is the full window width in canvas units.
@@ -259,19 +288,20 @@ impl AppState {
         // Sub tabs in a hollow, the open one raised out of it.
         let tabs = self.sub_tabs();
         let sel = self.sub_selected();
-        let y = 6.;
-        let mut at = x + 48. + 4.;
+        let mid = SUB_H * 0.5;
+        // The first name starts exactly where the page under it does.
+        let mut at = x + 48. - 13.;
         let mut rects = Vec::with_capacity(tabs.len());
         for t in tabs {
-            let w = p.measure(t, bold(13.5), false) + 26.;
-            rects.push(Rect::new(at, y + 4., w, 30.));
+            let w = p.measure(t, bold(14.), false) + 26.;
+            rects.push(Rect::new(at, mid - 15., w, 30.));
             at += w + 2.;
         }
         if tabs.len() > 1 {
             if let Some(r) = sel.and_then(|i| rects.get(i)).copied() {
                 let ux = self.spring(0x4700_0003, r.x, r.x, SPRING_SNAP);
                 let uw = self.spring(0x4700_0004, r.w, r.w, SPRING_SNAP);
-                p.rect(Rect::new(ux + 12., r.bottom() + 2., uw - 24., 2.5), ACCENT, 1.25);
+                p.rect(Rect::new(ux + 13., r.bottom() + 2., uw - 26., 2.), ACCENT, 1.);
             }
         }
         for (i, t) in tabs.iter().enumerate() {
@@ -280,13 +310,13 @@ impl AppState {
             let on = sel == Some(i);
             let h = if live { ease(self.hover_t(id)) } else { 0. };
             if tabs.len() == 1 {
-                p.text(t, x + 48., y + 26., bold(19.), TEXT, false);
+                p.text_left_mid(t, x + 48., mid, bold(20.), TEXT, false);
             } else {
                 if !on && h > 0.01 {
                     p.rect(r, SURFACE_HI.alpha(0.8 * h), 9.);
                 }
                 let c = if on || h > 0.5 { TEXT } else { TEXT_DIM };
-                p.text_center(t, r.x + r.w * 0.5, r.y + 19.5, bold(13.5), c);
+                p.text_mid(t, r.x + r.w * 0.5, mid, bold(14.), c);
             }
             if live {
                 p.hit(id, Part::Tab, r);
@@ -303,9 +333,9 @@ impl AppState {
             _ => None,
         };
         if let Some(label) = back.filter(|_| live) {
-            self.btn(p, BACK, Rect::new(right - 180., y + 2., 180., 34.), label, Tone::Ghost);
+            self.btn(p, BACK, Rect::new(right - 180., mid - 17., 180., 34.), label, Tone::Ghost);
         } else if live && self.page.tab() == Some(1) {
-            self.search_box(p, Rect::new(right - 214., y + 2., 214., 34.));
+            self.search_box(p, Rect::new(right - 214., mid - 17., 214., 34.));
         }
     }
 
@@ -319,15 +349,16 @@ impl AppState {
             p.border(r, ACCENT.alpha(0.9 * a), 1., 11., None);
         }
         // A small magnifier: a ring and a handle.
-        p.border(Rect::new(r.x + 12., r.y + 10., 11., 11.), TEXT_DIM, 1.5, 6., None);
-        p.segment([r.x + 21., r.y + 19.], [r.x + 26., r.y + 24.], 1.6, TEXT_DIM);
+        let cy = r.y + r.h * 0.5;
+        p.border_free(Rect::new(r.x + 12., cy - 6.5, 10.5, 10.5), TEXT_DIM, 1.5, 5.25);
+        p.segment([r.x + 21.4, cy + 2.9], [r.x + 25., cy + 6.5], 1.6, TEXT_DIM);
         let (s, c) = match &self.search {
             Some(q) if !q.is_empty() => (format!("{q}|"), TEXT),
             Some(_) => ("Type to search…".to_string(), TEXT_MUTE),
             None => ("Find a setting".to_string(), TEXT_MUTE),
         };
-        let s = clip_text(p, &s, r.w - 46., bold(13.5));
-        p.text(&s, r.x + 34., r.y + 22., bold(13.5), c, false);
+        let s = clip_text(p, &s, r.w - 46., bold(14.));
+        p.text_left_mid(&s, r.x + 34., cy, bold(14.), c, false);
         p.hit(SEARCH, Part::Button, r);
         self.ring(p, SEARCH, r);
     }
@@ -376,68 +407,71 @@ impl AppState {
     /// The dock at the bottom: status, PLAY with its menu.
     pub(crate) fn bottom_bar(&mut self, p: &mut Painter, x: f32, fw: f32, fh: f32) {
         // At the window's lower edge, also when it is taller than the pages are.
-        let top = BOTTOM_TOP.max(fh - 72.);
+        let top = BOTTOM_TOP.max(fh - DOCK_H);
         let live = !matches!(self.page, Page::Setup(_));
-        let dock = Rect::new(SIDEBAR_W + 8., top, fw - SIDEBAR_W - 20., fh - top - 12.);
-        p.rect(Rect::new(SIDEBAR_W - 4., top, fw, fh - top), SURFACE, 0.);
-        p.rect(Rect::new(SIDEBAR_W - 4., top, fw, 1.), LINE.alpha(0.6), 0.);
+        let mid = (top + fh) * 0.5;
+        p.rect(Rect::new(PANEL_W, top, fw - PANEL_W, fh - top), SURFACE, 0.);
+        p.rect(Rect::new(PANEL_W, top, fw - PANEL_W, 1.), LINE.alpha(0.6), 0.);
 
-        // Status in the middle.
-        let sx = (x + 48.).max(dock.x + 20.);
+        // PLAY and its menu, bottom right, ending where the pages do.
+        let caret = Rect::new(fw - 24. - 50., mid - 26., 50., 52.);
+        let play = Rect::new(caret.x - 6. - 208., mid - 26., 208., 52.);
+
+        // Status on the left, on the pages' own edge: two lines, or three with a progress bar.
+        let sx = x + 48.;
         let (title, detail, tone) = self.status_line();
-        let mid = dock.y + dock.h * 0.5;
-        let light = if tone == TEXT { OK } else { tone };
-        p.rect(Rect::new(sx + 1., mid - 13., 8., 8.), light, 4.);
-        p.text(&title, sx + 20., mid - 4., bold(15.), tone, false);
-        let d = clip_text(p, &detail, 560., tok(Size::Small));
-        p.text(&d, sx + 20., mid + 15., tok(Size::Small), TEXT_DIM, false);
         let preload = self.preload_progress();
-        if let Some(t) = &self.task {
+        let bar = if let Some(t) = &self.task {
             let fraction = if t.label == "Preparing native shaders" {
                 launch::native_progress(&self.home()).map(|p| p.done as f32 / p.total as f32)
             } else {
                 None
             };
-            self.progress(p, Rect::new(sx + 20., mid + 22., 320., 5.), fraction.unwrap_or(-1.));
-        } else if let Some(f) = preload {
-            self.progress(p, Rect::new(sx + 20., mid + 22., 320., 5.), f.unwrap_or(-1.));
+            Some(fraction.unwrap_or(-1.))
+        } else {
+            preload.map(|f| f.unwrap_or(-1.))
+        };
+        let (y1, y2) = if bar.is_some() { (mid - 17., mid + 3.) } else { (mid - 10., mid + 10.5) };
+        let light = if tone == TEXT { OK } else { tone };
+        p.rect_free(Rect::new(sx, y1 - 4., 8., 8.), light, 4.);
+        p.text_left_mid(&title, sx + 20., y1, bold(15.), tone, false);
+        let room = (play.x - 150. - sx - 20.).min(720.);
+        let d = clip_text(p, &detail, room, tok(Size::Small));
+        p.text_left_mid(&d, sx + 20., y2, tok(Size::Small), TEXT_DIM, false);
+        if let Some(t) = bar {
+            self.progress(p, Rect::new(sx + 20., mid + 17., 320., 5.), t);
         }
 
-        // PLAY and its menu, bottom right, standing out of the dock.
-        let caret = Rect::new(dock.right() - 62., mid - 27., 50., 52.);
-        let play = Rect::new(caret.x - 6. - 208., mid - 27., 208., 52.);
         let running = self.launch.is_some();
         if live && preload.is_some() {
-            self.btn(p, PRELOAD_STOP, Rect::new(play.x - 128., mid - 21., 114., 40.), "Cancel", Tone::Danger);
+            self.btn(p, PRELOAD_STOP, Rect::new(play.x - 128., mid - 20., 114., 40.), "Cancel", Tone::Danger);
         }
         if live {
             let label = if running { "RUNNING" } else { "PLAY" };
             // A wide light behind it: the one thing on every page that is meant to be found.
             let at = self.btn_body(p, PLAY, play, Tone::Primary);
-            let token = bold(22.);
-            let tw = p.measure(label, token, false);
-            let cx = at.x + at.w * 0.5 + if running { 0. } else { 13. };
+            let token = bold(20.);
+            let (cx, cy) = (at.x + at.w * 0.5, at.y + at.h * 0.5);
+            // Dark letters on a bright face look thinner than they are.
             p.heavy = true;
-            p.text(label, cx - tw * 0.5, at.y + at.h * 0.5 + 8., token, ON_ACCENT, false);
-            p.heavy = false;
-            if !running {
-                p.shape(
-                    Rect::new(cx - tw * 0.5 - 27., at.y + at.h * 0.5 - 8.5, 15., 17.),
-                    Shape::TriangleRight,
-                    ON_ACCENT,
-                );
+            if running {
+                p.text_mid(label, cx, cy, token, ON_ACCENT);
+            } else {
+                // The triangle and the word are centred together.
+                let (tri, gap) = (14., 11.);
+                let left = cx - (tri + gap + p.measure(label, token, false)) * 0.5;
+                p.shape(Rect::new(left, cy - 8., tri, 16.), Shape::TriangleRight, ON_ACCENT);
+                p.text_left_mid(label, left + tri + gap, cy, token, ON_ACCENT, false);
             }
+            p.heavy = false;
             let at = self.btn_body(p, PLAY_CARET, caret, Tone::Primary);
             let up = self.menu != Some(PLAY_CARET);
-            p.shape(
-                Rect::new(at.x + at.w * 0.5 - 7., at.y + at.h * 0.5 - 4., 14., 8.),
-                if up { Shape::TriangleUp } else { Shape::TriangleDown },
-                ON_ACCENT,
-            );
+            let dir = if up { Dir::Up } else { Dir::Down };
+            chevron(p, at.x + at.w * 0.5, at.y + at.h * 0.5, 6., dir, 2.2, ON_ACCENT);
         }
 
         // Menus go last so they sit on top.
-        let vr = Rect::new(22., fh - 80., SIDEBAR_W - 36., 48.);
+        let vr = version_rect(fh);
         match self.menu {
             Some(VERSION_BTN) => {
                 let items = ["Check for updates", "Changelog", "Downgrade…"];
@@ -460,7 +494,7 @@ impl AppState {
         }
         let found = self.found();
         let right = (x + 1232.).min(fw - WIN_ROOM - 8.);
-        let anchor = Rect::new(right - 380., 9., 380., 34.);
+        let anchor = Rect::new(right - 380., SUB_H * 0.5 - 17., 380., 34.);
         if found.is_empty() {
             self.menu(p, FOUND, anchor, &["No matching setting"]);
             return;

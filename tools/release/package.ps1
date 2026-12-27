@@ -257,6 +257,22 @@ if ($hasPlugin) {
     ""
     "$channel."
     ""
+    if ($Version -eq '3.0.1') {
+        "## Changes since 3.0.0"
+        ""
+        "- The in-game menu and FPS counter now match the launcher."
+        "- The launcher opens with a new animation."
+        "- Launcher text is sharper, and the sidebar logo sits a little farther left."
+        ""
+        "Thanks to [Tequila](https://github.com/recompdev/tequila) and its contributors for the native PC renderer."
+        ""
+        "The file huatweni-native.exe below is the native PC renderer. The launcher downloads it for you. You do not need to download it yourself."
+        ""
+        "[Launcher and standard engines](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Native PC renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-$Version) | [Beer RR source](https://github.com/Huatweni/HuatweniLauncher/tree/beer-rr-$Version)"
+        ""
+        "## Installation"
+        ""
+    }
     if ($Version -eq '3.0.0') {
         "## Changes since 2.2.1"
         ""

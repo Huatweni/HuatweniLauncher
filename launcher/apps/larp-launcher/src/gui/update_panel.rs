@@ -1,7 +1,7 @@
 //! The stable update prompt: a panel inside the launcher over a blurred picture of the page.
 //! It is opened only once the START screen is gone, and takes all input while it is up.
 
-use super::kit::{Ink, SURFACE, Size, TEXT, Tone, bold, tok};
+use super::kit::{SURFACE, Size, TEXT, Tone, bold, tok};
 use super::paint::{BASE, CANVAS_H, SUB, canvas};
 use super::*;
 
@@ -84,7 +84,6 @@ impl AppState {
         packet.reset(spec, self.seq);
         let mut p = Painter::new(&mut packet, &mut text);
         p.s = s;
-        p.set_wide_font(true);
         p.begin_slot(SLOT_MIDDLE);
         let (fw, fh) = (spec.width as f32 / s, spec.height as f32 / s);
         p.rect(Rect::new(0., 0., fw, fh), BASE.alpha(0.55), 0.);
@@ -93,25 +92,25 @@ impl AppState {
         let card = Rect::new((fw - w) / 2., (fh - h) / 2. + lift, w, h);
         super::kit::plate(&mut p, card, 20., 24.);
         let cx = card.x + card.w / 2.;
-        p.text_center("Update available", cx, card.y + 58., bold(26.), TEXT);
-        p.text_center(
+        p.text_mid("Update available", cx, card.y + 50., bold(24.), TEXT);
+        p.text_mid(
             &format!("Huatweni Launcher {version}"),
             cx,
-            card.y + 96.,
-            bold(16.),
+            card.y + 90.,
+            bold(17.),
             TEXT,
         );
-        p.text_center(
+        p.text_mid(
             &format!("You have v{}. Do you want to update now?", env!("CARGO_PKG_VERSION")),
             cx,
-            card.y + 132.,
+            card.y + 126.,
             tok(Size::Body),
             SUB,
         );
-        p.text_center(
+        p.text_mid(
             "Your saves and settings are kept. The download is checked first.",
             cx,
-            card.y + 158.,
+            card.y + 153.,
             tok(Size::Small),
             SUB,
         );
@@ -130,8 +129,7 @@ impl AppState {
         }
         self.frame(&mut p, fw, fh);
         let hint = "Esc: ask again next time";
-        let width = p.measure(hint, tok(Size::Small), false);
-        self.text(&mut p, hint, cx - width / 2., card.bottom() - 14., Size::Small, Ink::Mute);
+        p.text_mid(hint, cx, (later.bottom() + card.bottom()) / 2., tok(Size::Small), super::kit::TEXT_MUTE);
         let err = p.error();
         self.animate |= text.overflowed();
         packet.finish();

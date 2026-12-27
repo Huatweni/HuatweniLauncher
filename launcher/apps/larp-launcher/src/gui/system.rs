@@ -86,21 +86,14 @@ impl AppState {
         }
     }
     fn check_line(&mut self, p: &mut Painter, x: f32, y: f32, name: &str, ok: Option<bool>) {
-        if ok.is_none() {
-            self.text(p, "?", x + 5., y + 15., Size::Small, Ink::Mute);
+        if let Some(ok) = ok {
+            self.status(p, x, y, if ok { Check::Ok } else { Check::Warn });
         } else {
-            self.status(
-                p,
-                x,
-                y,
-                match ok {
-                    Some(true) => Check::Ok,
-                    Some(false) => Check::Warn,
-                    None => Check::Pending,
-                },
-            );
+            let badge = Rect::new(x, y, 20., 20.);
+            p.rect(badge, kit::TEXT_DIM.alpha(0.18), 10.);
+            p.text_mid("?", x + 10., y + 10., kit::bold(13.), kit::TEXT_DIM);
         }
-        self.text(p, name, x + 30., y + 15., Size::Body, Ink::Main);
+        p.text_left_mid(name, x + 30., y + 10., kit::tok(Size::Body), kit::ink(Ink::Main), false);
     }
     fn overview(&mut self, p: &mut Painter, a: Rect) {
         let s = sysinfo::probe();
@@ -111,7 +104,7 @@ impl AppState {
         self.card(p, Rect::new(a.x, y, w, 286.), false);
         self.card(p, Rect::new(a.x, y + 302., w, a.h - 302.), false);
         self.card(p, Rect::new(right, y, w, a.h), false);
-        self.heading(p, x, y + 39., "Hardware");
+        p.text_left_mid("Hardware", x, y + 33., kit::tok(Size::Title), kit::ink(Ink::Main), false);
         let version_text = self.hw.driver_version.clone();
         let driver = version_text.as_deref().unwrap_or("—");
         for (i, (key, value)) in [
@@ -124,12 +117,12 @@ impl AppState {
         .into_iter()
         .enumerate()
         {
-            let top = y + 83. + i as f32 * 42.;
-            self.text(p, key, x, top, Size::Small, Ink::Dim);
+            let top = y + 78. + i as f32 * 42.;
+            p.text_left_mid(key, x, top, kit::tok(Size::Small), kit::ink(Ink::Dim), false);
             let value = kit::clip_text(p, &value, w - 126., kit::tok(Size::Body));
-            self.text(p, &value, x + 78., top, Size::Body, Ink::Main);
+            p.text_left_mid(&value, x + 78., top, kit::tok(Size::Body), kit::ink(Ink::Main), false);
         }
-        self.heading(p, x, y + 342., "Hardware targets");
+        p.text_left_mid("Hardware targets", x, y + 334., kit::tok(Size::Title), kit::ink(Ink::Main), false);
         #[cfg(target_arch = "x86_64")]
         let avx = std::is_x86_feature_detected!("avx2")
             && std::is_x86_feature_detected!("bmi2")
@@ -146,19 +139,25 @@ impl AppState {
             // What this PC has: smaller and dimmer than the target itself.
             let used = p.measure(&label, kit::tok(Size::Body), false) + 8.;
             let have = kit::clip_text(p, &have, w - 78. - used, kit::tok(Size::Small));
-            self.text(p, &have, x + 30. + used, top + 15., Size::Small, Ink::Dim);
+            p.text_left_mid(&have, x + 30. + used, top + 10., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
         }
-        self.text(
-            p,
+        p.text_left_mid(
             "These are guidelines. The real speed depends on your settings.",
             a.x + 24.,
             a.bottom() - 26.,
-            Size::Small,
-            Ink::Dim,
+            kit::tok(Size::Small),
+            kit::ink(Ink::Dim),
+            false,
         );
         let x = right + 24.;
-        self.heading(p, x, y + 39., "PC check");
-        self.btn(p, REFRESH, Rect::new(a.right() - 142., y + 14., 120., 38.), "Recheck", Tone::Secondary);
+        p.text_left_mid("PC check", x, y + 33., kit::tok(Size::Title), kit::ink(Ink::Main), false);
+        self.btn(
+            p,
+            REFRESH,
+            Rect::new(a.right() - 142., y + 14., 120., 38.),
+            "Recheck",
+            Tone::Secondary,
+        );
         let list = self.pc_check();
         let step = ((a.h - 76.) / list.len().max(1) as f32).min(68.);
         for (i, (label, ok, detail, id, action)) in list.into_iter().enumerate() {
@@ -170,7 +169,7 @@ impl AppState {
             let button = id != 0 && ok != Some(true);
             let room = w - 78. - if button { 124. } else { 0. };
             let detail = kit::clip_text(p, &detail, room, kit::tok(Size::Small));
-            self.text(p, &detail, x + 30., top + 33., Size::Small, Ink::Dim);
+            p.text_left_mid(&detail, x + 30., top + 27., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
             if button {
                 self.btn(p, id, Rect::new(a.right() - 132., top - 1., 110., 34.), action, Tone::Secondary);
             }
@@ -200,7 +199,9 @@ impl AppState {
         add(
             "Virtual memory",
             page.as_ref().map(|_| fine("system.pagefile") == Some(true)),
-            page.map_or("Room for the game when RAM is full".into(), |c| format!("{}. 24 GB or more is safe", c.title)),
+            page.map_or("Room for the game when RAM is full".into(), |c| {
+                format!("{}. 24 GB or more is safe", c.title)
+            }),
             PAGEFILE,
             "Open",
         );
@@ -208,7 +209,9 @@ impl AppState {
         add(
             "RAM speed",
             fine("system.ram_xmp"),
-            ram.map_or("Runs at its full speed as far as we can tell".into(), |_| "It runs slow. Turn on XMP or EXPO in the BIOS".into()),
+            ram.map_or("Runs at its full speed as far as we can tell".into(), |_| {
+                "It runs slow. Turn on XMP or EXPO in the BIOS".into()
+            }),
             0,
             "",
         );
@@ -229,12 +232,22 @@ impl AppState {
         self.card(p, head, false);
         let all = good == need.len();
         self.status(p, a.x + 22., a.y + 27., if all { Check::Ok } else { Check::Bad });
-        let title = if all { "Everything the game needs is here".to_string() } else { format!("{good} of {} needed parts are here", need.len()) };
-        self.text(p, &title, a.x + 56., a.y + 33., Size::H, Ink::Main);
+        let title = if all {
+            "Everything the game needs is here".to_string()
+        } else {
+            format!("{good} of {} needed parts are here", need.len())
+        };
+        p.text_left_mid(&title, a.x + 56., a.y + 27., kit::tok(Size::H), kit::ink(Ink::Main), false);
         let folder = format!("Folder: {}", self.root.join("bin").display());
         let folder = kit::clip_text(p, &folder, a.w - 400., kit::tok(Size::Small));
-        self.text(p, &folder, a.x + 56., a.y + 54., Size::Small, Ink::Dim);
-        self.btn(p, FOLDER, Rect::new(a.right() - 308., a.y + 16., 140., 42.), "Open folder", Tone::Ghost);
+        p.text_left_mid(&folder, a.x + 56., a.y + 47., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
+        self.btn(
+            p,
+            FOLDER,
+            Rect::new(a.right() - 308., a.y + 16., 140., 42.),
+            "Open folder",
+            Tone::Ghost,
+        );
         self.btn(p, REFRESH, Rect::new(a.right() - 156., a.y + 16., 138., 42.), "Recheck", Tone::Main);
         let w = (a.w - 14.) / 2.;
         for i in 0..self.system.rows.len() {
@@ -245,55 +258,46 @@ impl AppState {
             self.card(p, r, false);
             let mark = if ok { Check::Ok } else if optional { Check::Warn } else { Check::Bad };
             self.status(p, r.x + 20., r.y + 18., mark);
-            self.text(p, name, r.x + 52., r.y + 34., Size::H, Ink::Main);
+            p.text_left_mid(name, r.x + 52., r.y + 28., kit::tok(Size::H), kit::ink(Ink::Main), false);
             if let Some(v) = version.filter(|_| ok) {
                 let used = p.measure(name, kit::tok(Size::H), false) + 64.;
-                self.text(p, &format!("version {v}"), r.x + used, r.y + 34., Size::Small, Ink::Accent);
+                p.text_left_mid(
+                    &format!("version {v}"),
+                    r.x + used,
+                    r.y + 28.,
+                    kit::tok(Size::Small),
+                    kit::ink(Ink::Accent),
+                    false,
+                );
             }
             let room = r.w - 72. - if ok { 0. } else { 140. };
             let line = kit::clip_text(p, what, room, kit::tok(Size::Small));
-            self.text(p, &line, r.x + 52., r.y + 56., Size::Small, Ink::Dim);
+            p.text_left_mid(&line, r.x + 52., r.y + 50., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
             let (note, ink) = match (ok, optional) {
                 (true, _) => ("Ready".to_string(), Ink::Ok),
                 (false, true) => (format!("Not installed: {detail}"), Ink::Warn),
                 (false, false) => (format!("Missing: {detail}"), Ink::Bad),
             };
             let note = kit::clip_text(p, &note, room, kit::tok(Size::Small));
-            self.text(p, &note, r.x + 52., r.y + 76., Size::Small, ink);
+            p.text_left_mid(&note, r.x + 52., r.y + 70., kit::tok(Size::Small), kit::ink(ink), false);
             if !ok {
                 self.btn(p, DOWNLOAD + i as u32, Rect::new(r.right() - 146., r.y + 25., 128., 42.), "Download", Tone::Secondary);
             }
         }
-        self.text(
-            p,
+        p.text_left_mid(
             "Visual C++ comes from Microsoft. The other parts come with Setup: choose the folder the launcher is in now.",
             a.x,
             a.bottom() - 10.,
-            Size::Small,
-            Ink::Dim,
+            kit::tok(Size::Small),
+            kit::ink(Ink::Dim),
+            false,
         );
     }
     fn logs_page(&mut self, p: &mut Painter, a: Rect) {
-        self.heading(p, a.x, a.y + 31., "Play sessions");
-        let left = a.right() - if self.system.entries.is_empty() { 152. } else { 346. };
+        p.text_left_mid("Play sessions", a.x, a.y + 22., kit::tok(Size::Title), kit::ink(Ink::Main), false);
+        let left = a.right() - if self.system.entries.is_empty() { 152. } else { 348. };
         self.btn(p, performance::PERF_PAGE, Rect::new(left - 206., a.y, 194., 44.), "Last session", Tone::Secondary);
-        self.btn(
-            p,
-            OPEN,
-            Rect::new(
-                a.right()
-                    - if self.system.entries.is_empty() {
-                        152.
-                    } else {
-                        346.
-                    },
-                a.y,
-                152.,
-                44.,
-            ),
-            "Open logs",
-            Tone::Secondary,
-        );
+        self.btn(p, OPEN, Rect::new(left, a.y, 152., 44.), "Open logs", Tone::Secondary);
         if !self.system.entries.is_empty() {
             self.btn(
                 p,
@@ -303,26 +307,22 @@ impl AppState {
                 Tone::Main,
             );
         }
-        for (x, label) in [
-            (18., "Started"),
-            (266., "Build"),
-            (424., "Settings"),
-            (568., "Time"),
-            (702., "FPS / Low"),
-            (892., "Hitches"),
-            (1020., "Exit"),
-        ] {
-            self.text(p, label, a.x + x, a.y + 72., Size::Small, Ink::Dim);
+        // The header and every session share column boundaries, even for long build names.
+        let edges = [0., 240., 410., 554., 688., 878., 1006., a.w];
+        let columns = edges.windows(2).map(|pair| (a.x + (pair[0] + pair[1]) / 2., pair[1] - pair[0]));
+        let titles = ["Started", "Build", "Settings", "Time", "FPS / Low", "Hitches", "Exit"];
+        for ((cx, _), label) in columns.clone().zip(titles) {
+            p.text_mid(label, cx, a.y + 75., kit::tok(Size::Small), kit::ink(Ink::Dim));
         }
         let n = self.system.entries.len();
         if n == 0 {
-            self.text(
-                p,
+            p.text_left_mid(
                 "Your first session will appear here after you play.",
                 a.x + 18.,
                 a.y + 123.,
-                Size::Body,
-                Ink::Dim,
+                kit::tok(Size::Body),
+                kit::ink(Ink::Dim),
+                false,
             );
             return;
         }
@@ -331,45 +331,34 @@ impl AppState {
             let e = &self.system.entries[i];
             let y = a.y + 106. + (i - start) as f32 * 51.;
             let cols = [
-                (18., e.date()),
-                (266., e.build.clone()),
-                (424., e.settings.chars().take(9).collect()),
-                (
-                    568.,
-                    e.end.map_or("—".into(), |end| {
-                        format!("{} min", (end - e.start).max(0) / 60)
-                    }),
-                ),
-                (
-                    702.,
-                    e.fps.map_or("—".into(), |v| {
-                        format!("{v:.1} / {:.1}", e.low.unwrap_or_default())
-                    }),
-                ),
-                (892., e.hitches.to_string()),
-                (
-                    1020.,
-                    match e.crash {
-                        Some(true) => "Error",
-                        Some(false) => "Clean",
-                        None if e.end.is_none() => "Unfinished",
-                        None => "No exit code",
-                    }
-                    .into(),
-                ),
+                e.date(),
+                e.build.clone(),
+                e.settings.chars().take(9).collect(),
+                e.end.map_or("—".into(), |end| format!("{} min", (end - e.start).max(0) / 60)),
+                e.fps.map_or("—".into(), |v| format!("{v:.1} / {:.1}", e.low.unwrap_or_default())),
+                e.hitches.to_string(),
+                match e.crash {
+                    Some(true) => "Error",
+                    Some(false) => "Clean",
+                    None if e.end.is_none() => "Unfinished",
+                    None => "No exit code",
+                }
+                .into(),
             ];
             self.card(p, Rect::new(a.x, y, a.w, 46.), false);
-            for (x, label) in cols {
-                self.text(p, &label, a.x + x, y + 29., Size::Body, Ink::Main);
+            let body = kit::tok(Size::Body);
+            for ((cx, width), label) in columns.clone().zip(cols) {
+                let shown = kit::clip_text(p, &label, width - 24., body);
+                p.text_mid(&shown, cx, y + 23., body, kit::ink(Ink::Main));
             }
         }
-        self.text(
-            p,
+        p.text_left_mid(
             "Export includes up to 200 session summaries and settings hashes.",
             a.x,
-            a.bottom() - 37.,
-            Size::Small,
-            Ink::Dim,
+            a.bottom() - 28.,
+            kit::tok(Size::Small),
+            kit::ink(Ink::Dim),
+            false,
         );
         let pages = n.div_ceil(COUNT);
         if pages > 1 {

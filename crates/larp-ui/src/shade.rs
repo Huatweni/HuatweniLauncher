@@ -354,9 +354,11 @@ pub struct ShadeInputs<'a> {
     pub glass_blur: Option<&'a Plane>,
 }
 
-pub fn shade(q: &QuadInstance, inputs: &ShadeInputs, p: [f32; 2], d: f32, w: f32) -> [f32; 4] {
-    let w = w.max(1e-3);
-    let cov = saturate(0.5 - d / w);
+pub fn shade(q: &QuadInstance, inputs: &ShadeInputs, p: [f32; 2], d: f32) -> [f32; 4] {
+    // `d` is a true distance in pixels, so an edge is always one pixel soft. Measuring its slope
+    // between neighbours instead made lines under 2 px hard and jagged: on both sides of a line's
+    // middle the distance is the same, and the slope 0.
+    let cov = saturate(0.5 - d);
     let cr = inputs.clips[q.clip as usize];
     let inside = p[0] >= cr[0] && p[1] >= cr[1] && p[0] < cr[2] && p[1] < cr[3];
     let opacity = if inside {
@@ -373,7 +375,7 @@ pub fn shade(q: &QuadInstance, inputs: &ShadeInputs, p: [f32; 2], d: f32, w: f32
         Kind::Solid | Kind::SparklineSeg => premultiplied_linear(c0).map(|v| v * cov),
         Kind::Gradient => premultiplied_linear(gradient_srgba(q, p)).map(|v| v * cov),
         Kind::Border => {
-            let ring = saturate(cov - saturate(0.5 - (d + q.stroke) / w));
+            let ring = saturate(cov - saturate(0.5 - d - q.stroke));
             let ring_c = premultiplied_linear(c0).map(|v| v * ring);
             let g = if q.param > 0.0 && d > 0.0 {
                 saturate(1.0 - d / q.param)
@@ -398,7 +400,7 @@ pub fn shade(q: &QuadInstance, inputs: &ShadeInputs, p: [f32; 2], d: f32, w: f32
             let mut col = glass_composite(bg, c0, q.param);
             col = lerp3(col, [1.0; 3], sheen * 0.5 * wash * wash);
             col = clamp_luminance(col, inputs.params.lum_max);
-            let rim = saturate(cov - saturate(0.5 - (d + q.stroke) / w));
+            let rim = saturate(cov - saturate(0.5 - d - q.stroke));
             let top = saturate(1.0 - yl / inputs.params.rim_band);
             let rim_a = rim_alpha(c1[3], sheen, top, &inputs.params);
             let edge = [
@@ -522,8 +524,8 @@ mod tests {
             atlas_size: 0,
             glass_blur: None,
         };
-        assert_eq!(shade(&q, &inputs, [2.5, 2.5], -2.0, 1.0), [1.0; 4]);
-        assert_eq!(shade(&q, &inputs, [7.5, 2.5], -2.0, 1.0), [0.0; 4]);
+        assert_eq!(shade(&q, &inputs, [2.5, 2.5], -2.0), [1.0; 4]);
+        assert_eq!(shade(&q, &inputs, [7.5, 2.5], -2.0), [0.0; 4]);
     }
 
     #[test]

@@ -21,6 +21,46 @@ pub(super) fn current() -> &'static Palette {
     &ACTIVE
 }
 
+/// The chosen theme for pictures that are not painted with tokens.
+#[derive(Clone, Copy, Debug)]
+pub struct Colors {
+    pub bg: [u8; 3],
+    pub surface: [u8; 3],
+    pub raised: [u8; 3],
+    pub border: [u8; 3],
+    pub text: [u8; 3],
+    pub muted: [u8; 3],
+    pub accent: [u8; 3],
+    pub on_accent: [u8; 3],
+    pub good: [u8; 3],
+    pub warn: [u8; 3],
+}
+
+impl Colors {
+    pub fn chosen() -> Self {
+        let p = current();
+        let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+        let light = on_light(p);
+        Self {
+            bg: rgb(p.bg),
+            surface: rgb(p.surface),
+            raised: rgb(p.raised),
+            border: rgb(p.border),
+            text: rgb(p.text),
+            muted: rgb(p.muted),
+            accent: rgb(p.accent),
+            on_accent: rgb(p.on_accent),
+            good: rgb(if light { 0x006746 } else { 0x5be49b }),
+            warn: rgb(if light { 0x844700 } else { 0xffb454 }),
+        }
+    }
+}
+
+/// Whether the page is light and its letters dark.
+pub(super) fn on_light(p: &Palette) -> bool {
+    Rgba::hex(p.bg).relative_luminance() > 0.4
+}
+
 pub(super) fn map(color: Rgba, p: &Palette, boot: bool) -> Rgba {
     use vd::*;
     let light = p.id == "light";
@@ -33,6 +73,20 @@ pub(super) fn map(color: Rgba, p: &Palette, boot: bool) -> Rgba {
             _ => None,
         };
         if let Some(rgb) = own {
+            return Rgba::hex(rgb).with_alpha(color.a);
+        }
+    }
+    // The achievements' metals are light colours: dark ones on a light page.
+    if on_light(p) {
+        use crate::paint::*;
+        let ink = match color.with_alpha(255) {
+            ACH_GOLD | ACH_GOLD_LIGHT | ACH_GOLD_DEEP => Some(0x7a5200),
+            ACH_EMERALD => Some(0x006746),
+            ACH_SILVER => Some(0x566170),
+            c if c == ACH_GRAPHITE.with_alpha(255) => Some(p.raised),
+            _ => None,
+        };
+        if let Some(rgb) = ink {
             return Rgba::hex(rgb).with_alpha(color.a);
         }
     }

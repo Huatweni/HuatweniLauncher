@@ -1,5 +1,5 @@
 //! The changelog page: what changed in each version of Huatweni Launcher, newest first.
-use super::paint::{AMBER, GRAD, LINE, PINK, SUB, WHITE, label};
+use super::paint::{AMBER, GRAD, LINE, PINK, SUB, WHITE};
 use super::*;
 
 pub(crate) const CHANGELOG: u32 = 1070;
@@ -7,11 +7,20 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.0.1",
+        "27 Dec 2026",
+        &[
+            "The in-game menu and FPS counter now match the launcher.",
+            "The launcher opens with a new animation.",
+            "Launcher text is sharper, and the sidebar logo sits a little farther left.",
+        ],
+    ),
+    (
         "3.0.0",
         "27 Dec 2026",
         &[
             "Now called Huatweni Launcher, with a new icon and a new start animation.",
-            "New launcher window: its own window buttons, a soft light round the edge, plain dark surfaces and buttons that light up under the pointer.",
+            "New launcher window: its own window buttons, clean sharp lettering, plain dark surfaces and buttons that light up under the pointer.",
             "Settings are shorter to read: plain names, one line under each that says what it does, and what it costs beside the list. No setting is there twice.",
             "Play has a new choice: preload the shaders only, with progress and Cancel, without starting the game.",
             "The picture and distances start out the same as in Tequila. Extra view distance, under Graphics, turns our longer ones on.",
@@ -569,11 +578,11 @@ impl AppState {
             line: 22.,
             semibold: false,
         };
-        label(p, "Changelog", x + 48., y + 116., 24., WHITE);
-        p.text(
+        p.text_left_mid("Changelog", x + 48., y + 108., kit::bold(24.), WHITE, false);
+        p.text_left_mid(
             "What changed in each version of Huatweni Launcher, newest first.",
             x + 210.,
-            y + 115.,
+            y + 108.,
             body,
             SUB,
             false,
@@ -608,15 +617,15 @@ impl AppState {
             if latest {
                 p.gradient(Rect::new(cx + 22., top + 50., 64., 3.), GRAD, 90., 2.);
             }
-            label(p, &format!("v{}", version.replace('-', " ")), cx + 22., top + 40., 24., WHITE);
+            p.text_left_mid(&format!("v{}", version.replace('-', " ")), cx + 22., top + 32., kit::bold(24.), WHITE, false);
             let tag = if latest { "LATEST" } else { "" };
             if !tag.is_empty() {
                 let tw = p.measure(tag, body, false) + 20.;
-                let tr = Rect::new(r.right() - tw - 18., top + 22., tw, 26.);
+                let tr = Rect::new(r.right() - tw - 22., top + 19., tw, 26.);
                 p.rect(tr, AMBER.alpha(0.18), 13.);
-                p.text_center(tag, tr.x + tw * 0.5, tr.y + 18., body, AMBER);
+                p.text_mid(tag, tr.x + tw * 0.5, tr.y + tr.h / 2., body, AMBER);
             }
-            p.text(date, cx + 22., top + 76., body, SUB.alpha(0.7), false);
+            p.text_left_mid(date, cx + 22., top + 70., body, SUB.alpha(0.7), false);
             let mut ty = top + 108.;
             for item in items.iter() {
                 p.rect(Rect::new(cx + 24., ty - 9., 6., 6.), if latest { PINK } else { LINE }, 3.);

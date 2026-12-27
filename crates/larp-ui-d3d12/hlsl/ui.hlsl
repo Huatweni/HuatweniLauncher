@@ -223,8 +223,8 @@ float4 ps_ui(VSOut i) : SV_Target
     float2 p = i.pos.xy;
     uint kind = q.ksso & 0xff;
     float d = primary_distance(q, p, kind);
-    float w = max(abs(ddx_fine(d)) + abs(ddy_fine(d)), 1e-3);
-    float cov = saturate(0.5 - d / w);
+    // A true distance in pixels: every edge is one pixel soft (see shade.rs).
+    float cov = saturate(0.5 - d);
     float4 cr = clips[q.clip];
     float inside = all(and(p >= cr.xy, p < cr.zw)) ? 1.0 : 0.0;
     float opacity = float(q.ksso >> 24) / 255.0 * inside;
@@ -241,7 +241,7 @@ float4 ps_ui(VSOut i) : SV_Target
     }
     else if (kind == KIND_BORDER)
     {
-        float ring = saturate(cov - saturate(0.5 - (d + q.stroke) / w));
+        float ring = saturate(cov - saturate(0.5 - d - q.stroke));
         float4 ring_c = premultiplied_linear(c0) * ring;
         float g = q.param > 0.0 && d > 0.0 ? saturate(1.0 - d / q.param) : 0.0;
         float4 glow_c = premultiplied_linear(c1) * (g * g);
@@ -256,7 +256,7 @@ float4 ps_ui(VSOut i) : SV_Target
         float3 col = glass_composite(glass_background(p), c0, q.param);
         col = lerp(col, float3(1.0, 1.0, 1.0), sheen * 0.5 * wash * wash);
         col = clamp_luminance(col, lum_max);
-        float rim = saturate(cov - saturate(0.5 - (d + q.stroke) / w));
+        float rim = saturate(cov - saturate(0.5 - d - q.stroke));
         float top = saturate(1.0 - yl / rim_band);
         float rim_a = clamp(c1.a + sheen * top * rim_gain, rim_min, rim_max);
         col = lerp(col, srgb_to_linear(c1.rgb), rim * rim_a);

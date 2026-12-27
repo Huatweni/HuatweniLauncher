@@ -1,12 +1,14 @@
 use super::kit::{bold, primary_fill};
-use super::paint::{BASE, CYAN, DARK, SUB, WHITE};
+use super::paint::{BASE, DARK, SUB, WHITE};
 use super::*;
 
+mod mark;
+mod name;
 mod sound;
 
-// Seconds from the first splash frame until the glare runs over the title.
+// Seconds from the first splash frame until a light runs around the finished logo.
 fn glare_start() -> f32 {
-    DRAW_MS as f32 / 1000. + total_chars() as f32 * STEP_MS as f32 / 1000. + 0.25
+    TYPE_MS as f32 / 1000. + TITLE.len() as f32 * STEP_MS as f32 / 1000. + 0.1
 }
 
 // The startup sound starts once, and not at all if the first glare is already over.
@@ -21,22 +23,23 @@ fn sound_starts_once_and_only_with_the_intro() {
     assert!(first_sound(0.0, &mut played));
     assert!(!first_sound(0.1, &mut played));
     assert!(!first_sound(glare_start() + GLARE_SECS, &mut false));
-    assert!(!first_sound(GLARE_EVERY + glare_start(), &mut false));
+    assert!(!first_sound(glare_start() + 5., &mut false));
 }
 
 const TITLE: &str = "HUATWENI LAUNCHER";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 pub(super) const START: u32 = 0x53544152;
-// Milliseconds per typed character (title, then version).
+// The logo is finished and the first key is struck.
+const TYPE_MS: u128 = mark::DONE_MS;
+// Milliseconds per typed character.
 const STEP_MS: u128 = 45;
-// Short pause after typing, then the Start button fades in over FADE_MS.
-const HOLD_MS: u128 = 150;
-const FADE_MS: u128 = 750;
+// Short pause after typing, then Start and the version fade in over FADE_MS.
+const HOLD_MS: u128 = 100;
+const FADE_MS: u128 = 450;
 // Length of the fade/slide out after Start is pressed.
 const OUT_MS: u128 = 450;
-// The glare over the title: how long one pass takes and how often it comes.
+// How long the light takes around the logo. It comes once, then the scene rests.
 const GLARE_SECS: f32 = 1.5;
-const GLARE_EVERY: f32 = 5.;
 
 #[derive(Default)]
 pub(super) struct Splash {
@@ -62,23 +65,10 @@ fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn total_chars() -> usize {
-    TITLE.len() + VERSION.len()
-}
-
-// Returns the typed part of the title and of the version for the given time.
-// Both are ASCII, so byte slicing is safe.
-fn reveal_text(elapsed: Duration, reduced: bool) -> (&'static str, &'static str) {
-    let total = total_chars();
-    let n = if reduced {
-        total
-    } else {
-        (elapsed.as_millis().saturating_sub(DRAW_MS) / STEP_MS) as usize
-    };
-    let n = n.min(total);
-    let title = &TITLE[..n.min(TITLE.len())];
-    let version = &VERSION[..n.saturating_sub(TITLE.len())];
-    (title, version)
+// The typed part of the title at the given time. It is ASCII, so byte slicing is safe.
+fn typed(elapsed: Duration, reduced: bool) -> &'static str {
+    let n = if reduced { TITLE.len() } else { (elapsed.as_millis().saturating_sub(TYPE_MS) / STEP_MS) as usize };
+    &TITLE[..n.min(TITLE.len())]
 }
 
 // 0.0 while typing, then eases to 1.0 over FADE_MS.
@@ -86,57 +76,8 @@ fn fade_alpha(elapsed: Duration, reduced: bool) -> f32 {
     if reduced {
         return 1.0;
     }
-    let done = DRAW_MS + total_chars() as u128 * STEP_MS + HOLD_MS;
+    let done = TYPE_MS + TITLE.len() as u128 * STEP_MS + HOLD_MS;
     ease(elapsed.as_millis().saturating_sub(done) as f32 / FADE_MS as f32)
-}
-
-// The symbol uses the source mark's 622 by 604 coordinate space. Each
-// scanline is clipped to the V so the rising disc never covers its edges.
-const DRAW_MS: u128 = 1220;
-fn sunrise(p: &mut Painter, cx: f32, top: f32, size: f32, t: f32, opacity: f32) {
-    let s = size / 622.;
-    let rise = ease((t - 0.79) / 0.41);
-    let pivot = top + 158. * s;
-    let violet = Rgba::hex(0xc810ff);
-    let blue = Rgba::hex(0x4488ff);
-    let pink = Rgba::hex(0xff009f);
-    let gold = Rgba::hex(0xffa63f);
-    for i in (1..=12).rev() {
-        let r = size * (0.32 + i as f32 * 0.032);
-        p.rect(Rect::new(cx-r,pivot-r,r*2.,r*2.),pink.alpha(0.013*opacity*rise),r);
-    }
-    let rows = size.ceil() as usize;
-    for row in 0..rows {
-        let y = row as f32 / s;
-        let h = y - 355. * (1.-rise);
-        if !(0. ..357.).contains(&h) || (210. ..230.).contains(&h)
-            || (259. ..279.).contains(&h) || (308. ..329.).contains(&h) { continue; }
-        let radius = 196. * (1.-((h-167.)/167.).min(0.).powi(2)).max(0.).sqrt();
-        let half = radius.min(222.-(y-158.)*0.71);
-        if half > 0. {
-            p.rect(Rect::new(cx-half*s,top+row as f32,half*2.*s,1.1),
-                gold.mix_srgb(pink,(h/239.).min(1.)).alpha(opacity*rise),0.);
-        }
-    }
-    let pen = ease(t/0.93)*3.;
-    for layer in [1.,0.] {
-        for row in 0..(446.*s).ceil() as usize {
-            let f = row as f32 / (446.*s);
-            let hue = violet.mix_srgb(blue,f);
-            let color = hue.mix_srgb(Rgba::hex(0x230052),0.63*layer).alpha(opacity);
-            let y = pivot + row as f32 + 5.*layer;
-            let mut stroke = |left:f32,right:f32,at:f32| {
-                if right <= left || at > pen { return; }
-                let shine = (1.-(pen-at)*11.).max(0.)*(1.-layer)*(1.-ease(t-0.92));
-                p.rect(Rect::new(cx+left*s+2.*layer,y,(right-left)*s,1.15),
-                       color.mix_srgb(WHITE.alpha(opacity),shine),0.);
-            };
-            let edge = (311.*(1.-f)).max(0.);
-            stroke(-edge, (85.-edge).min(0.),f);
-            stroke((edge-85.).max(0.),if pen >= 2. {edge.min(241.)} else {edge},2.-f);
-            if pen >= 2. { stroke(241.,311.,2.+f); }
-        }
-    }
 }
 
 impl AppState {
@@ -159,111 +100,63 @@ impl AppState {
             return;
         }
         let out = out.unwrap_or(0.0);
-        let (title, version) = reveal_text(elapsed, reduced);
-        let typing_done = title.len() + version.len() == total_chars();
+        let title = typed(elapsed, reduced);
+        let typing_done = title.len() == TITLE.len();
         let alpha = fade_alpha(elapsed, reduced);
         // Start is only live once it is visible (alpha > 0), so it cannot be clicked while invisible.
         splash.ready = typing_done && alpha * 255. >= 1.0 && !leaving;
         let ready = splash.ready;
-        self.animate = leaving || !(typing_done && alpha >= 1.0);
         let t = elapsed.as_secs_f32();
+        // Once the light has run around the logo nothing moves, and nothing is drawn again.
+        let resting = reduced || t >= glare_start() + GLARE_SECS;
+        self.animate = leaving || !resting;
         let sound = self.cfg.ui.intro_sound.as_str();
         if sound != "off" && !self.smoke && !reduced && !leaving && first_sound(t, &mut splash.sounded) {
             splash.sound = sound::play(sound::file(&self.root, sound), t, rows::music_volume(&self.cfg));
         }
 
-        let keep = 1.0 - out;
-        let lift = -10. * out;
-        let (cx, cy) = (width / 2., height / 2.);
-        p.rect(Rect::new(0., 0., width, height), BASE.with_alpha((keep * 255.) as u8), 0.);
-        let size = (height*0.365).min(width*0.46);
-        let y = cy - size*0.5 + 6. + lift;
-        sunrise(p, cx, y - 77., size, if reduced { 3. } else { t }, keep);
-        let font = bold(32_f32.min(width / 24.));
-        let track = 5_f32.min(width / 150.);
-        let upper: Vec<String> = TITLE.chars().map(|c| c.to_uppercase().collect()).collect();
-        let widths: Vec<f32> = upper.iter().map(|c| p.measure(c, font, false) + track).collect();
-        let full: f32 = widths.iter().sum::<f32>() - track;
-        let left = cx - full / 2.;
-        let base_y = y + size - 28.;
-        let mut x = left;
-        let mut glyphs = Vec::with_capacity(upper.len());
-        for (i, c) in upper.iter().enumerate().take(title.len()) {
-            // Each letter settles from slightly below as it is typed.
-            let age = if reduced { 1.0 } else { ((t * 1000. - DRAW_MS as f32 - (i as f32 * STEP_MS as f32)) / 160.).clamp(0., 1.) };
-            let dy = (1. - ease(age)) * 6.;
-            p.text(c, x, base_y + dy, font, WHITE.alpha(keep * (0.35 + 0.65 * ease(age))), false);
-            glyphs.push((c.as_str(), x));
-            x += widths[i];
-        }
-        // The rule under the title grows with the typing.
-        let typed = (title.len() + version.len()) as f32 / total_chars() as f32;
-        let rw = (full + 40.) * ease(typed);
-        p.rect(Rect::new(cx - rw / 2., base_y + 22., rw, 1.), WHITE.alpha(0.35 * keep), 0.);
-        // Version, small and tracked, centred under the rule.
-        let vfont = bold(13.);
-        let vchars: Vec<String> = VERSION.chars().map(|c| c.to_uppercase().collect()).collect();
-        let vw: Vec<f32> = vchars.iter().map(|c| p.measure(c, vfont, false) + 4.).collect();
-        let vfull: f32 = vw.iter().sum::<f32>() - 4.;
-        let mut vx = cx - vfull / 2.;
-        for (i, c) in vchars.iter().enumerate().take(version.len()) {
-            p.text(c, vx, base_y + 50., vfont, SUB.alpha(keep), false);
-            vx += vw[i];
+        // Laid out in the pixels of the logo's own picture, so the name keeps its place under it.
+        let on_light = p.on_light;
+        let cx = width / 2.;
+        let unit = (height * 0.42 / 604.).min(width * 0.62 / 838.);
+        let foot = 130.;
+        let top = ((height - 832. * unit - foot) * 0.5).max(14.) - 10. * out;
+        let glint = if reduced { 0. } else { ((t - glare_start()) / GLARE_SECS).clamp(0., 1.) };
+        let stage = mark::Stage { cx, top, unit };
+        mark::paint(p, stage, if reduced { 60. } else { t }, glint);
+
+        // The name in the logo's own lettering, letter by letter as on a typewriter.
+        let at = |y: f32| top + (y - mark::MARK_TOP) * unit;
+        let place = name::Place { cx, top, unit };
+        let violet = Rgba::hex(if on_light { 0x7434d2 } else { 0xb884ff });
+        name::paint(p, place, title.len(), WHITE, violet);
+        // The caret stands where the next letter goes, and leaves as Start comes.
+        if t >= TYPE_MS as f32 / 1000. && alpha < 0.5 && !reduced {
+            p.rect_free(name::caret(place, title.len()), WHITE.alpha(1. - alpha * 2.), 0.);
         }
 
-        if !typing_done {
-            // A blinking caret after the last typed character.
-            let on = (t * 2.2).fract() < 0.6;
-            let (x, y, h) = if version.is_empty() {
-                (x + 2., base_y - 40., 44.)
-            } else {
-                (vx + 1., base_y + 37., 16.)
-            };
-            if on && t >= DRAW_MS as f32 / 1000. {
-                p.rect(Rect::new(x, y, 3., h), WHITE, 1.);
-            }
-        } else if !reduced && !leaving {
-            // A glare runs over the letters (and only them), then again every few seconds.
-            self.animate = true;
-            let done = glare_start();
-            let sweep = ((t - done).max(0.) % GLARE_EVERY / GLARE_SECS).min(1.);
-            if t > done && sweep < 1. {
-                let at = left - 140. + (full + 280.) * ease(sweep);
-                for (c, x) in &glyphs {
-                    p.text_glare(c, *x, base_y, font, at, 130., CYAN.alpha(0.22));
-                    p.text_glare(c, *x, base_y, font, at, 64., Rgba::hex(0xffffff));
-                }
-            }
-        }
         if typing_done && alpha * 255. >= 1.0 {
-            // START rises a few pixels into place while it fades in, and fades out with the rest.
-            let a = alpha * keep;
-            let r = Rect::new(cx - 100., base_y + 74. + (1.0 - alpha) * 12., 200., 50.);
+            // The version stands midway between the name and Start; all rise a few pixels into place.
+            let name_foot = at(1031.);
+            let r = Rect::new(cx - 100., name_foot + 46. + (1. - alpha) * 10., 200., 52.);
+            p.text_mid(VERSION, cx, r.y - 23., bold(13.), SUB);
             // Pointing at START (or having it focused without a mouse) makes it glow.
             let glow = self.hover_t(START);
-            let breath = if glow > 0.01 && !reduced { 0.85 + 0.15 * (t * 3.2).sin() } else { 1. };
-            if a >= 0.999 {
-                primary_fill(p, r, glow * breath);
-            } else {
-                p.gradient(r, super::paint::GRAD.map(|c| c.alpha(a)), 90., 14.);
+            primary_fill(p, r, glow);
+            name::start(p, cx, r.y + r.h * 0.5 - 1., 14., DARK);
+            p.text_mid("Press Enter", cx, r.bottom() + 23., bold(13.), SUB);
+            if alpha < 1. {
+                // The page is one colour here, so a veil fades the button and its light as one.
+                let veil = Rect::new(cx - 160., name_foot + 4., 320., r.bottom() + 40. - name_foot);
+                p.rect(veil, BASE.alpha(1. - alpha), 0.);
             }
-            p.heavy = true;
-            let label = "START";
-            let w = p.measure(label, bold(17.), false) + 3. * 4.;
-            let mut lx = r.x + (r.w - w) / 2.;
-            for c in label.chars() {
-                let s = c.to_string();
-                p.text(&s, lx, r.y + 32., bold(17.), DARK.alpha(a), false);
-                lx += p.measure(&s, bold(17.), false) + 3.;
-            }
-            p.heavy = false;
-            p.text_center("Press Enter", cx, r.bottom() + 28., bold(11.5), SUB.alpha(0.6 * a));
             if ready {
                 p.hit(START, Part::Button, r);
             }
         }
-        if !typing_done {
-            self.animate = true;
+        if out > 0. {
+            // The same for the exit: every layer goes evenly, and none shows through another.
+            p.rect(Rect::new(0., 0., width, height), BASE.alpha(out), 0.);
         }
     }
 
@@ -397,21 +290,46 @@ fn animated_exit_reaches_the_page_for_every_input() -> Result<()> {
 }
 
 #[test]
-fn title_reveal_is_timed_and_respects_reduced_motion() {
-    assert_eq!(reveal_text(Duration::ZERO, false), ("", ""));
-    assert_eq!(reveal_text(Duration::from_millis(DRAW_MS as u64 + 45 * 3), false), ("HUA", ""));
-    let typing_title = DRAW_MS + TITLE.len() as u128 * STEP_MS;
-    let (t, v) = reveal_text(Duration::from_millis((typing_title + 45 * 2) as u64), false);
-    assert_eq!((t, v), (TITLE, &VERSION[..2]));
-    assert_eq!(reveal_text(Duration::from_secs(3), false), (TITLE, VERSION));
-    assert_eq!(reveal_text(Duration::ZERO, true), (TITLE, VERSION));
+fn title_is_typed_after_the_logo_and_respects_reduced_motion() {
+    let at = |ms: u128| Duration::from_millis(ms as u64);
+    assert_eq!(typed(Duration::ZERO, false), "");
+    assert_eq!(typed(at(TYPE_MS), false), "");
+    assert_eq!(typed(at(TYPE_MS + STEP_MS * 3), false), "HUA");
+    assert_eq!(typed(at(TYPE_MS + STEP_MS * name::FIRST.len() as u128), false), "HUATWENI");
+    assert_eq!(typed(at(4000), false), TITLE);
+    assert_eq!(typed(Duration::ZERO, true), TITLE);
+    assert_eq!(TITLE, format!("{} {}", name::FIRST, name::SECOND));
 }
 
 #[test]
 fn start_fades_in_after_typing() {
-    let done = Duration::from_millis(total_chars() as u64 * STEP_MS as u64);
+    let done = Duration::from_millis((TYPE_MS + TITLE.len() as u128 * STEP_MS) as u64);
     assert_eq!(fade_alpha(done, false), 0.0);
     assert_eq!(fade_alpha(Duration::ZERO, false), 0.0);
     assert_eq!(fade_alpha(Duration::from_secs(4), false), 1.0);
     assert_eq!(fade_alpha(Duration::ZERO, true), 1.0);
+}
+
+// The scene stays far below the frame's quad limit at every moment, and rests at the end.
+#[test]
+fn every_moment_is_cheap_and_the_end_is_still() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = smoke::fixture(dir.path(), None, dir.path().join("art"))?;
+    app.cfg.ui.reduce_motion = false;
+    let mut most = 0;
+    for spec in [OutputSpec::new(1024, 704, 1), OutputSpec::new(2560, 1440, 1), OutputSpec::new(3840, 2160, 1)] {
+        for ms in (0..6000).step_by(150) {
+            app.splash = Some(Splash::started_ago(ms));
+            app.paint(spec)?;
+            most = most.max(app.packet.quads().len());
+        }
+        app.splash = Some(Splash::started_ago(20_000));
+        // Springs of the fixture's pointer may need a frame.
+        app.paint(spec)?;
+        app.paint(spec)?;
+        assert!(!app.animate, "the finished scene still asks for frames");
+    }
+    println!("most quads in a frame: {most}");
+    assert!(most < 8_000, "{most} quads");
+    Ok(())
 }

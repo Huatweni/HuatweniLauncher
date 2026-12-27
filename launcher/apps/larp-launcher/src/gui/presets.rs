@@ -1,6 +1,6 @@
 //! HOME page: quality presets (built-in and your own), the PC recommendation, and the
 //! "preload shaders, then play" action behind the Play button's menu. IDs 10000-19999.
-use super::kit::{self, ACCENT, Check, Ink, SURFACE, Size, Tone};
+use super::kit::{self, ACCENT, Ink, SURFACE, Size, Tone};
 use super::*;
 use larp_launcher::{preload::Preload, sysinfo};
 use larp_settings::presets::{self as pre, BUILTINS, UserPreset};
@@ -221,32 +221,35 @@ impl AppState {
         let applied = self.applied_label();
 
         // Built-in presets: a 2 x 2 grid.
-        self.heading(p, a.x, a.y + 40., "Quality presets");
+        p.text_left_mid("Quality presets", a.x, a.y + 29., kit::tok(Size::Title), kit::TEXT, false);
         let after = p.measure("Quality presets", super::kit::tok(Size::Title), false) + 20.;
-        self.text(p, &format!("Applied: {applied}"), a.x + after, a.y + 39., Size::Small, Ink::Dim);
+        let applied = kit::clip_text(p, &format!("Applied: {applied}"), left_w - after, kit::tok(Size::Small));
+        p.text_left_mid(&applied, a.x + after, a.y + 29., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
         let cw = (left_w - 16.) / 2.;
-        let ch = 100.;
+        // Leave the save form and four rows with paging visible even with two notices.
+        let ch = ((a.h - 430.) * 0.5).clamp(74., 100.);
+        let grid_bottom = a.y + 58. + ch * 2. + 12.;
         for (i, (_, name, desc)) in BUILTINS.iter().enumerate() {
-            let r = Rect::new(a.x + (i % 2) as f32 * (cw + 16.), a.y + 70. + (i / 2) as f32 * (ch + 12.), cw, ch);
+            let r = Rect::new(a.x + (i % 2) as f32 * (cw + 16.), a.y + 58. + (i / 2) as f32 * (ch + 12.), cw, ch);
             let on = active == Some(i);
             let id = BUILTIN + i as u32;
             let r = self.live_card(p, id, r, on);
-            self.text(p, name, r.x + 20., r.y + 34., Size::H, Ink::Main);
+            p.text_left_mid(name, r.x + 20., r.y + ch * 0.5 - 13., kit::tok(Size::H), kit::ink(Ink::Main), false);
             let tag = if on && self.builtin_modified(i) { "Modified" } else if on { "Active" } else { "" };
             if !tag.is_empty() {
-                self.text(p, tag, r.right() - 90., r.y + 34., Size::Small, if tag == "Active" { Ink::Ok } else { Ink::Warn });
+                p.text_right_mid(tag, r.right() - 20., r.y + ch * 0.5 - 13., kit::tok(Size::Small), kit::ink(if tag == "Active" { Ink::Ok } else { Ink::Warn }), false);
             }
-            self.text(p, desc, r.x + 20., r.y + 62., Size::Small, Ink::Dim);
+            p.text_left_mid(desc, r.x + 20., r.y + ch * 0.5 + 13., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
         }
 
         // Your presets.
-        let top = a.y + 70. + 2. * (ch + 12.) + 30.;
-        self.heading(p, a.x, top, "My presets");
-        let list = Rect::new(a.x, top + 36., left_w, a.bottom() - top - 36.);
+        let top = grid_bottom + 32.;
+        p.text_left_mid("My presets", a.x, top, kit::tok(Size::Title), kit::TEXT, false);
+        let list = Rect::new(a.x, top + 32., left_w, a.bottom() - top - 32.);
         self.card(p, list, false);
         if self.presets.users.is_empty() {
-            self.text(p, "No saved presets yet.", list.x + 20., list.y + 40., Size::Body, Ink::Main);
-            self.text(p, "Set things up in SETTINGS, then save them here under a name.", list.x + 20., list.y + 66., Size::Small, Ink::Dim);
+            p.text_left_mid("No saved presets yet.", list.x + 20., list.y + 28., kit::tok(Size::Body), kit::ink(Ink::Main), false);
+            p.text_left_mid("Set things up in SETTINGS, then save them here under a name.", list.x + 20., list.y + 52., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
         }
         let first = self.presets.page * ROWS_PER_PAGE;
         let shown: Vec<(usize, String, String)> = self
@@ -262,9 +265,10 @@ impl AppState {
         for (row, (i, name, _)) in shown.iter().enumerate() {
             let y = list.y + 8. + row as f32 * 46.;
             let is_active = active_user.as_deref() == self.presets.users.get(*i).map(|u| u.key.as_str());
-            self.text(p, name, list.x + 20., y + 29., Size::Body, if is_active { Ink::Accent } else { Ink::Main });
+            let name = kit::clip_text(p, name, if is_active { 228. } else { left_w - 366. }, kit::tok(Size::Body));
+            p.text_left_mid(&name, list.x + 20., y + 22., kit::tok(Size::Body), kit::ink(if is_active { Ink::Accent } else { Ink::Main }), false);
             if is_active {
-                self.text(p, "Active", list.x + 260., y + 29., Size::Small, Ink::Ok);
+                p.text_left_mid("Active", list.x + 260., y + 22., kit::tok(Size::Small), kit::ink(Ink::Ok), false);
             }
             let base = USER + row as u32 * 4;
             let confirm = self.presets.confirm == Some(*i);
@@ -281,39 +285,42 @@ impl AppState {
         }
         let pages = self.presets.users.len().div_ceil(ROWS_PER_PAGE);
         if pages > 1 {
-            self.btn_on(p, PAGE, Rect::new(list.right() - 150., list.bottom() - 44., 56., 30.), "‹", Tone::Ghost, SURFACE);
-            self.btn_on(p, PAGE + 1, Rect::new(list.right() - 82., list.bottom() - 44., 56., 30.), "›", Tone::Ghost, SURFACE);
-            self.text(p, &format!("{} / {pages}", self.presets.page + 1), list.x + 20., list.bottom() - 22., Size::Small, Ink::Dim);
+            self.btn_on(p, PAGE, Rect::new(list.right() - 144., list.bottom() - 44., 56., 30.), "‹", Tone::Ghost, SURFACE);
+            self.btn_on(p, PAGE + 1, Rect::new(list.right() - 76., list.bottom() - 44., 56., 30.), "›", Tone::Ghost, SURFACE);
+            p.text_left_mid(&format!("{} / {pages}", self.presets.page + 1), list.x + 20., list.bottom() - 29., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
         }
 
         // Right column: recommendation, then save / import.
         let rx = a.x + left_w + 24.;
         let rw = a.w - left_w - 24.;
-        let rec = Rect::new(rx, a.y + 20., rw, 232.);
+        let rec = Rect::new(rx, a.y, rw, grid_bottom - a.y);
         self.card(p, rec, false);
-        self.heading(p, rec.x + 20., rec.y + 34., RECOMMEND_LABEL);
+        p.text_left_mid(RECOMMEND_LABEL, rec.x + 20., rec.y + 29., kit::tok(Size::Title), kit::TEXT, false);
         let (key, gpu) = self.recommended_preset();
         let fits = pre::builtin_name(key);
-        self.status(p, rec.x + 20., rec.y + 62., if self.presets.probed { Check::Ok } else { Check::Pending });
+        let line = 22.;
+        // The sentence and its reason, in the middle between the title and the button.
+        let first = rec.y + (rec.h - 64. + 29.) * 0.5 - 26.;
         let gpu = if gpu.is_empty() { "your graphics card".to_string() } else { gpu };
-        self.text(p, &format!("{fits} fits your"), rec.x + 52., rec.y + 66., Size::Body, Ink::Main);
-        self.text(p, &gpu, rec.x + 52., rec.y + 90., Size::Body, Ink::Accent);
-        self.text(p, "Based on GPU, video memory, RAM and CPU threads.", rec.x + 20., rec.y + 122., Size::Small, Ink::Dim);
+        p.text_left_mid(&format!("{fits} fits your"), rec.x + 20., first, kit::tok(Size::Body), kit::ink(Ink::Main), false);
+        let gpu = kit::clip_text(p, &gpu, rw - 40., kit::tok(Size::Body));
+        p.text_left_mid(&gpu, rec.x + 20., first + line, kit::tok(Size::Body), kit::ink(Ink::Accent), false);
+        p.text_left_mid("Based on GPU, video memory, RAM and CPU threads.", rec.x + 20., first + line + 30., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
         let recommended_active = active.is_some_and(|i| BUILTINS[i].0 == key);
         let label = if recommended_active { "Applied" } else { "Apply it" };
-        self.btn_on(p, RECOMMEND, Rect::new(rec.x + 24., rec.y + 150., 220., 44.), label, Tone::Main, SURFACE);
+        let apply_width = rw - 40. - if self.presets.undo.is_some() { 132. } else { 0. };
+        self.btn_on(p, RECOMMEND, Rect::new(rec.x + 20., rec.bottom() - 64., apply_width, 44.), label, Tone::Main, SURFACE);
         if self.presets.undo.is_some() {
-            self.btn_on(p, UNDO, Rect::new(rec.x + 262., rec.y + 150., 120., 44.), "Undo", Tone::Ghost, SURFACE);
+            self.btn_on(p, UNDO, Rect::new(rec.right() - 140., rec.bottom() - 64., 120., 44.), "Undo", Tone::Ghost, SURFACE);
         }
 
-        let sv = Rect::new(rx, a.y + 268., rw, a.h - 268.);
+        let sv = Rect::new(rx, grid_bottom + 16., rw, a.bottom() - grid_bottom - 16.);
         self.card(p, sv, false);
-        self.heading(p, sv.x + 20., sv.y + 34., "Save your settings");
-        self.text(p, "Stores the current graphics, display and engine switches.", sv.x + 20., sv.y + 56., Size::Small, Ink::Dim);
-        let field = Rect::new(sv.x + 20., sv.y + 84., rw - 40., 42.);
+        p.text_left_mid("Save your settings", sv.x + 20., sv.y + 29., kit::tok(Size::Title), kit::TEXT, false);
+        p.text_left_mid("Stores the current graphics, display and engine switches.", sv.x + 20., sv.y + 61., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
+        let field = Rect::new(sv.x + 20., sv.y + 106., rw - 40., 42.);
         let lit = if self.presets.naming { Ink::Main } else { Ink::Mute };
-        self.text(p, "Name", field.x, field.y - 2., Size::Small, Ink::Dim);
-        let field = Rect::new(field.x, field.y + 6., field.w, field.h);
+        p.text_left_mid("Name", field.x, field.y - 16., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
         kit::well(p, field, 10.);
         if self.presets.naming {
             p.border(field, ACCENT, 1.5, 10., Some((ACCENT.alpha(0.3), 8.)));
@@ -328,16 +335,17 @@ impl AppState {
         if self.presets.naming {
             self.animate = true;
         }
-        self.text(p, &shown_name, field.x + 14., field.y + 29., Size::Body, lit);
+        let shown_name = kit::clip_text(p, &shown_name, field.w - 28., kit::tok(Size::Body));
+        p.text_left_mid(&shown_name, field.x + 14., field.y + field.h * 0.5, kit::tok(Size::Body), kit::ink(lit), false);
         p.hit(NAME, Part::Button, field);
         self.ring(p, NAME, field);
-        self.btn_on(p, SAVE, Rect::new(sv.x + 20., sv.y + 148., rw - 40., 44.), "Save as preset", if locked { Tone::Ghost } else { Tone::Main }, SURFACE);
-        self.text(p, "Share presets", sv.x + 20., sv.y + 220., Size::H, Ink::Main);
-        self.text(p, "Export writes a .toml file. To import, drop .toml files", sv.x + 20., sv.y + 246., Size::Small, Ink::Dim);
-        self.text(p, "into the import folder, then press Import.", sv.x + 20., sv.y + 264., Size::Small, Ink::Dim);
-        let half = (rw - 56.) / 2.;
-        self.btn_on(p, IMPORT, Rect::new(sv.x + 24., sv.y + 284., half, 40.), "Import", Tone::Secondary, SURFACE);
-        self.btn_on(p, FOLDER, Rect::new(sv.x + 32. + half, sv.y + 284., half, 40.), "Open folder", Tone::Ghost, SURFACE);
+        self.btn_on(p, SAVE, Rect::new(sv.x + 20., sv.y + 162., rw - 40., 44.), "Save as preset", if locked { Tone::Ghost } else { Tone::Main }, SURFACE);
+        p.text_left_mid("Share presets", sv.x + 20., sv.y + 231., kit::tok(Size::H), kit::ink(Ink::Main), false);
+        p.text_left_mid("Export writes a .toml file. To import, drop .toml files", sv.x + 20., sv.y + 255., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
+        p.text_left_mid("into the import folder, then press Import.", sv.x + 20., sv.y + 274., kit::tok(Size::Small), kit::ink(Ink::Dim), false);
+        let half = (rw - 48.) / 2.;
+        self.btn_on(p, IMPORT, Rect::new(sv.x + 20., sv.bottom() - 60., half, 40.), "Import", Tone::Secondary, SURFACE);
+        self.btn_on(p, FOLDER, Rect::new(sv.x + 28. + half, sv.bottom() - 60., half, 40.), "Open folder", Tone::Ghost, SURFACE);
     }
 
     pub(crate) fn presets_click(&mut self, id: u32, _dir: i32, _fraction: Option<f32>) -> Result<Action> {

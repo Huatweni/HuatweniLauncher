@@ -10,6 +10,7 @@ pub mod input;
 pub mod keys;
 pub mod line;
 pub mod loading;
+pub mod look;
 pub mod paint;
 pub mod prewarm;
 pub mod restart;
