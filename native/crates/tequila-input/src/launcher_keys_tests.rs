@@ -1,5 +1,5 @@
 use super::*;
-use crate::pad::{A, B, DOWN, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP, X, Y};
+use crate::pad::{A, B, DOWN, LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP, X, Y};
 use crate::truekeys_map::tests::FILE;
 
 // The pad's inputs by their places in the game's list.
@@ -240,4 +240,87 @@ fn the_keys_beside_the_stations_take_the_one_before_and_after() {
     assert_eq!(held(1900, b"E"), (0, vec![], of(&[after])));
     assert_eq!(held(2000, &[]), (0, vec![], Slots::NONE));
     assert_eq!(held(2400, &[9]), (0, vec![], of(&[before])));
+}
+
+fn asked(place: Place, front: &[&'static str]) -> Asked {
+    Asked { menu: false, place, front: front.to_vec() }
+}
+
+#[test]
+fn a_prompt_shows_the_key_of_the_action_it_asks_for() {
+    // Actions of one button of the pad each time, all of them active together.
+    let map = Map::read(FILE);
+    let on_foot = |name| key_in(&map, &asked(Place::Foot, &[]), id(name));
+    assert_eq!(["ENTER", "LOOT", "INTERACT_LOCKON_Y"].map(on_foot), [Some(b'F'), Some(b'E'), Some(b'E')]);
+    assert_eq!(["PICKUP", "OPEN_WHEEL_MENU"].map(on_foot), [Some(b'U'), Some(9)]);
+    assert_eq!(["RELOAD", "MELEE_ATTACK", "NEXT_CAMERA", "INTERACT_LOCKON_NEG"].map(on_foot), [Some(b'R'), Some(b'K'), Some(b'V'), Some(b'H')]);
+    assert_eq!((on_foot("MOVE_UD"), on_foot("NO_SUCH_ACTION")), (None, None), "a stick, and what the file does not have, keep their pictures");
+    // With empty hands the click hits; while aiming V is no camera.
+    assert_eq!(key_in(&map, &asked(Place::Foot, &["melee"]), id("MELEE_ATTACK")), Some(1));
+    let aiming = asked(Place::Foot, &["aim"]);
+    assert_eq!(["NEXT_CAMERA", "ACCURATE_AIM"].map(|name| key_in(&map, &aiming, id(name))), [None, Some(b'V')]);
+    // The mouse of the radio's menu does not shoot.
+    assert_eq!(key_in(&map, &asked(Place::Car, &[]), id("VEH_CAR_ATTACK")), Some(1));
+    assert_eq!(key_in(&map, &asked(Place::Car, &["radio"]), id("VEH_CAR_ATTACK")), None);
+    let menu = |name| key_in(&map, &Asked { menu: true, ..Asked::default() }, id(name));
+    assert_eq!(["FRONTEND_ACCEPT", "FRONTEND_CANCEL", "FRONTEND_X", "JUMP"].map(menu), [Some(0x20), Some(0xA2), Some(b'R'), None]);
+}
+
+#[test]
+fn the_ends_of_an_axis_never_go_to_one_source() {
+    let map = Map::read(FILE);
+    for name in ["LOCKPICK_LEFT_UD", "LOCKPICK_LEFT_LR"] {
+        let [there, back] = [1.0, -1.0].map(|value| pushes(&map, id(name), value).unwrap());
+        assert!(!there.0 && there.2 == -back.2, "{name}");
+    }
+    want(&map);
+    assert_eq!(native_actions::slot_for_hash(id("LOCKPICK_LEFT_UD")), None);
+}
+
+#[test]
+fn a_source_that_is_gone_and_a_button_that_is_anothers_are_let_go() {
+    let map = Map::read(FILE);
+    let now = Now::default();
+    let slot = native_actions::slot_for_hash(id("DIVE")).unwrap();
+    let mut hand = Hand::default();
+    hand.player.step(&map, 0, |_| false, now);
+    let dive = Active::of(&[("DIVE", S_B, 0), ("DYNAMIC_REST_SCENARIO", S_B, 0)]);
+    let mut frame = |time, vk: u8, active: &Active, slots: &[usize]| {
+        let wants = hand.player.step(&map, time, |held| held == vk, now);
+        hand.world(&map, &wants, Place::Foot, active, true, &of(slots))
+    };
+    assert!(frame(10, 0xA2, &dive, &[slot]).2.has(slot));
+    assert_eq!(frame(20, 0xA2, &Active::default(), &[]).2, Slots::NONE);
+    // F gets in by the button; then the button is another key's, and F is still down.
+    let enter = Active::of(&[("ENTER", S_Y, 0)]);
+    assert_eq!(frame(30, b'F', &enter, &[]).0.buttons, Y);
+    assert_eq!(frame(40, b'F', &Active::default(), &[]).0.buttons, Y);
+    assert_eq!(frame(50, b'F', &Active::of(&[("LOOT", S_Y, 0)]), &[]).0.buttons, 0);
+}
+
+#[test]
+fn a_menus_stick_is_on_its_keys() {
+    let map = Map::read(FILE);
+    let mut player = Player::default();
+    let menu = Now { menu: true, ..Now::default() };
+    player.step(&map, 0, |_| false, menu);
+    let mut stick = |time, held: &[u8]| menu_stick(&map, &player.step(&map, time, |vk| held.contains(&vk), menu));
+    assert_eq!(stick(10, b"W"), [0.0, 1.0]);
+    assert_eq!(stick(20, b"SD"), [1.0, -1.0]);
+    assert_eq!(stick(30, b"AD"), [0.0, 0.0]);
+    assert_eq!(stick(40, &[]), [0.0, 0.0]);
+}
+
+#[test]
+fn left_and_right_on_the_phone_are_the_pads_own_buttons() {
+    let map = Map::read(FILE);
+    want(&map);
+    for side in SIDES {
+        assert_eq!(native_actions::slot_for_hash(side), None);
+    }
+    assert!(native_actions::slot_for_hash(id("GAME_MENU_UP")).is_some());
+    // (On that button the player also talks, with another key.)
+    let phone = Active::of(&[("GAME_MENU_LEFT", 1 << 3, 0), ("GAME_MENU_RIGHT", S_RIGHT, 0), ("CONTEXT", S_RIGHT, 0)]);
+    assert_eq!(press(&[0x27], Place::Foot, &phone, &[]).0.buttons & (LEFT | RIGHT), RIGHT);
+    assert_eq!(press(&[0x25], Place::Foot, &phone, &[]).0.buttons & (LEFT | RIGHT), LEFT);
 }

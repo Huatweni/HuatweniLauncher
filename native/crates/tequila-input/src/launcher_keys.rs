@@ -34,6 +34,16 @@ fn path() -> Option<PathBuf> {
     std::env::var_os("LARP_GAME_DIR").map(|dir| PathBuf::from(dir).join("truekeys.ini"))
 }
 
+/// Left and right in the game's own menus, the phone's too. With a source of ours beside the pad's button the phone takes only a long press of
+/// either (up and down do not mind), and that of the pad as well. These stay as they are and go by the pad's button.
+const SIDES: [u32; 4] =
+    [joaat("INPUT_GAME_MENU_LEFT"), joaat("INPUT_GAME_MENU_RIGHT"), joaat("INPUT_GAME_MENU_LEFT_ALT"), joaat("INPUT_GAME_MENU_RIGHT_ALT")];
+
+/// Asks for a source of its own for every action of the file that can have one.
+fn want(map: &Map) {
+    native_actions::want(map.kinds.iter().filter(|(action, kind)| kind.axis.is_none() && !SIDES.contains(action)).map(|(action, _)| *action));
+}
+
 fn take(text: &str) -> bool {
     let map = Map::read(text);
     if map.is_empty() {
@@ -44,7 +54,7 @@ fn take(text: &str) -> bool {
     for word in map.wrong.iter().take(20) {
         tracing::warn!(%word, "launcher keys: not understood");
     }
-    native_actions::want(map.kinds.iter().filter(|(_, kind)| kind.axis.is_none()).map(|(action, _)| *action));
+    want(&map);
     *MAP.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(map));
     TURN.fetch_add(1, Relaxed);
     true
@@ -106,6 +116,11 @@ pub fn truekeys_active() -> bool {
 /// `weapon:3`. A key that only stands for another one is followed to the one on the keyboard.
 pub fn truekeys_key(section: &str, action: &str) -> Option<u8> {
     map()?.key_of(section, action)
+}
+
+/// Every key of [`truekeys_key`]'s for that action, the one to show first.
+pub fn truekeys_keys(section: &str, action: &str) -> Vec<u8> {
+    map().map(|map| map.keys_of(section, action)).unwrap_or_default()
 }
 
 static SPEED: AtomicU32 = AtomicU32::new(1f32.to_bits());
@@ -213,6 +228,9 @@ pub(crate) struct Done {
     pub walk: Option<f32>,
     /// The mouse's buttons that a layer has.
     pub quiet: Vec<u8>,
+    pub meter: bool,
+    pub cue: bool,
+    pub pressure: [Option<f32>; 2],
     pub nitrous: bool,
     /// The next or the previous weapon, for [`crate::weapon`].
     pub weapon: Option<u8>,
@@ -220,6 +238,8 @@ pub(crate) struct Done {
 
 #[derive(Default)]
 struct Hand {
+    meter: crate::pressure::Meter,
+    phone: (u64, bool),
     player: Player,
     ways: HashMap<u32, Way>,
     /// What was told of in the log ([`tell`]).
@@ -238,6 +258,34 @@ pub(crate) fn tell_all() -> bool {
 }
 
 static HAND: Mutex<Option<Hand>> = Mutex::new(None);
+
+/// Forgets which keys are down and what they do: the window lost the player.
+pub(crate) fn reset_hand() {
+    *lock(&HAND) = None;
+    crate::pressure::hide();
+}
+
+/// Where the player's keys were asked last.
+#[derive(Clone, Debug, Default)]
+struct Asked {
+    menu: bool,
+    place: Place,
+    front: Vec<&'static str>,
+}
+
+static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
+
+/// The key that does this action of the game's now. `None`: the file has none for it here, or it does not rule.
+pub(crate) fn key_for_action(action: u32) -> Option<u8> {
+    let map = map()?;
+    let asked = lock(&ASKED).clone()?;
+    key_in(&map, &asked, action)
+}
+
+fn key_in(map: &Map, asked: &Asked, action: u32) -> Option<u8> {
+    map.kinds.get(&action).filter(|kind| kind.axis.is_none())?;
+    if asked.menu { map.shown_in_menu(&asked.front, action) } else { map.shown(&asked.front, asked.place, action) }
+}
 /// The game's active actions were read once: from then on the file rules in the world too.
 static KNOWN: AtomicBool = AtomicBool::new(false);
 
@@ -294,6 +342,11 @@ fn own_button(map: &Map, action: u32, active: &Active, wants: &Wants) -> Option<
     sources(on.single).find(|source| alone(*source)).map(|source| Way::Buttons(buttons_of(source)))
 }
 
+/// Whether one of these buttons does something now that has a key and that the keys do not want.
+fn taken(map: &Map, buttons: u32, active: &Active, wants: &Wants) -> bool {
+    active.iter().any(|(other, on)| buttons_of(on.single) & buttons != 0 && map.kinds.contains_key(&other) && !wants.has(other))
+}
+
 /// How an action that has the pad's stick pushes it: (right stick, x or y, how far to the right or up).
 fn pushes(map: &Map, action: u32, value: f32) -> Option<(bool, usize, f32)> {
     let (axis, sign) = map.kinds.get(&action)?.axis?;
@@ -322,7 +375,12 @@ impl Hand {
             }
         }
         let wanted = |action| wants.has(action) || STATIONS.iter().zip(BESIDE).any(|(station, beside)| *station == action && wants.has(beside));
-        self.ways.retain(|action, _| wanted(*action));
+        self.ways.retain(|action, way| wanted(*action) && match way {
+            Way::Slot(slot) => slots.has(*slot),
+            // (The wheel's button is held for as long as its key, whatever it does in the wheel.) A button that is another action's by now is let go.
+            Way::Buttons(buttons) => *action == WHEEL || active.get(*action).is_some() || !taken(map, *buttons, active, wants),
+            Way::Name => true,
+        });
         if tell_all() {
             self.told.retain(|&(vk, action)| if vk == 0 { wants.cycle[action as usize] } else { wanted(action) });
         }
@@ -339,13 +397,26 @@ impl Hand {
             }
             if let Some((right, axis, how_far)) = pushes(map, action, value) {
                 // Walking, steering and flying are mnk's; what is left for the stick in a vehicle is to lean, and the arm of a digger.
-                if place == Place::Foot && !right && wants.front.contains(&"walk") {
+                if !right && map.name(action).starts_with("MINIGAME_POOL_") && wants.front.iter().any(|n| n.starts_with("pool_")) {
+                    done.left_stick[axis] += how_far;
+                } else if !right && map.name(action).starts_with("LOCKPICK_LEFT_") && wants.front.contains(&"minigame") && map.has_minigame() {
+                    done.left_stick[axis] += how_far;
+                } else if place == Place::Foot && !right && wants.front.contains(&"walk") {
                     done.walk = Some(done.walk.unwrap_or(0.0).max(how_far.abs()));
                 } else if right {
                     done.right_stick[axis] += how_far;
                 } else if place.drives() && axis == 1 && map.name(action).starts_with("VEH_") {
                     done.left_stick[1] = (done.left_stick[1] + how_far).clamp(-1.0, 1.0);
                 }
+                continue;
+            }
+            if map.levels.contains(&action) && matches!(place, Place::Car | Place::Motorbike) {
+                done.pressure[1] = Some(self.meter.level[1]);
+                continue;
+            }
+            if map.pressure_actions.contains(&action) && active.get(action).is_some_and(|on| on.single & ((1 << 9) | (1 << 12)) != 0) {
+                let i = usize::from(map.name(action).ends_with("_RT"));
+                done.pressure[i] = Some(self.meter.level[i]);
                 continue;
             }
             if done_elsewhere(map.name(action), place) {
@@ -397,6 +468,17 @@ const BESIDE: [u32; 2] = [joaat("INPUT_HUD_QUICK_SELECT_AUDIO_VOLUME_DECREASE"),
 const FOCUS: u32 = joaat("INPUT_SPECIAL_ABILITY");
 const BOOST: u32 = joaat("INPUT_VEH_CAR_BOOST");
 
+/// The left stick for the keys that a menu has on it.
+fn menu_stick(map: &Map, wants: &Wants) -> [f32; 2] {
+    let mut stick = [0.0; 2];
+    for (right, axis, how_far) in wants.actions.iter().filter_map(|&(action, value, _)| pushes(map, action, value)) {
+        if !right {
+            stick[axis] += how_far;
+        }
+    }
+    stick.map(|way: f32| way.clamp(-1.0, 1.0))
+}
+
 /// What mnk knows of the frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Around {
@@ -420,7 +502,9 @@ pub(crate) fn rules(world: bool) -> bool {
 /// The launcher's keys in this frame; `None` while they do not rule. `held`: whether a key or a button of the mouse is down.
 pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
     if !rules(around.world) {
+        crate::pressure::hide();
         native_actions::feed(None);
+        *lock(&ASKED) = None;
         return None;
     }
     let map = map()?;
@@ -429,21 +513,65 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
     let mut hand = lock(&HAND);
     let hand = hand.get_or_insert_with(Hand::default);
     let fists = around.place == Place::Foot && crate::vehicle::unarmed();
-    let wants = hand.player.step(&map, now, held, Now { place: around.place, menu: !around.world, wheel: around.wheel, fists });
+    let on_map = !around.world && crate::mouselook::ui_mode() == crate::menumouse::UiMode::Map;
+    let active = native_actions::active();
+    let trigger = native_actions::trigger_context();
+    if around.world && map.pressure_note {
+        crate::pressure::announce(map.pressure_key);
+    }
+    let meter = &mut hand.meter;
+    let delta = if meter.open { crate::mouselook::take_stick_delta() } else { [0; 2] };
+    meter.step(now, map.pressure_key.filter(|_| around.world && !around.wheel).map(&held), &held,
+        map.pressure_counts.unwrap_or(500.), trigger == TriggerContext::Drill, delta);
+    let open = meter.open;
+    if now >= hand.phone.0 {
+        let visible = around.world && crate::vehicle::phone_visible();
+        if visible != hand.phone.1 && tell_all() {
+            tracing::info!(visible, "keys: phone");
+        }
+        hand.phone = (now + 50, visible);
+    }
+    let phone = around.world && hand.phone.1 && !around.wheel;
+    let activity = if around.wheel { None } else { crate::pressure::activity(&active, &held,
+        native_actions::right_stick_context(crate::vehicle::seat) == native_actions::StickContext::Minigame) };
+    if hand.player.activity != activity && tell_all() {
+        tracing::info!(?activity, "keys: new activity");
+    }
+    hand.player.activity = activity;
+    let blocked = |k| (open && matches!(k,14|15|0x26|0x28)) || (phone && matches!(k,b'A'|b'D'));
+    let wants = hand.player.step(&map, now, |k| !blocked(k) && held(k), Now { place: around.place, menu: !around.world, map: on_map, wheel: around.wheel, fists });
+    *lock(&ASKED) = Some(Asked { menu: !around.world, place: around.place, front: wants.front.clone() });
     if !around.world {
         hand.ways.clear();
         crate::hold(&[]);
         native_actions::feed(Some(Slots::NONE));
+        crate::prompts::directions(None);
         show(Some(map.menu_keys(crate::mnk::PAD_SOURCES)));
-        return Some(Done { buttons: wants.in_menu(&map), ..Done::default() });
+        return Some(Done { buttons: wants.in_menu(&map), left_stick: menu_stick(&map, &wants), ..Done::default() });
     }
-    let active = native_actions::active();
-    let (done, names, fed) = hand.world(&map, &wants, around.place, &active, crate::controls_ready(), &native_actions::bound_slots());
+    let (mut done, names, fed) = hand.world(&map, &wants, around.place, &active, crate::controls_ready(), &native_actions::bound_slots());
+    done.meter = open;
+    done.cue = activity == Some("pool_cue");
+    if done.cue && !open {
+        done.left_stick = crate::pressure::cue(crate::mouselook::take_stick_delta(), map.mouse.wheel.unwrap_or(1.));
+    }
+    if open { done.quiet.extend([14,15,0x26,0x28]); }
+    if phone {
+        done.quiet.extend([b'A',b'D']);
+        if held(b'A') { done.buttons |= crate::pad::LEFT; }
+        if held(b'D') { done.buttons |= crate::pad::RIGHT; }
+    }
+    if activity == Some("pool_aim") {
+        done.quiet.extend(*b"AD");
+    } else if matches!(activity, Some("pool_ball" | "pool_cue")) || (activity == Some("minigame") && map.has_minigame()) {
+        done.quiet.extend(*b"WASD");
+    }
     crate::hold(&names);
     native_actions::feed(Some(fed));
     if let Some(slot) = wants.weapon.map(|slot| slot as u8).or(done.weapon) {
         crate::weapon(slot);
     }
+    crate::prompts::directions(Some(around.place));
     show(Some(pictures(&map, &wants, around.place, &active)));
     Some(done)
 }
@@ -508,3 +636,51 @@ impl Done {
 #[cfg(test)]
 #[path = "launcher_keys_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "owner_keys_tests.rs"]
+mod owner_keys_tests;
+
+#[test]
+fn pressure_throttle_and_ball_use_the_file() {
+    let map = Map::read(include_str!("../tests/data/truekeys.ini"));
+    assert_eq!(map.pressure_key,Some(0xa4));
+    assert_eq!(map.pressure_counts,Some(500.));
+    let mut hand = Hand::default();
+    hand.meter.level = [0.4;2];
+    let active = Active::of(&[("VEH_CAR_ACCELERATE",1<<12,0)]);
+    let at = Now { place: Place::Car, ..Default::default() };
+    let wants = hand.player.step(&map, 10, |k| k == b'W',at);
+    let (done, _, _) = hand.world(&map,&wants,Place::Car,&active,true,&Slots::NONE);
+    assert_eq!(done.pressure[1],Some(0.4));
+    hand.player = Player::default();
+    hand.player.activity = Some("pool_ball");
+    let wants = hand.player.step(&map, 20, |k| k == b'W', Now::default());
+    let (done, _, _) = hand.world(&map,&wants,Place::Foot,&active,true,&Slots::NONE);
+    assert_eq!(done.left_stick,[0.01,1.]);
+}
+
+#[test]
+fn configured_pressure_has_independent_axes_and_zero_is_release() {
+    let map = Map::read("[options]\npressure_key=LAlt\npressure_actions=SCRIPT_LT SCRIPT_RT\n[foot]\nQ=SCRIPT_LT\nE=SCRIPT_RT");
+    let mut hand = Hand::default();
+    hand.meter.level = [0., 0.6];
+    let active = Active::of(&[("SCRIPT_LT", 1 << 9, 0), ("SCRIPT_RT", 1 << 12, 0)]);
+    let wants = hand.player.step(&map, 10, |k| matches!(k, b'Q' | b'E'), Now::default());
+    let (done, names, _) = hand.world(&map, &wants, Place::Foot, &active, true, &Slots::NONE);
+    assert_eq!(done.pressure, [Some(0.), Some(0.6)]);
+    assert_eq!(done.buttons & (LT | RT), 0);
+    assert!(names.is_empty());
+}
+
+#[test]
+fn minigame_overrides_walking_only_while_active() {
+    let map = Map::read("[foot]\nW=MOVE_UP_ONLY\n[minigame : -]\nW=LOCKPICK_LEFT_UD*-1");
+    let mut hand = Hand::default();
+    for (time, activity, y) in [(0, None, 0.), (1, Some("minigame"), 1.), (2, None, 0.)] {
+        hand.player.activity = activity;
+        let wants = hand.player.step(&map, time, |k| k == b'W', Now::default());
+        let (done, _, _) = hand.world(&map, &wants, Place::Foot, &Active::of(&[]), true, &Slots::NONE);
+        assert_eq!(done.left_stick, [0., y]);
+    }
+}

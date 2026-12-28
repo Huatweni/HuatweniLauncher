@@ -214,7 +214,7 @@ fn ptr_ok_u16(at: u64) -> bool {
 
 /// Keyboard driving / per-seat overrides are enabled (and build matched).
 pub fn keyboard_driving() -> bool {
-    KEYBOARD_DRIVING.load(Ordering::Relaxed)
+    KEYBOARD_DRIVING.load(Ordering::Relaxed) || (BASE.load(Ordering::Acquire) != 0 && crate::launcher_keys::truekeys_active())
 }
 
 /// Updates keyboard driving live (when hooked).
@@ -239,7 +239,7 @@ pub(super) unsafe fn install(base: usize) {
     if cfg.keyboard_driving {
         KEYBOARD_DRIVING.store(true, Ordering::Relaxed);
         tracing::info!(
-            "vehicle controls: keyboard driving on (W/S gas/brake, Space handbrake / boat jump, Q/E aircraft yaw, F5 on-foot toggle)"
+            "vehicle controls: keyboard driving on"
         );
     }
     // SAFETY: the caller's promise.
@@ -269,7 +269,7 @@ unsafe fn install_auto_center(base: usize, mode: AutoCenterMode) {
             AC_HOOKED.store(true, Ordering::Release);
             tracing::info!(
                 mode = mode.as_str(),
-                "vehicle controls: camera auto-center hook installed (F8 cycles auto/off/on)"
+                "vehicle controls: camera auto-center hook installed"
             );
         }
         Err(e) => {
@@ -1009,4 +1009,43 @@ mod tests {
             assert!(!veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
         }
     }
+}
+
+// Cellphone HUD visibility, supported build. Read a snapshot through Windows because
+// the HUD manager can retire entries independently of the input thread.
+pub(crate) fn phone_visible() -> bool {
+    use windows_sys::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
+    fn read<const N: usize>(at: usize) -> [u8;N] {
+        let mut bytes = [0;N];
+        // SAFETY: Windows checks the source, destination is exactly N writable bytes.
+        if unsafe { ReadProcessMemory(GetCurrentProcess(), at as _, bytes.as_mut_ptr().cast(), N, std::ptr::null_mut()) } == 0 { return [0;N]; }
+        bytes
+    }
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 { return false; }
+    let ptr = |at| usize::from_le_bytes(read(at));
+    let valid = |p:usize| (0x10000..0x8000_0000_0000).contains(&p);
+    let manager = ptr(base + 0x999_abd8);
+    if !valid(manager) { return false; }
+    let list = ptr(manager + 32);
+    let mut end = u16::from_le_bytes(read(manager + 40)) as usize;
+    if !valid(list) || end > 4096 { return false; }
+    let mut start = 0;
+    while start < end {
+        let mid = (start + end)/2;
+        let entry = list + 16*mid;
+        match u32::from_le_bytes(read(entry)).cmp(&0xc44a10d7) {
+            std::cmp::Ordering::Less => start = mid+1,
+            std::cmp::Ordering::Greater => end = mid,
+            std::cmp::Ordering::Equal => {
+                let phone = ptr(entry+8);
+                if !valid(phone) { return false; }
+                let table = ptr(phone);
+                if !valid(table) || ptr(table+40) != base+0x4df8430 { return false; }
+                let state = read::<7>(phone+0x34);
+                return state[0]&3 != 1 && state[4..] == [0,0,2];
+            }
+        }
+    }
+    false
 }

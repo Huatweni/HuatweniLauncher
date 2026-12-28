@@ -245,7 +245,7 @@ fn lines(p: &Progress, now: Instant) -> (String, String, String) {
     }
     let still = p.changed.map(|c| now.duration_since(c)).filter(|quiet| *quiet >= STILL_AFTER);
     let doing = match (p.pipelines, still) {
-        (None, _) if p.among.1 > 0 && p.step + p.among.1 == p.steps => "Next: getting it ready for your graphics card. You can leave that for later and play.".into(),
+        (None, _) if p.among.1 > 0 && p.step + p.among.1 == p.steps => "Next: building pipelines.".into(),
         (None, _) => String::new(),
         (_, None) => "Some parts take a few seconds each.".into(),
         (_, Some(quiet)) => format!("Still working: no new count for {} s. Large parts take a while.", quiet.as_secs()),
@@ -327,7 +327,13 @@ pub(super) fn show(mut command: Command, look: &'static Look, among: (usize, usi
     if let Some(dir) = &embed_dir {
         match resolved {
             Resolved::Quit => embed::clear(dir),
-            Resolved::PlayNow | Resolved::Finished if among.1 == 0 => embed::write_starting(dir, look),
+            Resolved::PlayNow | Resolved::Finished if among.1 == 0 => {
+                if look.play.is_empty() {
+                    embed::clear(dir);
+                } else {
+                    embed::write_starting(dir, look);
+                }
+            }
             Resolved::PlayNow | Resolved::Finished => {}
         }
     }
@@ -413,6 +419,9 @@ fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 #[path = "../../../../native/crates/larp-ingame-ui/src/loading.rs"]
 mod loading;
 
+#[path = "../../../../native/crates/tequila-pc/src/system/screens.rs"]
+mod screens;
+
 mod gdi {
     use super::{CHOICE, ENDED, HOVER, Look, Progress, Rgb, Theme, cats, lines, lock, mix};
     use std::sync::OnceLock;
@@ -489,19 +498,31 @@ mod gdi {
         }
     }
 
-    /// The places of the two buttons (96 dpi; left, top, right, bottom): on without, and quit.
-    fn buttons(look: &Look) -> [[i32; 4]; 2] {
+    /// The places of the buttons (96 dpi; left, top, right, bottom): optional primary button ("Play now"), and quit.
+    fn buttons(look: &Look) -> (Option<[i32; 4]>, [i32; 4]) {
         let right = SIZE.0 - MARGIN;
+        let quit_label = if look.play.is_empty() { "Cancel" } else { "Quit" };
+        if look.play.is_empty() {
+            let quit = [right - label_width(quit_label) - 2 * PAD, ROW[0], right, ROW[1]];
+            return (None, quit);
+        }
         let play = [right - label_width(look.play) - 2 * PAD, ROW[0], right, ROW[1]];
-        let quit = [play[0] - GAP - label_width("Quit") - 2 * PAD, ROW[0], play[0] - GAP, ROW[1]];
-        [play, quit]
+        let quit = [play[0] - GAP - label_width(quit_label) - 2 * PAD, ROW[0], play[0] - GAP, ROW[1]];
+        (Some(play), quit)
     }
 
     /// The button at a point of the client area (pixels): 1 on without, 2 quit, 0 none.
     fn button_at(x: i32, y: i32) -> u8 {
         let Some(look) = *lock(&super::LOOK) else { return 0 };
         let inside = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        buttons(look).into_iter().position(|at| inside(rect(at))).map_or(0, |i| i as u8 + 1)
+        let (play, quit) = buttons(look);
+        if play.is_some_and(|at| inside(rect(at))) {
+            1
+        } else if inside(rect(quit)) {
+            2
+        } else {
+            0
+        }
     }
 
     /// # Safety
@@ -595,7 +616,8 @@ mod gdi {
             let bar = rect([MARGIN, BAR[0], right, BAR[1]]);
             let radius = (bar.bottom - bar.top) / 2;
             let width = i64::from(bar.right - bar.left);
-            let full = if p.finished { width } else { (width as u128 * u128::from(p.done.min(p.total))).checked_div(p.total.into()).unwrap_or(0) as i64 };
+            let done = if p.finished { 1.0 } else { p.done.min(p.total) as f32 / p.total.max(1) as f32 };
+            let full = (width as f32 * cats::glide(done, now)) as i64;
             rounded(dc, &bar, radius, || {
                 fill(dc, &bar, theme.raised);
                 fill(dc, &RECT { right: bar.left + full as i32, ..bar }, theme.accent);
@@ -612,13 +634,15 @@ mod gdi {
             text(dc, &doing, [MARGIN, 185, right, 203], (13, false), theme.muted, DT_LEFT);
             text(dc, look.about, [MARGIN, 204, right, 223], (13, false), theme.muted, DT_LEFT);
             text(dc, look.play_about, [MARGIN, 224, right, 244], (13, false), theme.muted, DT_LEFT);
-            let [play, quit] = buttons(look);
+            let (play, quit) = buttons(look);
             let corner = scaled(8);
-            let ground = if hover == 1 { mix(theme.accent, theme.fg, 0.25) } else { theme.accent };
-            rounded(dc, &rect(play), corner, || fill(dc, &rect(play), ground));
-            text(dc, look.play, play, (BIG, true), theme.on_accent, DT_CENTER);
+            if let Some(play) = play {
+                let ground = if hover == 1 { mix(theme.accent, theme.fg, 0.25) } else { theme.accent };
+                rounded(dc, &rect(play), corner, || fill(dc, &rect(play), ground));
+                text(dc, look.play, play, (BIG, true), theme.on_accent, DT_CENTER);
+            }
             rounded(dc, &rect(quit), corner, || fill(dc, &rect(quit), if hover == 2 { theme.border } else { theme.raised }));
-            text(dc, "Quit", quit, (BIG, true), theme.fg, DT_CENTER);
+            text(dc, if look.play.is_empty() { "Cancel" } else { "Quit" }, quit, (BIG, true), theme.fg, DT_CENTER);
         }
     }
 
@@ -702,6 +726,7 @@ mod gdi {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
+                hIcon: LoadIconW(instance, 102usize as *const u16),
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
@@ -711,14 +736,20 @@ mod gdi {
             let mut r = RECT { left: 0, top: 0, right: scaled(SIZE.0), bottom: scaled(SIZE.1) };
             AdjustWindowRect(&mut r, style, 0);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as u32;
+            let monitor = super::screens::selected().unwrap_or_else(|| MonitorFromWindow(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY));
+            GetMonitorInfoW(monitor, &mut info);
+            let work = info.rcWork;
+            let x = work.left + ((work.right - work.left - w) / 2).max(0);
+            let y = work.top + ((work.bottom - work.top - h) / 2).max(0);
             let (none, title) = (std::ptr::null_mut(), wide("Huatweni Launcher"));
-            let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, x.max(0), y.max(0), w, h, none, none, instance, std::ptr::null());
+            let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, x, y, w, h, none, none, instance, std::ptr::null());
             if hwnd.is_null() {
                 println!("native         the window could not be made ({}): it goes on without", std::io::Error::last_os_error());
             } else {
                 // (The cats walk while the player waits.)
-                SetTimer(hwnd, 1, 50, None);
+                SetTimer(hwnd, 1, 16, None);
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
                 let mut msg: MSG = std::mem::zeroed();
@@ -770,11 +801,11 @@ mod embed {
         }
     }
 
-    fn write_state(dir: &Path, look: &Look, p: &Progress, now: Instant) {
+    pub(super) fn write_state(dir: &Path, look: &Look, p: &Progress, now: Instant) {
         let (step_line, count_line, doing_line) = lines(p, now);
         let indeterminate = !p.finished && (p.step == 0 || p.total == 0);
         let percent = if indeterminate { 0 } else { p.percent().min(100) };
-        let can_play_now = !p.finished;
+        let can_play_now = !p.finished && !look.play.is_empty();
         let payload = format!(
             "{{\"phase\":\"prepare\",\"title\":{},\"about\":{},\"stepLine\":{},\"countLine\":{},\"doingLine\":{},\"percent\":{},\"indeterminate\":{},\"canPlayNow\":{},\"playLabel\":{},\"playAbout\":{},\"begins\":false,\"hastens\":false}}",
             json_esc(look.title),
@@ -820,7 +851,7 @@ mod embed {
             if let Ok(action) = std::fs::read_to_string(dir.join("action.txt")) {
                 let _ = std::fs::remove_file(dir.join("action.txt"));
                 match action.trim() {
-                    "play" => {
+                    "play" if !look.play.is_empty() => {
                         CHOICE.store(1, Ordering::Relaxed);
                         break;
                     }
@@ -946,6 +977,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let p = after(&[&step_line(1, 2, PIPELINES, (50, 100), Some((40000, 80000)))]);
+        for (look, can_play) in [(&super::super::PREPARING, true), (&super::super::PREPARE_PIPELINES, false), (&super::super::PREPARE_MAKING, false)] {
+            embed::write_state(&dir, look, &p, Instant::now());
+            let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+            assert!(state.contains(&format!("\"canPlayNow\":{can_play}")) && state.contains("\"begins\":false"), "{state}");
+        }
         embed::write_starting(&dir, &super::super::PREPARING);
         let starting = std::fs::read_to_string(dir.join("state.json")).unwrap();
         assert!(starting.contains("\"begins\":true") && starting.contains("\"percent\":100"), "{starting}");

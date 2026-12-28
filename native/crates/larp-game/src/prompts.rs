@@ -7,9 +7,8 @@
 //! gamepad binds to the icon's control. [`playstation`] redraws the letters
 //! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
 //! movie to the title. The movie is recognised by its structure, and nothing
-//! of it is kept here. Prompts do not follow rebinding; they follow a device
-//! change only from the next load of the icon movie (`hook::Pick`), and the
-//! title's animated prompts keep their own pictures.
+//! of it is kept here. Live icons check the device and active binding each
+//! frame. The title's animated prompts keep their own pictures.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -293,7 +292,41 @@ static SHOWN_KEYS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static KEYS_SHOWN: AtomicBool = AtomicBool::new(false);
 static EVERY_KEY: AtomicBool = AtomicBool::new(false);
 /// The keys the served movies have a cap of ([`key_class`]), a bit each.
-static KEYS_DRAWN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static KEYS_DRAWN: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+// Multi-key labels occupy classes 256..320, separate from virtual keys.
+static GROUPS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+static STICK: AtomicU64 = AtomicU64::new(0);
+const DIRECTIONS: [u32; 13] = [8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 58];
+
+/// Pre-draw grouped directions (up, down, left, right) before installing the movie.
+pub fn prepare_directions(layouts: impl IntoIterator<Item = [u8; 4]>) {
+    let mut groups = Vec::new();
+    for [up, down, left, right] in layouts {
+        for group in [vec![up, down], vec![left, right], vec![up, left, down, right]] {
+            if !group.contains(&0) && !groups.contains(&group) && groups.len() < 64 {
+                groups.push(group);
+            }
+        }
+    }
+    let _ = GROUPS.set(groups);
+}
+
+/// Current left stick directions, up, down, left, right. Zero means unknown.
+pub fn show_directions(keys: [u8; 4]) {
+    STICK.store(u64::from(u32::from_le_bytes(keys)), Ordering::Relaxed);
+}
+
+fn direction_cap(number: u32, [u,d,l,r]: [u8; 4], groups: &[Vec<u8>]) -> Option<u16> {
+    let keys: &[u8] = match number {
+        12..=15 => return Some(u16::from([u,d,l,r][(number - 12) as usize])),
+        10 | 18 => &[u,d],
+        11 | 19 => &[l,r],
+        8 | 9 | 17 | 20 | 58 => &[u,l,d,r],
+        _ => return None,
+    };
+    groups.iter().position(|group| group == keys).map(|i| 256 + i as u16)
+}
 
 /// Has the icon movie carry a cap of every key, for [`show_keys`]. Said before the hook is placed.
 pub fn draw_every_key() {
@@ -320,18 +353,32 @@ pub fn show_keys(keys: Option<[u8; 16]>) {
 
 /// The key said for the button at `source`, when there is a cap of it.
 #[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "only the Windows hook asks"))]
-fn shown_key(source: u8) -> Option<u8> {
+fn shown_key(source: u8) -> Option<u16> {
     if !KEYS_SHOWN.load(Ordering::Relaxed) {
         return None;
     }
-    let half = SHOWN_KEYS.get(usize::from(source / 8))?.load(Ordering::Relaxed);
-    let key = half.to_le_bytes()[usize::from(source % 8)];
-    let drawn = KEYS_DRAWN[usize::from(key / 64)].load(Ordering::Relaxed) >> (key % 64) & 1 != 0;
-    (key != 0 && drawn).then_some(key)
+    let key = if source < 16 {
+        let half = SHOWN_KEYS[usize::from(source / 8)].load(Ordering::Relaxed);
+        u16::from(half.to_le_bytes()[usize::from(source % 8)])
+    } else {
+        let number = *DIRECTIONS.get(usize::from(source - 16))?;
+        let keys = if number <= 11 {
+            let [u,r,d,l,..] = SHOWN_KEYS[0].load(Ordering::Relaxed).to_le_bytes();
+            [u,d,l,r]
+        } else {
+            (STICK.load(Ordering::Relaxed) as u32).to_le_bytes()
+        };
+        direction_cap(number, keys, GROUPS.get()?)?
+    };
+    (key != 0 && drawn(key)).then_some(key)
+}
+
+fn drawn(key: u16) -> bool {
+    KEYS_DRAWN[usize::from(key / 64)].load(Ordering::Relaxed) >> (key % 64) & 1 != 0
 }
 
 /// The class of the cap of one key.
-fn key_class(key: u8) -> Vec<u8> {
+fn key_class(key: u16) -> Vec<u8> {
     format!("larp_key.K{key}").into_bytes()
 }
 
@@ -373,11 +420,19 @@ fn printed_sign(key: u8) -> Option<char> {
 }
 
 /// Icon movies with the caps of all keys: each movie with what key each of its icons shows.
-pub(crate) type KeyMovies = Vec<(Vec<u8>, Vec<(u32, u8)>)>;
+pub(crate) type KeyMovies = Vec<(Vec<u8>, Vec<(u32, u16)>)>;
 
 #[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "only the Windows hook draws key caps"))]
 pub(crate) fn every_key(movie: &[u8], glyph: &dyn Fn(char) -> Option<Glyph>) -> KeyMovies {
-    let labels: Vec<(u8, String)> = (1..=u8::MAX).filter_map(|key| Some((key, cap_label(key)?))).collect();
+    let mut labels: Vec<(u16, Vec<String>)> = (1..=u8::MAX)
+        .filter_map(|key| Some((u16::from(key), vec![cap_label(key)?]))).collect();
+    if let Some(groups) = GROUPS.get() {
+        for (i, group) in groups.iter().enumerate() {
+            if let Some(names) = group.iter().copied().map(cap_label).collect::<Option<Vec<_>>>() {
+                labels.push((256 + i as u16, names));
+            }
+        }
+    }
     // (A Shift is a Shift: the sides have one label and still a cap each, which costs little.)
     let mut out = Vec::new();
     let mut rest = labels.as_slice();
@@ -385,7 +440,7 @@ pub(crate) fn every_key(movie: &[u8], glyph: &dyn Fn(char) -> Option<Glyph>) -> 
         let (now, later) = rest.split_at(rest.len().min(PAD_ICONS.len()));
         rest = later;
         let of = |number| PAD_ICONS.iter().position(|&icon| icon == number).and_then(|at| now.get(at));
-        let Ok((drawn, icons)) = draw_caps(movie, glyph, &|number| Some(vec![&*of(number)?.1])) else { continue };
+        let Ok((drawn, icons)) = draw_caps(movie, glyph, &|number| Some(of(number)?.1.iter().map(String::as_str).collect())) else { continue };
         let keys = icons.into_iter().filter_map(|number| Some((number, of(number)?.0))).collect();
         out.push((drawn, keys));
     }
@@ -488,6 +543,10 @@ impl KeyCapLayout {
 }
 
 fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
+    if EVERY_KEY.load(Ordering::Relaxed) {
+        // Keep the original button for missing keys, including on static movies.
+        return right_stick_mouse_labels(controls);
+    }
     labels_for(BOUND_KEYS.get().map(Vec::as_slice), controls)
 }
 
@@ -878,7 +937,7 @@ const DRIVE_PLATFORM: &[u8] = b"platform_drive";
 
 // One ASCII suffix per input keeps the lookup on the UI thread constant time.
 fn cap_probe(number: u32) -> Option<Vec<u8>> {
-    let source = PAD_ICONS.iter().position(|&icon| icon == number)?;
+    let source = PAD_ICONS.iter().chain(&DIRECTIONS).position(|&icon| icon == number)?;
     let mut name = CAP_PROBE.to_owned();
     name.push(b'A' + source as u8);
     Some(name)
@@ -886,7 +945,7 @@ fn cap_probe(number: u32) -> Option<Vec<u8>> {
 
 fn cap_number(probe: &[u8]) -> Option<u8> {
     let [source] = *probe.strip_prefix(CAP_PROBE)? else { return None };
-    (b'A'..=b'P').contains(&source).then(|| source - b'A')
+    (b'A'..b'A' + (16 + DIRECTIONS.len()) as u8).contains(&source).then(|| source - b'A')
 }
 
 /// The base of the live icon classes.
@@ -1202,7 +1261,7 @@ pub(crate) fn with_alternates(
         }
     }
     // The cap of each key, of the icon that shows it in its movie.
-    let key_movies: Vec<(Icons, &[(u32, u8)])> =
+    let key_movies: Vec<(Icons, &[(u32, u16)])> =
         keys.iter().filter_map(|(bytes, keys)| Some((read_icons(bytes).ok()?, &**keys))).collect();
     let mut any_key = false;
     for (icons, keys) in &key_movies {
@@ -1242,6 +1301,8 @@ pub(crate) fn with_alternates(
             let mut classes = LOOKS.map(class).to_vec();
             if key_icons & (1 << number) != 0 && PAD_ICONS.contains(&number) {
                 add_gameplay_caps(&mut classes, number, key_icons, driving_icons);
+            } else if any_key && DIRECTIONS.contains(&number) {
+                classes.resize(LOOK_MARKERS.len(), classes[0].clone());
             }
             (number, classes)
         })
@@ -1402,6 +1463,19 @@ mod tests {
     use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
 
     #[test]
+    fn direction_probes_use_only_matching_groups() {
+        let groups = [vec![b'A', b'D'], vec![b'W', b'A', b'S', b'D']];
+        let keys = [b'W', b'S', b'A', b'D'];
+        assert_eq!(super::direction_cap(19, keys, &groups), Some(256));
+        assert_eq!(super::direction_cap(17, keys, &groups), Some(257));
+        assert_eq!(super::direction_cap(12, keys, &groups), Some(u16::from(b'W')));
+        assert_eq!(super::direction_cap(10, keys, &groups), None);
+        for (i, icon) in super::DIRECTIONS.into_iter().enumerate() {
+            assert_eq!(super::cap_number(&super::cap_probe(icon).unwrap()), Some(16 + i as u8));
+        }
+    }
+
+    #[test]
     fn gameplay_caps_follow_confirmed_bindings_and_leave_other_icons_alone() {
         use super::{KeyCapLayout, cap_number, cap_probe};
         let foot = KeyCapLayout::foot(|source| match source {
@@ -1422,7 +1496,7 @@ mod tests {
             assert_eq!(cap_number(&cap_probe(icon).unwrap()), Some(source as u8));
             assert_eq!(KeyCapLayout::default().marker(source as u8), 1);
         }
-        assert_eq!(cap_number(b"larp_look.CapQ"), None);
+        assert_eq!(cap_number(b"larp_look.Capz"), None);
         assert_eq!(cap_number(b"larp_look.Capx0"), None);
         assert_eq!(cap_number(b"larp_look.Cap"), None);
         let car = KeyCapLayout::driving_with_literals(Some, &[7, 5]);
@@ -2057,7 +2131,7 @@ mod tests {
         assert_eq!(classes.len(), before.len() + labelled.len(), "one cap a key, beside what was there");
         let sprites = movie.sprites().unwrap();
         let look = |key: u8| {
-            let class = key_class(key);
+            let class = key_class(u16::from(key));
             let &(id, _) = classes.iter().find(|(_, name)| *name == class.as_slice()).unwrap_or_else(|| panic!("no cap of {key:#x}"));
             let front = super::still_shapes(sprites.iter().find(|s| s.id == id).unwrap()).unwrap()[1];
             movie.shape_look(front).unwrap()
@@ -2076,7 +2150,7 @@ mod tests {
         let mut now = [0; 16];
         (now[6], now[13], now[15]) = (b'G', b'G', 0x7C);
         show_keys(Some(now));
-        assert_eq!([6, 13, 15, 0].map(shown_key), [Some(b'G'), Some(b'G'), None, None]);
+        assert_eq!([6, 13, 15, 0].map(shown_key), [Some(71), Some(71), None, None]);
         assert_eq!(KeyCapLayout::default().marker(0), 1);
         show_keys(None);
         assert_eq!(shown_key(6), None);

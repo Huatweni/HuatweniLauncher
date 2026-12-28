@@ -535,6 +535,7 @@ struct Bindings {
 /// a panel, including alternates that may become available after another edit.
 #[derive(Clone, Default)]
 struct FlightControls {
+    yaw_keys: [Vec<u8>; 2],
     pitch: [Vec<u8>; 2],
     gear: u8,
     consumed: Vec<u8>,
@@ -974,8 +975,22 @@ fn by_launcher(base: &Bindings, map: &crate::truekeys_map::Map, place: crate::tr
     if place.drives() {
         b.axes[2] = keys(&[("VEH_MOVE_LR", -1.0), ("VEH_CAR_TURN_LR", -1.0), ("VEH_BOAT_TURN_LR", -1.0)]);
         b.axes[3] = keys(&[("VEH_MOVE_LR", 1.0), ("VEH_CAR_TURN_LR", 1.0), ("VEH_BOAT_TURN_LR", 1.0)]);
-        b.axes[4] = keys(&[("VEH_CAR_BRAKE", 1.0), ("VEH_BRAKE", 1.0), ("VEH_PUSHBIKE_FRONT_BRAKE", 1.0)]);
-        b.axes[5] = keys(&[("VEH_CAR_ACCELERATE", 1.0), ("VEH_ACCELERATE", 1.0), ("VEH_PUSHBIKE_PEDAL", 1.0)]);
+        let (brakes, gas): (&[(&str, f32)], &[(&str, f32)]) = match place {
+            crate::truekeys_map::Place::Boat => (
+                &[("VEH_BOAT_BRAKE", 1.0), ("VEH_BRAKE", 1.0)],
+                &[("VEH_BOAT_ACCELERATE", 1.0), ("VEH_OAR_DRIVEN_BOAT_ACCELERATE", 1.0)],
+            ),
+            crate::truekeys_map::Place::Bicycle => (
+                &[("VEH_PUSHBIKE_FRONT_BRAKE", 1.0)],
+                &[("VEH_PUSHBIKE_PEDAL", 1.0), ("VEH_PUSHBIKE_PEDAL_ALT", 1.0)],
+            ),
+            _ => (
+                &[("VEH_CAR_BRAKE", 1.0), ("VEH_BRAKE", 1.0)],
+                &[("VEH_CAR_ACCELERATE", 1.0), ("VEH_ACCELERATE", 1.0)],
+            ),
+        };
+        b.axes[4] = keys(brakes);
+        b.axes[5] = keys(gas);
         b.horn = one(&[("VEH_HORN", 1.0)]);
         if matches!(place, crate::truekeys_map::Place::Car | crate::truekeys_map::Place::Motorbike) {
             b.handbrake = one(&[("VEH_HANDBRAKE", 1.0)]);
@@ -995,8 +1010,10 @@ fn by_launcher(base: &Bindings, map: &crate::truekeys_map::Map, place: crate::tr
                 keys.push(0);
             }
         }
-        b.aircraft_yaw_left = one(&[("VEH_FLY_YAW_LEFT", 1.0), ("VEH_PLANE_YAW_LEFT", 1.0)]);
-        b.aircraft_yaw_right = one(&[("VEH_FLY_YAW_RIGHT", 1.0), ("VEH_PLANE_YAW_RIGHT", 1.0)]);
+        b.flight.yaw_keys[0] = keys(&[("VEH_FLY_YAW_LEFT", 1.0), ("VEH_PLANE_YAW_LEFT", 1.0)]);
+        b.aircraft_yaw_left = b.flight.yaw_keys[0].first().copied().unwrap_or(0);
+        b.flight.yaw_keys[1] = keys(&[("VEH_FLY_YAW_RIGHT", 1.0), ("VEH_PLANE_YAW_RIGHT", 1.0)]);
+        b.aircraft_yaw_right = b.flight.yaw_keys[1].first().copied().unwrap_or(0);
     } else {
         b.axes[0] = mouse(keys(&[("AIM", 1.0)]));
         b.axes[1] = mouse(keys(&[("ATTACK", 1.0)]));
@@ -1442,8 +1459,8 @@ fn controller_prompts(b: &Bindings) -> PromptMode {
     }
 }
 
-/// `LARP_MNK=0`, the launcher's switch "Keyboard and mouse": the game is played with a controller only. Then not even the few keys that
-/// stand in for a pad reach it. (Our own menus hear the keys as before.)
+/// `LARP_MNK=0` disables our mouse and keyboard bindings and the fallback pad.
+/// The engine's keyboard and GameInput clients can still read the raw keys.
 pub(crate) fn refused() -> bool {
     static REFUSED: OnceLock<bool> = OnceLock::new();
     *REFUSED.get_or_init(|| std::env::var("LARP_MNK").is_ok_and(|v| flag(&v) == Some(false)))
@@ -1455,6 +1472,10 @@ fn store() -> Option<&'static LiveStore> {
         .get_or_init(|| {
             if refused() {
                 tracing::info!("mouse and keyboard: off (LARP_MNK=0)");
+                return None;
+            }
+            if crate::truekeys() {
+                tracing::info!("mouse and keyboard: off (TrueKeys has them)");
                 return None;
             }
             let (mut path, exists) = configured_path();
@@ -2132,12 +2153,46 @@ pub fn reset_defaults() -> Result<PathBuf, String> {
     change(|_, _, _| Ok(DEFAULT_BINDINGS_INI.to_owned()))
 }
 
-/// The cursor is hidden: mouse and keyboard on, no panel of ours open, not unlocked
-/// via F6, and the cursor held at the window's centre for the look.
+/// A GameInput replacement owns its own F6 and cursor. Other input mods
+/// supply the look but rely on us to keep the pointer inside the window.
+fn should_handle_f6(enabled: bool, external: bool, hooked: bool) -> bool {
+    (enabled || external) && !hooked
+}
+
+fn should_lock_external_cursor(unlocked: bool, held_out: bool, in_world: bool, foreground: bool) -> bool {
+    !unlocked && !held_out && in_world && foreground
+}
+
+/// Called on the input thread, including when bindings are disabled. The
+/// window thread only needs the capture decision, never the title's HUD tables.
+pub(crate) fn update_external_cursor_lock(window: Option<HWND>) {
+    if !crate::external_input_mod() {
+        return;
+    }
+    let hwnd = window.unwrap_or(std::ptr::null_mut());
+    let was = crate::mouselook::captured();
+    if crate::gameinput_shim::external_gameinput_hooked() {
+        if was {
+            crate::mouselook::set_captured(hwnd, false);
+        }
+        return;
+    }
+    let lock = should_lock_external_cursor(
+        user_unlocked() || !crate::ways::on("mouse_capture"),
+        crate::held_out(),
+        window.is_some() && crate::mouselook::menu_or_paused().is_none(),
+        window.is_some(),
+    );
+    crate::mouselook::set_captured(hwnd, lock);
+    if was != lock && window.is_some() {
+        // SAFETY: ask the foreground window to refresh a stationary cursor too.
+        unsafe { wm::PostMessageW(hwnd, wm::WM_SETCURSOR, hwnd as usize, wm::HTCLIENT as isize) };
+    }
+}
+
+/// The cursor is hidden while our look holds it in the game window.
 fn hides_cursor() -> bool {
-    enabled()
-        && !crate::held_out()
-        && !USER_UNLOCKED.load(Relaxed)
+    !crate::held_out() && !user_unlocked() && !crate::gameinput_shim::external_gameinput_hooked()
         && (crate::mouselook::captured() || mouse().centered)
 }
 
@@ -2556,10 +2611,12 @@ fn eval_pad(
     if handbrake_active && held(b.handbrake) {
         vehicle_actions |= A;
     }
-    if (yaw_left_vk != 0 && other_held(yaw_left_vk)) || (yaw_left_vk == b'A' && !b.launcher && held(0x67)) {
+    if (piloting && b.flight.yaw_keys[0].iter().copied().any(other_held))
+        || (yaw_left_vk != 0 && other_held(yaw_left_vk)) || (yaw_left_vk == b'A' && !b.launcher && held(0x67)) {
         buttons |= X;
     }
-    if (yaw_right_vk != 0 && other_held(yaw_right_vk)) || (yaw_right_vk == b'D' && !b.launcher && held(0x69)) {
+    if (piloting && b.flight.yaw_keys[1].iter().copied().any(other_held))
+        || (yaw_right_vk != 0 && other_held(yaw_right_vk)) || (yaw_right_vk == b'D' && !b.launcher && held(0x69)) {
         buttons |= B;
     }
     if shoot_fallback_vk != 0 && other_held(shoot_fallback_vk) {
@@ -2748,11 +2805,35 @@ pub(super) struct Sample {
     pub retain_taps: bool,
 }
 
+/// Use the menu's click pulses, not raw presses: a map drag never becomes
+/// a waypoint. Unassigned buttons and the map's zoom triggers stay with it.
+fn menu_clicks(ui: UiMode, pad: &mut PadState, assigned: impl Fn(u8) -> bool) -> Keys {
+    let mut keys = Keys::default();
+    for (vk, button) in [
+        (1, A), (2, B), (4, X), (5, LEFT_SHOULDER), (6, RIGHT_SHOULDER),
+        (WHEEL_UP, UP), (WHEEL_DOWN, DOWN),
+    ] {
+        if ui == UiMode::Map && matches!(vk, WHEEL_UP | WHEEL_DOWN) {
+            continue;
+        }
+        if pad.buttons & button != 0 && assigned(vk) {
+            keys.insert(vk);
+            pad.buttons &= !button;
+        }
+    }
+    keys
+}
+
 /// The pad mouse and keyboard make in this frame; `None` while off. `keys` is
 /// what the frame is given, `physical` the mouse's buttons down now (a bit per
 /// virtual key), `window` the title's, `None` while it is not in front or a
 /// panel of ours has the input, `lost` whether it lost the focus meanwhile.
 pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical: u32) -> Option<Sample> {
+    if (lost || window.is_none()) && crate::launcher_keys::truekeys_active() {
+        crate::launcher_keys::reset_hand();
+        crate::native_actions::feed(Some(crate::native_actions::Slots::NONE));
+        crate::hold(&[]);
+    }
     let own = load_bindings()?;
     let b = own.as_ref();
     let mut m = mouse();
@@ -2787,7 +2868,12 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     FOCUS_CLICK.fetch_and(physical, Relaxed);
     SWALLOWED.fetch_and(physical, Relaxed);
     let swallowed = ignored_buttons() & physical;
-    let ui_pad = crate::menumouse::pad(ui, physical);
+    let mut ui_pad = crate::menumouse::pad(ui, physical);
+    let menu_keys = if ui != UiMode::None && let Some(map) = crate::launcher_keys::map() {
+        menu_clicks(ui, &mut ui_pad, |vk| map.menu_binds(vk, ui == UiMode::Map))
+    } else {
+        Keys::default()
+    };
     let now = Instant::now();
     static START: OnceLock<Instant> = OnceLock::new();
     let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
@@ -2806,8 +2892,9 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     let free = !crate::ways::on("mouse_capture");
     let unlocked = USER_UNLOCKED.load(Relaxed) || free;
     let held = |vk: u8| !(free && (is_mouse_button(vk) || matches!(vk, WHEEL_UP | WHEEL_DOWN))) && held(vk);
-    let [drags_left, drags_right] = if ui == UiMode::None && !unlocked { crate::actions::drags(held) } else { [false; 2] };
-    let rs_mouse_held = ui == UiMode::None && (drags_left || drags_right || manual_stick_held(b, unlocked, held));
+    let legacy = !crate::launcher_keys::truekeys_active();
+    let [drags_left, drags_right] = if legacy && ui == UiMode::None && !unlocked { crate::actions::drags(held) } else { [false; 2] };
+    let rs_mouse_held = ui == UiMode::None && (drags_left || drags_right || (legacy && manual_stick_held(b, unlocked, held)));
 
     // The title's look takes the mouse 1:1 in the world; on its menus (or when
     // unlocked with F6) the cursor is free. On the weapon wheel (`Tab`), while
@@ -2815,8 +2902,11 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     // (hotwiring / lockpicking / fishing), the mouse drives a positional 360°
     // virtual right stick that holds its exact angle steady when you stop moving.
     let in_world = ui == UiMode::None && crate::mouselook::menu_or_paused().is_none();
-    let native_eligible = crate::mouselook::installed() && in_world && !unlocked;
-    crate::mouselook::set_captured(hwnd, native_eligible);
+    let external_look = crate::external_input_mod() || crate::gameinput_shim::external_gameinput_hooked();
+    let native_eligible = !external_look && crate::mouselook::installed() && in_world && !unlocked;
+    if !crate::external_input_mod() {
+        crate::mouselook::set_captured(hwnd, native_eligible);
+    }
     let radial_wheel = crate::mouselook::radial_wheel_active();
     let rs_mouse = native_eligible && rs_mouse_held;
     crate::mouselook::set_right_stick_override(rs_mouse);
@@ -2827,7 +2917,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     let place = crate::launcher_keys::place(actual_seat, crate::vehicle::kind());
     let playing = in_world && crate::vehicle::in_world();
     let wheel_up = radial_wheel || (playing && context == StickContext::Radio);
-    let launcher = crate::launcher_keys::poll(held, crate::launcher_keys::Around { place, world: playing, wheel: wheel_up });
+    let launcher = crate::launcher_keys::poll(|vk| menu_keys.has(vk) || held(vk), crate::launcher_keys::Around { place, world: playing, wheel: wheel_up });
     let mut took = if launcher.is_none() { crate::actions::poll(held, actual_seat, in_world, radial_wheel) } else { Default::default() };
     let ruled = launcher.as_ref().and_then(|done| {
         done.quiet.iter().for_each(|&vk| took.claimed.insert(vk));
@@ -2838,6 +2928,8 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     let held = |vk: u8| {
         !took.claimed.has(vk) && if is_mouse_button(vk) || matches!(vk, WHEEL_UP | WHEEL_DOWN) { all(vk) } else { key_held(keys, vk) }
     };
+    // A menu has its own bindings. Never mix in the foot axes underneath it.
+    let held = |vk| (playing || !b.launcher) && held(vk);
     let aiming = b.axes[0].iter().copied().any(&held);
     crate::launcher_keys::update(aiming, actual_seat != Seat::None);
     let camera_locked = in_world && !unlocked && !radial_wheel
@@ -2852,11 +2944,14 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         camera_locked,
         context == StickContext::Radio,
     );
-    let positional_stick = pos_mode != 0;
-    crate::mouselook::set_stick_routed(native_eligible && positional_stick);
+    let meter = launcher.as_ref().is_some_and(|d| d.meter);
+    let cue = launcher.as_ref().is_some_and(|d| d.cue);
+    let positional_stick = !external_look && !meter && !cue && pos_mode != 0;
+    crate::mouselook::set_stick_routed(native_eligible && (positional_stick || meter || cue));
     let native = native_eligible && !positional_stick;
     let elapsed = m.last.map_or(Duration::from_millis(8), |last| now.duration_since(last));
-    if native {
+    // No fallback recentering or simulated stick while a mod controls the look.
+    if native || external_look {
         m.velocity = [0.0; 2];
         m.stick = [0.0; 2];
         m.pos_stick = [0.0; 2];
@@ -2978,7 +3073,16 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     if ui != UiMode::None || crate::mouselook::menu_or_paused().is_some() {
         slowed_in_menus(&mut pad, key_stick_menu());
     }
-    Some(m.triggers.finish(pad, on_foot && !unlocked))
+    let mut sample = m.triggers.finish(pad, on_foot && !unlocked);
+    if let Some(done) = launcher {
+        for (axis, pressure) in [&mut sample.pad.left_trigger, &mut sample.pad.right_trigger].into_iter().zip(done.pressure) {
+            if let Some(value) = pressure {
+                *axis = value;
+                sample.retain_taps = false;
+            }
+        }
+    }
+    Some(sample)
 }
 
 /// A frame has Shift, Ctrl and Alt by side only (`0xA0`..=`0xA5`).
@@ -3158,8 +3262,30 @@ fn pad_cursor_hidden(was_hidden: bool, pad: bool, keyboard: bool, free: bool) ->
     !free && !keyboard && (pad || was_hidden)
 }
 
+/// With `LARP_MNK=0` the mouse does nothing in the game: no arrow over it, except for a panel of ours (`free`) and while another program
+/// is in front.
+fn refused_cursor_hidden(refused: bool, free: bool, in_front: bool) -> bool {
+    refused && !free && in_front
+}
+
+/// The window in front is one of this program's.
+fn in_front() -> bool {
+    let mut pid = 0;
+    // SAFETY: plain Win32 queries.
+    unsafe { wm::GetWindowThreadProcessId(wm::GetForegroundWindow(), &mut pid) };
+    pid == std::process::id()
+}
+
 /// Refresh a stationary cursor on its owning window thread when the device changes.
 pub(super) fn update_pad_cursor(pad: bool, keyboard: bool) {
+    if refused() {
+        static HIDDEN: AtomicBool = AtomicBool::new(false);
+        let hide = refused_cursor_hidden(true, crate::held_out() || user_unlocked(), in_front());
+        if HIDDEN.swap(hide, Relaxed) != hide {
+            refresh_cursor();
+        }
+        return;
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
     if !*ENABLED.get_or_init(|| std::env::var("LARP_HIDE_PAD_CURSOR").is_ok_and(|s| flag(&s) == Some(true))) {
         return;
@@ -3172,6 +3298,14 @@ pub(super) fn update_pad_cursor(pad: bool, keyboard: bool) {
     if hide == was {
         return;
     }
+    PAD_CURSOR_HIDDEN.store(hide, Relaxed);
+    if !refresh_cursor() {
+        PAD_CURSOR_HIDDEN.store(false, Relaxed);
+    }
+}
+
+/// Has the window's thread choose the cursor again without a movement of the mouse; false when the mouse is not over our window in front.
+fn refresh_cursor() -> bool {
     // SAFETY: only post a cursor refresh to our own foreground client area.
     unsafe {
         let hwnd = wm::GetForegroundWindow();
@@ -3179,23 +3313,16 @@ pub(super) fn update_pad_cursor(pad: bool, keyboard: bool) {
         wm::GetWindowThreadProcessId(hwnd, &mut pid);
         let mut point = POINT::default();
         let mut rect = RECT::default();
-        if pid != std::process::id()
-            || wm::GetCursorPos(&mut point) == 0
-            || wm::WindowFromPoint(point) != hwnd
-            || windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point) == 0
-            || wm::GetClientRect(hwnd, &mut rect) == 0
-            || point.x < 0
-            || point.y < 0
-            || point.x >= rect.right
-            || point.y >= rect.bottom
-        {
-            PAD_CURSOR_HIDDEN.store(false, Relaxed);
-            return;
-        }
-        PAD_CURSOR_HIDDEN.store(hide, Relaxed);
-        if wm::PostMessageW(hwnd, wm::WM_SETCURSOR, hwnd as usize, wm::HTCLIENT as isize) == 0 {
-            PAD_CURSOR_HIDDEN.store(false, Relaxed);
-        }
+        pid == std::process::id()
+            && wm::GetCursorPos(&mut point) != 0
+            && wm::WindowFromPoint(point) == hwnd
+            && windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point) != 0
+            && wm::GetClientRect(hwnd, &mut rect) != 0
+            && point.x >= 0
+            && point.y >= 0
+            && point.x < rect.right
+            && point.y < rect.bottom
+            && wm::PostMessageW(hwnd, wm::WM_SETCURSOR, hwnd as usize, wm::HTCLIENT as isize) != 0
     }
 }
 
@@ -3241,6 +3368,9 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
     if message == wm::WM_KILLFOCUS {
         PAD_CURSOR_HIDDEN.store(false, Relaxed);
         crate::menumouse::cancel();
+        if crate::external_input_mod() && crate::mouselook::captured() {
+            crate::mouselook::set_captured(hwnd, false);
+        }
     } else if message == wm::WM_SETCURSOR && PAD_CURSOR_HIDDEN.load(Relaxed) {
         // Mouse-generated WM_SETCURSOR has a mouse message in the high word.
         if lparam == wm::HTCLIENT as isize
@@ -3254,6 +3384,45 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
             return Some(1);
         }
         PAD_CURSOR_HIDDEN.store(false, Relaxed);
+    }
+    if message == wm::WM_KEYDOWN
+        && wparam == 0x75 /* VK_F6 */
+        && (lparam & (1 << 30)) == 0
+        && !crate::held_out()
+        && should_handle_f6(enabled(), crate::external_input_mod(), crate::gameinput_shim::external_gameinput_hooked())
+        && crate::mouselook::ui_mode() == UiMode::None
+    {
+        let unlocked = !USER_UNLOCKED.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
+        if unlocked {
+            crate::mouselook::set_captured(hwnd, false);
+            // SAFETY: show the arrow immediately on the window thread. The
+            // frame thread decides when it is safe to capture again.
+            unsafe { wm::SetCursor(wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW)) };
+        }
+        tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
+        crate::tell(if unlocked { "Mouse released" } else { "Mouse captured" });
+    }
+    if message == wm::WM_SETCURSOR && (lparam & 0xFFFF) as u32 == wm::HTCLIENT && crate::external_input_mod() {
+        if crate::gameinput_shim::external_gameinput_hooked() {
+            return None;
+        }
+        // SAFETY: only change our own window's client cursor on its thread.
+        unsafe {
+            let hide = crate::mouselook::captured() && !user_unlocked() && !crate::held_out() && wm::GetForegroundWindow() == hwnd;
+            wm::SetCursor(if hide { std::ptr::null_mut() } else { wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW) });
+        }
+        return Some(1);
+    }
+    if message == wm::WM_SETCURSOR
+        && (lparam & 0xFFFF) as u32 == wm::HTCLIENT
+        && refused_cursor_hidden(refused(), crate::held_out() || user_unlocked(), in_front())
+    {
+        // SAFETY: a plain Win32 call on the window's thread.
+        unsafe { wm::SetCursor(std::ptr::null_mut()) };
+        return Some(1);
+    }
+    if crate::truekeys() {
+        crate::mouselook::window_message(hwnd, message, lparam);
     }
     if !enabled() {
         return None;
@@ -3297,22 +3466,16 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
         wm::WM_KEYDOWN => {
             let is_repeat = (lparam & (1 << 30)) != 0;
             if !is_repeat && !crate::held_out() {
+                if matches!(wparam, 0x74 | 0x75 | 0x77 | 0xDB | 0xDD)
+                    && crate::launcher_keys::map().is_some_and(|map| map.uses_key(wparam as u8))
+                {
+                    return None;
+                }
                 match wparam {
-                    0x74 /* VK_F5 */ => {
+                    0x74 /* VK_F5 */ if !crate::launcher_keys::truekeys_active() => {
                         let next = !FORCE_ON_FOOT_MODE.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
                         tracing::info!(active = next, "mouse and keyboard: force on-foot mode toggled (F5)");
                         crate::tell(if next { "Keyboard driving off: keys act as on foot" } else { "Keyboard driving on" });
-                    }
-                    0x75 /* VK_F6 */ => {
-                        let unlocked = !USER_UNLOCKED.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-                        if unlocked {
-                            crate::mouselook::set_captured(hwnd, false);
-                            // Show the arrow immediately without waiting for the next WM_SETCURSOR.
-                            // SAFETY: plain Win32 call on the window's thread; a system cursor.
-                            unsafe { wm::SetCursor(wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW)) };
-                        }
-                        tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
-                        crate::tell(if unlocked { "Mouse released" } else { "Mouse captured" });
                     }
                     0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() => {
                         let next = crate::vehicle::cycle_auto_center();
@@ -3381,6 +3544,21 @@ mod tests {
     #[test]
     fn keys_push_the_sticks_half_in_menus() {
         assert_eq!([None, Some(""), Some("1"), Some("9"), Some("0")].map(menu_push), [1.0, 1.0, 1.0, 1.0, 0.1]);
+    }
+
+    #[test]
+    fn external_cursor_lock_and_f6_decisions() {
+        assert!(should_handle_f6(true, false, false));
+        assert!(should_handle_f6(false, true, false));
+        assert!(!should_handle_f6(false, false, false));
+        assert!(!should_handle_f6(true, true, true));
+        assert!(!should_handle_f6(false, true, true));
+
+        assert!(should_lock_external_cursor(false, false, true, true));
+        assert!(!should_lock_external_cursor(true, false, true, true));
+        assert!(!should_lock_external_cursor(false, true, true, true));
+        assert!(!should_lock_external_cursor(false, false, false, true));
+        assert!(!should_lock_external_cursor(false, false, true, false));
     }
 
     #[test]
@@ -5602,6 +5780,14 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_mouse_has_no_arrow_over_the_game() {
+        assert!(refused_cursor_hidden(true, false, true));
+        assert!(!refused_cursor_hidden(false, false, true), "mouse and keyboard on: the look decides");
+        assert!(!refused_cursor_hidden(true, true, true), "a panel of ours needs the arrow");
+        assert!(!refused_cursor_hidden(true, false, false), "another program is in front");
+    }
+
+    #[test]
     fn led_focus_helper_detects_only_false_to_true_transitions() {
         let flag = AtomicBool::new(false);
         assert!(!update_led_focus(&flag, wm::WM_KILLFOCUS, 0));
@@ -5614,6 +5800,52 @@ mod tests {
         assert!(update_led_focus(&flag, wm::WM_ACTIVATE, 1));
         assert!(!update_led_focus(&flag, wm::WM_KILLFOCUS, 0));
         assert!(update_led_focus(&flag, wm::WM_ACTIVATEAPP, 1));
+    }
+
+    #[test]
+    fn menu_and_map_clicks_follow_aliases_once_after_drag_detection() {
+        use crate::truekeys_map::{Map, Now, Player};
+        let map = Map::read(crate::truekeys_map::tests::FILE);
+        for (ui, buttons) in [
+            (UiMode::Menu, &[A, B, UP, DOWN][..]),
+            (UiMode::Map, &[A, B, X, LEFT_SHOULDER, RIGHT_SHOULDER][..]),
+        ] {
+            let at = Now { menu: true, map: ui == UiMode::Map, ..Now::default() };
+            for &button in buttons {
+                let mut pad = PadState { buttons: button, ..Default::default() };
+                let clicks = menu_clicks(ui, &mut pad, |vk| map.menu_binds(vk, at.map));
+                assert_eq!(pad.buttons, 0);
+                let mut player = Player::default();
+                let press = player.step(&map, 0, |vk| clicks.has(vk), at);
+                assert_eq!(press.in_menu(&map), button, "{ui:?} button {button}");
+                assert_eq!(player.step(&map, 200, |_| false, at).in_menu(&map), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn menu_mouse_routes_only_assigned_clicks_and_leaves_map_zoom_alone() {
+        let mut pad = PadState { buttons: X | LEFT_SHOULDER, right_trigger: 1.0, ..Default::default() };
+        assert_eq!(menu_clicks(UiMode::Map, &mut pad, |vk| vk == 4), ks(&[4]));
+        assert_eq!(pad.buttons, LEFT_SHOULDER);
+        assert_eq!(pad.right_trigger, 1.0);
+        pad.buttons = A | DOWN;
+        assert_eq!(menu_clicks(UiMode::Menu, &mut pad, |_| true), ks(&[1, WHEEL_DOWN]));
+        assert_eq!(pad.buttons, 0);
+    }
+
+    #[test]
+    fn launcher_keeps_alternate_yaw_and_vehicle_specific_throttle_keys() {
+        use crate::truekeys_map::{Map, Place};
+        let map = Map::read("[native]\nA = VEH_FLY_YAW_LEFT\nNum7 = VEH_FLY_YAW_LEFT\nJ = VEH_BOAT_ACCELERATE\nK = VEH_CAR_ACCELERATE\n");
+        let base = stock_bindings();
+        let plane = by_launcher(&base, &map, Place::Plane);
+        for key in [b'A', 0x67] {
+            assert_ne!(flight_pad(&plane, &[key], Seat::AircraftPilot, UiMode::None).buttons & X, 0);
+        }
+        let boat = by_launcher(&base, &map, Place::Boat);
+        assert_eq!(flight_pad(&boat, &[b'J'], Seat::BoatDriver, UiMode::None).right_trigger, 1.0);
+        assert_eq!(flight_pad(&boat, &[b'K'], Seat::BoatDriver, UiMode::None).right_trigger, 0.0);
     }
 
     #[test]

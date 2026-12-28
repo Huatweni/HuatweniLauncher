@@ -44,7 +44,7 @@ pub const PILL_TOP: f32 = 6.0;
 pub const PILL_H: f32 = 48.0;
 const PILL_PAD: f32 = 12.0;
 const PILL_GAP: f32 = 10.0;
-const PILL_BAR_W: f32 = 120.0;
+const CAT_ROOM: f32 = crate::cats::HIGH;
 const PILL_BAR_H: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,7 +352,7 @@ pub fn paint_boot(p: &mut Painter, v: &PrewarmView) {
 
 pub fn pill_rect(p: &mut Painter, v: &PrewarmView) -> Rect {
     let w = (BAR_W + 2.0 * PILL_PAD).min(p.full_w() - 2.0 * PILL_PAD);
-    let h = if v.of == 0 { 26.0 } else { PILL_H };
+    let h = CAT_ROOM + if v.of == 0 { 26.0 } else { PILL_H };
     Rect::new((p.full_w() - w) * 0.5, PILL_TOP, w, h)
 }
 
@@ -363,14 +363,17 @@ pub fn paint_banner(p: &mut Painter, v: &PrewarmView) {
     p.border(r, vd::BORDER_CONTROL, 1.0, r.h * 0.5, None);
     p.push_clip(r);
     let cx = r.x + r.w * 0.5;
-    let cy = r.y + 13.0;
+    let cy = r.y + CAT_ROOM + 13.0;
     let pct = percent_line(v.made, v.of);
     let extra = if v.of > 0 { PILL_GAP + p.measure("100%", PILL_TEXT, true) } else { 0.0 };
-    let bar = Rect::new(cx - (PILL_BAR_W + extra) * 0.5, cy - PILL_BAR_H * 0.5, PILL_BAR_W, PILL_BAR_H);
+    // Keep both cats clear of the rounded ends, even at zero and full progress.
+    let width = (r.w - r.h - extra).max(1.0);
+    let bar = Rect::new(cx - (width + extra) * 0.5, cy - PILL_BAR_H * 0.5, width, PILL_BAR_H);
     track_and_fill(p, v, bar, PILL_BAR_H * 0.5);
+    cats(p, v, bar);
     if v.of > 0 {
         p.text_left_mid(pct.as_str(), bar.right() + PILL_GAP, cy, PILL_TEXT, PERCENT_INK, true);
-        p.text_mid(v.caption, cx, r.y + 33.0, CAPTION, vd::TEXT_PRIMARY);
+        p.text_mid(v.caption, cx, cy + 20.0, CAPTION, vd::TEXT_PRIMARY);
     }
     p.pop_clip();
     p.set_opacity(1.0);

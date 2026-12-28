@@ -217,3 +217,55 @@ fn every_action_without_a_name_is_known() {
         assert_ne!(action_id(word), id(word), "{word}");
     }
 }
+
+#[test]
+fn a_value_below_nothing_is_always_a_sticks() {
+    let map = Map::read(FILE);
+    for word in map.sections.values().flat_map(|section| &section.lines).flat_map(|(_, words)| words) {
+        if let What::Action(action, value) = word.what && value < 0.0 {
+            assert!(map.kinds[&action].axis.is_some(), "{}", map.name(action));
+        }
+    }
+}
+
+#[test]
+fn talking_leaves_a_mouse_button_alone_that_was_down_before() {
+    let map = Map::read("[native]\nMouse2 = VEH_AIM\n[passenger]\nE = layer:talk\n[talk : -]\nMouse2 = tap:INTERACT_NEG\n");
+    let mut player = Player::default();
+    let taxi = at(Place::Passenger);
+    step(&mut player, &map, 0, &[], taxi);
+    step(&mut player, &map, 10, &[2], taxi);
+    let both = step(&mut player, &map, 20, &[2, b'E'], taxi);
+    assert!(both.has(id("VEH_AIM")) && both.quiet.is_empty() && !both.front.contains(&"talk"));
+    step(&mut player, &map, 30, &[], taxi);
+    step(&mut player, &map, 40, b"E", taxi);
+    let answer = step(&mut player, &map, 50, &[2, b'E'], taxi);
+    assert!(answer.has(id("INTERACT_NEG")) && !answer.has(id("VEH_AIM")) && answer.quiet == [2]);
+}
+
+#[test]
+fn a_file_without_a_layers_section_keeps_the_mouse() {
+    let map = Map::read("[native]\nMouse1 = ATTACK\n[foot]\nMouse1 = LOOT\n");
+    let wheel = at_once(&map, &[1], Now { wheel: true, ..Now::default() });
+    assert!(wheel.has(id("ATTACK")) && wheel.has(id("LOOT")) && wheel.quiet.is_empty());
+}
+
+#[test]
+fn the_map_goes_before_the_menu() {
+    let map = Map::read("[native]\nR = FRONTEND_X\nUp = FRONTEND_UP\n[menu : -]\nWheelUp = key:Up\n[map : -]\nWheelUp =\nMouse3 = key:R\n");
+    let menu = Now { menu: true, ..Now::default() };
+    let on_map = Now { map: true, ..menu };
+    assert_eq!(at_once(&map, &[WHEEL_UP], menu).in_menu(&map), UP);
+    assert_eq!(at_once(&map, &[WHEEL_UP], on_map).in_menu(&map), 0);
+    assert_eq!([menu, on_map].map(|at| at_once(&map, &[4], at).in_menu(&map)), [0, X]);
+    assert!(map.menu_binds(4, true) && !map.menu_binds(4, false) && map.menu_binds(WHEEL_UP, true));
+}
+
+#[test]
+fn a_key_that_is_overridden_is_not_offered() {
+    let map = Map::read(FILE);
+    assert_eq!(map.shown(&["aim"], Place::Foot, id("ACCURATE_AIM")), Some(b'V'), "held before the wheel's moment");
+    assert_eq!(map.key_of("car", "pad:LS_UP"), None, "Num8 moves the arm there");
+    assert_eq!(map.key_of("bicycle", "layer:radio"), None, "Q brakes there");
+    assert_eq!(map.keys_of("foot", "LOOK_BEHIND"), [b'C', 4]);
+}

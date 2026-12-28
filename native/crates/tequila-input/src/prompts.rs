@@ -7,6 +7,7 @@ use larp_game::prompts::Style;
 use larp_game::prompts::hook::{self, Pick};
 use larp_loader::LoadedImage;
 
+use crate::truekeys_map::Place;
 use crate::mnk::{self, PromptMode};
 use crate::pad::{LastInput, last_input};
 use crate::{BUILD, pads, playstation};
@@ -48,12 +49,43 @@ fn style(last: Option<LastInput>, playstation_pad: bool, other_pad: bool, bindin
     }
 }
 
+const PLACES: [Option<Place>; 9] = [
+    None, Some(Place::Foot), Some(Place::Car), Some(Place::Motorbike), Some(Place::Bicycle),
+    Some(Place::Boat), Some(Place::Heli), Some(Place::Plane), Some(Place::Passenger),
+];
+
+fn stick(place: Option<Place>) -> [u8; 4] {
+    let section = place.map_or("menu", Place::section);
+    let actions = match place {
+        None => ["GAME_MENU_STICK_UP", "GAME_MENU_STICK_DOWN", "GAME_MENU_STICK_LEFT", "GAME_MENU_STICK_RIGHT"],
+        Some(Place::Foot) => ["MOVE_UP_ONLY", "MOVE_DOWN_ONLY", "MOVE_LEFT_ONLY", "MOVE_RIGHT_ONLY"],
+        Some(Place::Heli | Place::Plane) =>
+            ["VEH_FLY_PITCH_DOWN_ONLY", "VEH_FLY_PITCH_UP_ONLY", "VEH_FLY_ROLL_LEFT_ONLY", "VEH_FLY_ROLL_RIGHT_ONLY"],
+        Some(Place::Car) => ["VEH_MOVE_UD*-1", "VEH_MOVE_UD", "VEH_MOVE_LEFT_ONLY", "VEH_MOVE_RIGHT_ONLY"],
+        Some(Place::Boat) => ["pad:LS_UP", "pad:LS_DOWN", "VEH_BOAT_TURN_LEFT_ONLY", "VEH_BOAT_TURN_RIGHT_ONLY"],
+        Some(_) => ["pad:LS_UP", "pad:LS_DOWN", "VEH_MOVE_LEFT_ONLY", "VEH_MOVE_RIGHT_ONLY"],
+    };
+    actions.map(|action| crate::truekeys_key(section, action).unwrap_or(0))
+}
+
+thread_local! {
+    static LAST: std::cell::Cell<Option<(u64, Option<Place>)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn directions(place: Option<Place>) {
+    let now = Some((crate::launcher_keys::turn(), place));
+    if LAST.replace(now) != now {
+        larp_game::prompts::show_directions(stick(place));
+    }
+}
+
 /// Has the game's pictures of the buttons drawn anew where the player's choice wants others.
 ///
 /// # Safety
 /// `image` is the game's program, mapped and bound, and nothing of it runs yet.
 pub(crate) unsafe fn install(image: &LoadedImage) {
-    if mnk::enabled() {
+    let ruled = crate::truekeys_active();
+    if mnk::enabled() && !ruled {
         larp_game::prompts::use_bound_keys(mnk::bound_keys());
     }
     let asked = std::env::var("LARP_PROMPTS").ok();
@@ -62,11 +94,23 @@ pub(crate) unsafe fn install(image: &LoadedImage) {
         Choice::Always(style) => (vec![style], Box::new(move || Some(style))),
         Choice::Auto => (
             vec![Style::KeyCaps, Style::PlayStation],
-            Box::new(|| style(last_input(), playstation::present(), pads::connected(), mnk::enabled())),
+            Box::new(|| {
+                let style = style(last_input(), playstation::present(), pads::connected(), mnk::enabled());
+                // (TrueKeys puts its own key caps in the game's pictures.)
+                style.filter(|&style| style != Style::KeyCaps || !crate::truekeys())
+            }),
         ),
     };
-    if mnk::enabled() && crate::truekeys_active() {
+    if ruled {
+        let arrows = ["FRONTEND_UP", "FRONTEND_DOWN", "FRONTEND_LEFT", "FRONTEND_RIGHT"]
+            .map(|name| crate::truekeys_key("menu", name).unwrap_or(0));
+        larp_game::prompts::prepare_directions(PLACES.into_iter().map(stick).chain([arrows]));
         larp_game::prompts::draw_every_key();
+        if styles.contains(&Style::KeyCaps) && std::env::var("LARP_ACTION_ICONS").as_deref() != Ok("0") {
+            hook::action_keys(|control| {
+                crate::launcher_keys::key_for_action(crate::native_actions::hash_of_control(control)?)
+            });
+        }
     }
     let Some(build) = larp_game::identify(BUILD) else {
         tracing::warn!("prompts: this build's pictures are not known; the game shows its own");

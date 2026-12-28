@@ -115,6 +115,17 @@ pub(crate) fn open() -> bool {
     std::thread::Builder::new().name("pc-waiting".into()).spawn(lives).is_ok() && there.recv() == Ok(true)
 }
 
+/// Shows it once more, for something else: the same window, if it is still there.
+pub(crate) fn again() -> bool {
+    if WINDOW.load(Acquire) == 0 {
+        return open();
+    }
+    *now() = Default::default();
+    WISH.store(Wish::Wait as u8, Release);
+    anew();
+    true
+}
+
 /// This part of it is done (all is one), and the rest takes so long.
 pub(crate) fn at(part: f32, left: Option<Duration>) {
     /// (Or it would jump to and fro between two numbers.)
@@ -342,7 +353,7 @@ fn page(now: &Now, over: Spot) -> Page {
     page.words(CLOSE[0], CLOSE[1], "\u{d7}", mark);
     page.words([MARGIN, 2.7], [ROOM, 2.4], TITLE, How::of(TEXT).em(24.0 / EM).bold());
     page.words([MARGIN, 5.3], [ROOM, 2.9], WHY, How::of(QUIET).em(14.0 / EM).wrap());
-    let part = if now.begins { 1.0 } else { now.part };
+    let part = larp_ingame_ui::cats::glide(if now.begins { 1.0 } else { now.part }, Instant::now());
     page.fill([MARGIN, BAR], [ROOM, 0.5], LINE);
     if part > 0.0 {
         page.fill([MARGIN, BAR], [ROOM * part, 0.5], ACCENT);
@@ -352,11 +363,11 @@ fn page(now: &Now, over: Spot) -> Page {
         page.words([MARGIN, BAR + 0.75], [ROOM, 1.5], "The game is starting\u{2026}", How::of(TEXT).em(15.0 / EM).bold());
         return page;
     }
-    page.words([MARGIN, BAR + 0.75], [ROOM / 2.0, 1.5], format!("{} %", (part * 100.0) as u32), How::of(TEXT).em(15.0 / EM).bold());
+    page.words([MARGIN, BAR + 0.75], [ROOM / 2.0, 1.5], format!("{} %", (now.part * 100.0) as u32), How::of(TEXT).em(15.0 / EM).bold());
     static CAPTIONS: std::sync::LazyLock<Mutex<larp_ingame_ui::loading::Captions>> = std::sync::LazyLock::new(Default::default);
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let seconds = START.get_or_init(Instant::now).elapsed().as_secs_f64();
-    let caption = CAPTIONS.lock().unwrap_or_else(PoisonError::into_inner).update((part * 100.0) as u8, seconds);
+    let caption = CAPTIONS.lock().unwrap_or_else(PoisonError::into_inner).update((now.part * 100.0) as u8, seconds);
     page.words([MARGIN, BAR + 2.1], [ROOM, 0.95], caption, How::of(QUIET).em(13.0 / EM));
     page.words([MARGIN + ROOM / 2.0, BAR + 0.75], [ROOM / 2.0, 1.5], how_long(now.left), How::of(QUIET).em(14.0 / EM).at(Side::Right));
     if now.hastens {
@@ -414,13 +425,15 @@ fn make() -> Option<HWND> {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(procedure),
             hInstance: module,
+            hIcon: LoadIconW(module, 102usize as *const u16),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: class.as_ptr(),
             ..std::mem::zeroed()
         };
         // (It may be there from the last time.)
         RegisterClassExW(&of);
-        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let monitor = crate::system::window::screens::selected()
+            .unwrap_or_else(|| MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY));
         let mut screen: MONITORINFO = std::mem::zeroed();
         screen.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(monitor, &mut screen);
@@ -435,12 +448,11 @@ fn make() -> Option<HWND> {
         let at = [(r.left + r.right - size[0]) / 2, (r.top + r.bottom - size[1]) / 2];
         SetWindowPos(window, null_mut(), at[0], at[1], 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         WINDOW.store(window as isize, Release);
-        crate::system::iconed(window);
         show(window);
         ShowWindow(window, SW_SHOW);
         SetForegroundWindow(window);
         // (The cats walk while the player waits.)
-        SetTimer(window, WALKS, 50, None);
+        SetTimer(window, WALKS, 16, None);
         Some(window)
     }
 }

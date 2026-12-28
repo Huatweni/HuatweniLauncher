@@ -19,7 +19,7 @@ use larp_ingame_ui::{AchievementNotice, AchievementRowView, AchievementSettingsV
 use larp_loader::callhook::{Regs, hook_entry};
 
 use crate::panels;
-use kept::{Entry, Progress};
+use kept::Progress;
 
 mod json;
 mod kept;
@@ -147,13 +147,6 @@ pub(crate) fn tell_of_steps() {
     });
 }
 
-/// One as a player reads of it.
-pub(crate) struct Shown {
-    pub(crate) name: String,
-    pub(crate) about: String,
-    pub(crate) state: String,
-}
-
 static ON: OnceLock<Sender<(u32, u32)>> = OnceLock::new();
 static NOW: Mutex<Option<Progress>> = Mutex::new(None);
 
@@ -164,24 +157,6 @@ fn kept() -> bool {
 
 fn progress() -> Progress {
     NOW.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_default()
-}
-
-/// All of them as they are; none if they are not kept.
-pub(crate) fn shown() -> Vec<Shown> {
-    let now = NOW.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(progress) = &*now else { return Vec::new() };
-    let of = |(i, e): (usize, &Entry)| {
-        let about = text(&format!("achievements.{:02}.desc", i + 1));
-        Shown {
-            name: text(&format!("achievements.{:02}.name", i + 1)),
-            about: if SECRET.contains(&(i + 1)) { text("achievements.secret").replace("{0}", &about) } else { about },
-            state: match e {
-                e if e.is_got() => format!("{}, {} G", text("achievements.hub.unlocked_one"), WORTH[i]),
-                Entry { percent, .. } => format!("{percent} %, {} G", WORTH[i]),
-            },
-        }
-    };
-    progress.all.iter().enumerate().map(of).collect()
 }
 
 /// The day of a time in seconds since 1970. (Howard Hinnant's way to count them.)
@@ -228,7 +203,7 @@ pub(crate) fn sample() {
     notify(1, 100);
     let told = Notices::now();
     if told.volume > 0 {
-        sound::play_chime(false, told.volume, &[]);
+        sound::play(false, told.volume, &[]);
     }
 }
 
@@ -369,7 +344,7 @@ impl Listener {
                 if self.notices.volume > 0 {
                     // (The two worth most have another sound.)
                     let own: Vec<_> = self.sounds.iter().map(PathBuf::as_path).collect();
-                    sound::play_chime(all || WORTH[number as usize - 1] == 100, self.notices.volume, &own);
+                    sound::play(all || WORTH[number as usize - 1] == 100, self.notices.volume, &own);
                 }
             }
             News::Step if self.notices.steps => {

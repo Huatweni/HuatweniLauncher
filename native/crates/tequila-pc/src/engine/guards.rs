@@ -15,6 +15,8 @@ pub(super) fn install(base: usize) {
         let on = larp_loader::enable_parachute_guard(build, base);
         tracing::info!("the parachute mission's guard: {}", if on { "on" } else { "not for this program" });
     }
+    // An entry of a game pack without a type: `LARP_ENTRY_TYPE_GUARD=0` leaves the crash.
+    larp_loader::entry_type::install(build, base);
     // A script that asks a field of no object. (A call on one: `larp_loader::answer_gone_objects`, from `start.rs`.)
     if off("LARP_SCRIPT_GUARD") {
         tracing::info!("a script's field of no object: left to crash (LARP_SCRIPT_GUARD=0)");

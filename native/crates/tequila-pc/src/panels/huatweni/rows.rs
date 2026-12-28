@@ -11,13 +11,14 @@ use crate::settings::{self, Shown, when_of};
 /// Options nothing reads, that only tests want, that belong to another counter than ours, or that need what we do not offer.
 const NOT_SHOWN: &[&str] = &[
     "desired_fps", "graphics_quality_preset", "texture_quality", "sharpen_intensity", "grass_lod", "leave_out", "panel_side", "panel_scale",
-    "panel_opacity", "neural_rendering", "neural_rendering_scale", "hw_rt_host", "hw_rt_positions", "hw_rt_compact",
+    "panel_opacity", "neural_rendering", "neural_rendering_scale",
+    "nr_intensity", "nr_structure", "nr_tone", "nr_skin", "nr_passes", "nr_color_tone", "hw_rt_host", "hw_rt_positions", "hw_rt_compact",
 ];
 
 /// What the options are called, and what they do. (One that is not here has its own words.)
 const WORDS: &[(&str, &str, &str)] = &[
     ("display_mode", "Window mode", "Borderless fills the screen and lets you switch to other programs at once. Alt+Enter changes it while you play."),
-    ("hdr", "HDR", "Brighter lights and more colours on an HDR screen. HDR must be on in Windows."),
+    ("hdr", "HDR", "HDR10 is the game's own picture. RenoDX has softer highlights that keep their colour, and deeper shadows. HDR must be on in Windows."),
     ("hdr_peak_brightness", "HDR peak brightness", "How bright the brightest spots may get. Set what your screen can do."),
     ("hdr_black_level", "HDR black level", "How dark the shadows get in HDR. Lower is darker."),
     ("hdr_brightness", "HDR brightness", "How bright the whole picture is in HDR."),
@@ -29,7 +30,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("upscaler_mode", "Upscaler quality", "How small the picture is before the upscaler makes it large. Performance is faster, Quality is sharper."),
     ("upscaler_sharpening", "Sharpening", "How much the upscaled picture is sharpened."),
     ("upscaler_sharpener", "Sharpening method", "RCAS avoids bright edges, CAS brings out small details. Only with DLSS."),
-    ("ray_reconstruction", "Ray Reconstruction", "Cleaner reflections and shadows from ray tracing. Needs an RTX card and DLSS."),
+    ("ray_reconstruction", "Ray Reconstruction", "Cleaner reflections and shadows from ray tracing. Needs an RTX card and DLSS. Force on also keeps it when the card's memory is short, which can stutter."),
     ("rr_preset", "Ray Reconstruction model", "Which of NVIDIA's models is used. Auto picks the right one for the upscaler quality."),
     ("beer_rr", "Sharper reflections", "Sharper ray-traced reflections on water, wet roads, glass and cars. Needs an RTX card, DLSS and Ray Reconstruction."),
     ("dlss_preset", "DLSS model", "Which of NVIDIA's models is used. K suits older RTX cards, M newer ones."),
@@ -96,6 +97,19 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("tree_quality", "Trees", "How finely trees are drawn."),
     ("async_compute_enabled", "Work side by side", "Lets the card do two kinds of work at once."),
     ("lod_scale", "Distance of detail", "How far away objects keep their fine models."),
+    ("yellow_filter", "Warm tint", "How much of the game's yellow tint stays. 100% is the game's own look, 0% is neutral."),
+    ("color_temperature", "Colour temperature", "Cooler and bluer to the left, warmer to the right. The HUD keeps its colours."),
+    ("sharper_textures", "Sharper textures", "Finer textures while an upscaler is on and at high speed. Takes more of the card's memory."),
+    ("path_tracing", "Path tracing", "Experimental and heavy. Needs Ray Reconstruction. Lite adds contact shadows, Full also sun shadows and bounced light."),
+    ("standalone_rtao", "Ray-traced contact shadows", "Darker corners where things touch, traced with rays. Needs an upscaler. Costs frame rate."),
+    ("audio_device", "Sound output", "Where the sound plays. If it is unplugged, Windows' own choice takes over."),
+    ("audio_volume", "Volume", "How loud the game is."),
+    ("audio_mute_background", "Silent in the background", "No sound while another window is in front."),
+    ("audio_speakers", "Speakers", "Auto follows the sound output."),
+    ("audio_latency", "Sound delay", "Safe helps against crackling when the processor is busy. Low reacts a little faster."),
+    ("audio_cores", "Processor cores for sound", "Where the sound is worked out. Fast suits most PCs."),
+    ("audio_realtime", "Sound goes first", "Windows prefers the sound's threads. Can slow small processors."),
+    ("pad_first_person", "First person on the controller", "Buttons that change the view for this session."),
     ("map_msaa", "Smooth map edges", "Smooths the edges on the map."),
     ("vrs_enabled", "Coarser shading where unseen", "Saves the card work where you hardly see it."),
 ];
@@ -122,6 +136,11 @@ fn name(def: &Setting, text: &str) -> String {
         ("hdr_peak_nits", "Display") => "Screen's own".into(),
         ("hdr_peak_nits", _) => with("nits"),
         ("first_person_fov", _) => with("\u{b0}").replace(' ', ""),
+        ("hdr", "on") => "HDR10".into(),
+        ("hdr", "renodx") => "RenoDX".into(),
+        ("pad_first_person", "square_dpad_down") => "X + D-pad down".into(),
+        ("pad_first_person", "stick_clicks") => "Both sticks pressed".into(),
+        ("pad_first_person", "steam_grip") => "Steam grip".into(),
         ("upscaler", "off") => "Off (the game's own)".into(),
         ("frame_generation", "2x" | "3x" | "4x") | ("hdr_brightness_multiplier", _) => text.replace('x', "\u{d7}"),
         ("frame_warp_reach", _) => with("\u{b0}").replace(' ', ""),
@@ -218,6 +237,7 @@ fn group(key: &str) -> &'static str {
     match key {
         "record_side" | "preload_workers" | "nvapi_cvv" | "keep_awake" => "This way to run the game",
         "dsp_gain" => "Sound",
+        k if k.starts_with("audio_") => "Sound",
         k if k.contains("shadow") || k.starts_with("rt_") => "Shadows and ray tracing",
         k if k.starts_with("water") || k.starts_with("volumetrics") => "Water and clouds",
         k if k.starts_with("tex_") || ["lod", "texture", "mip", "cull", "decoration"].iter().any(|part| k.contains(part)) => "Textures and distance",

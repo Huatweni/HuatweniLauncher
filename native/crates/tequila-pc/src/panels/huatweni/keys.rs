@@ -282,7 +282,8 @@ const RULED: &[(&str, &str, &str, &str)] = &[
     ("bind_tk_use", "foot", "CONTEXT", "Use / loot / talk"),
     ("bind_tk_pickup", "foot", "PICKUP", "Pick up a weapon"),
     ("bind_tk_reload", "foot", "RELOAD", "Reload"),
-    ("bind_tk_hit", "foot", "MELEE_ATTACK", "Hit / kick"),
+    ("bind_tk_hit", "foot", "MELEE_ATTACK", "Hit / kick on foot"),
+    ("bind_tk_fight", "melee", "MELEE_ATTACK", "Hit in melee combat"),
     ("bind_tk_wheel", "foot", "OPEN_WHEEL_MENU", "Weapon wheel (hold)"),
     ("bind_tk_slots", "foot", "weapon:1|weapon:2|weapon:3|weapon:4|weapon:5|weapon:6|weapon:7|weapon:8|weapon:9", "Weapon slots"),
     ("bind_tk_next", "foot", "weapon:prev|weapon:next", "Previous / next weapon"),
@@ -298,7 +299,7 @@ const RULED: &[(&str, &str, &str, &str)] = &[
     ("bind_tk_shoulder", "aim", "SWITCH_SHOULDER", "Other shoulder"),
     ("bind_tk_sight", "aim", "ACCURATE_AIM", "Look down the sight"),
     ("bind_tk_zoom", "aim", "SNIPER_ZOOM_IN_SECONDARY|SNIPER_ZOOM_OUT_SECONDARY", "Zoom of a scope"),
-    ("bind_tk_drive", "car", "VEH_ACCELERATE|VEH_MOVE_LEFT_ONLY|VEH_BRAKE|VEH_MOVE_RIGHT_ONLY", "Gas, brake and steer"),
+    ("bind_tk_drive", "car", "VEH_ACCELERATE|VEH_MOVE_LEFT_ONLY|VEH_BRAKE|VEH_MOVE_RIGHT_ONLY", "Gas / left / brake / right"),
     ("bind_tk_handbrake", "car", "VEH_HANDBRAKE", "Handbrake"),
     ("bind_tk_horn", "car", "VEH_HORN", "Horn"),
     ("bind_tk_lights", "car", "VEH_HEADLIGHT_NEXT", "Headlights"),
@@ -308,12 +309,17 @@ const RULED: &[(&str, &str, &str, &str)] = &[
     ("bind_tk_veh_aim", "car", "VEH_CAR_AIM", "Aim from a car"),
     ("bind_tk_veh_shoot", "car", "VEH_CAR_ATTACK", "Shoot from a car"),
     ("bind_tk_radio", "car", "layer:radio", "Vehicle and radio menu"),
-    ("bind_tk_station", "car", "HUD_QUICK_SELECT_AUDIO_SELECTION_PREV|HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT", "Radio station back / on"),
+    ("bind_tk_station", "car", "HUD_QUICK_SELECT_AUDIO_SELECTION_PREV|HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT", "Previous / next station"),
+    ("bind_tk_radio_station", "radio", "HUD_QUICK_SELECT_AUDIO_SELECTION_PREV|HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT", "Change station in radio menu"),
+    ("bind_tk_car_view", "car", "NEXT_CAMERA", "Change camera in a car"),
+    ("bind_tk_pedal", "bicycle", "VEH_PUSHBIKE_PEDAL", "Pedal"),
+    ("bind_tk_bike_brake", "bicycle", "VEH_PUSHBIKE_REAR_BRAKE", "Bicycle rear brake"),
     ("bind_tk_lean", "motorbike", "pad:LS_UP|pad:LS_DOWN", "Lean on a motorbike"),
     ("bind_tk_power", "heli", "VEH_FLY_THROTTLE_UP|VEH_FLY_THROTTLE_DOWN", "Fly: more / less power"),
     ("bind_tk_pitch", "heli", "VEH_FLY_PITCH_DOWN_ONLY|VEH_FLY_PITCH_UP_ONLY", "Fly: nose down / up"),
     ("bind_tk_roll", "heli", "VEH_FLY_ROLL_LEFT_ONLY|VEH_FLY_ROLL_RIGHT_ONLY", "Fly: roll left / right"),
-    ("bind_tk_yaw", "heli", "VEH_FLY_YAW_LEFT|VEH_FLY_YAW_RIGHT", "Fly: turn left / right"),
+    ("bind_tk_yaw", "heli", "VEH_FLY_YAW_LEFT", "Fly: turn left"),
+    ("bind_tk_yaw_right", "heli", "VEH_FLY_YAW_RIGHT", "Fly: turn right"),
     ("bind_tk_phone", "foot", "PHONE", "Phone"),
     ("bind_tk_map", "foot", "MAP", "Map"),
     ("bind_tk_radar", "foot", "SELECT_RADAR_MODE", "Small map"),
@@ -348,8 +354,16 @@ fn named(vk: u8) -> String {
     }
 }
 
+fn launcher_keys(section: &str, action: &str) -> Vec<u8> {
+    let keys = tequila_input::truekeys_keys(section, action);
+    if keys.is_empty() && action.contains(':') {
+        return tequila_input::truekeys_key(section, action).into_iter().collect();
+    }
+    keys
+}
+
 /// The rows for the keys `of` knows: where and what, as in [`RULED`].
-fn ruled_rows(of: impl Fn(&str, &str) -> Option<u8>) -> impl Iterator<Item = ExtraRow> {
+fn ruled_rows(of: impl Fn(&str, &str) -> Vec<u8>) -> impl Iterator<Item = ExtraRow> {
     let shown = |key, label: &str, help: &str, text: String| {
         ExtraRow { locked: Some(LockReason::Launcher), ..row(key, label, help, Control::Press, vec![text], 0, 0) }
     };
@@ -361,7 +375,7 @@ fn ruled_rows(of: impl Fn(&str, &str) -> Option<u8>) -> impl Iterator<Item = Ext
     );
     let keys = RULED.iter().filter_map(move |&(key, place, actions, label)| {
         let mut names: Vec<String> = Vec::new();
-        for name in actions.split('|').filter_map(|action| of(place, action)).map(named) {
+        for name in actions.split('|').flat_map(|action| of(place, action)).map(named) {
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -453,7 +467,7 @@ impl Listens {
         let shown = if sure { "Press again" } else { "Put back" };
         let help = "Puts all keys and the mouse back as they were in the beginning. Your old file stays beside the new one.";
         let reset = (there && !ruled).then(|| row(RESET, "Default keys", help, Control::Press, words(&[shown]), 0, 0));
-        let rules = ruled.then(|| ruled_rows(tequila_input::truekeys_key)).into_iter().flatten();
+        let rules = ruled.then(|| ruled_rows(launcher_keys)).into_iter().flatten();
         general.chain(pads).chain(rules).chain(binds).chain(reset)
     }
 
@@ -563,9 +577,14 @@ mod tests {
             ("menu", "FRONTEND_LB" | "FRONTEND_RB") => Some(b'Q'),
             _ => None,
         };
-        let rows: Vec<_> = ruled_rows(of).collect();
+        let rows: Vec<_> = ruled_rows(|place, action| match (place, action) {
+            ("foot", "MELEE_ATTACK") => vec![b'K', b'R'],
+            _ => of(place, action).into_iter().collect(),
+        }).collect();
+
         let text = |key| rows.iter().find(|r| r.key == key).map(|r| r.text().to_owned());
-        assert_eq!(rows.len(), 6, "no row without a key");
+        assert_eq!(text("bind_tk_hit").as_deref(), Some("K / R"));
+        assert_eq!(rows.len(), 7, "no row without a key");
         assert_eq!(text("bind_tk_move").as_deref(), Some("W / A"));
         assert_eq!(text("bind_tk_next").as_deref(), Some("Wheel up / Wheel down"));
         assert_eq!(text("bind_tk_horn").as_deref(), Some("E"));
@@ -583,9 +602,9 @@ mod tests {
         assert!(tequila_input::truekeys_active());
         let mut missing = Vec::new();
         for (key, place, actions, label) in RULED {
-            let names: Vec<_> = actions.split('|').map(|action| tequila_input::truekeys_key(place, action).map(named)).collect();
+            let names: Vec<_> = actions.split('|').map(|action| launcher_keys(place, action).into_iter().map(named).collect::<Vec<_>>()).collect();
             println!("{label}: {names:?}");
-            if names.iter().any(Option::is_none) {
+            if names.iter().any(Vec::is_empty) {
                 missing.push(key);
             }
         }

@@ -383,6 +383,7 @@ pub struct OverlayShell {
     latest_hits: usize,
     layout: u64,
     last_spec: Option<OutputSpec>,
+    pressure: Option<([u8;2],bool)>,
     warmed: Option<u64>,
     presented: Option<Presented>,
     hover: Option<usize>,
@@ -451,6 +452,7 @@ impl OverlayShell {
             latest_hits: 0,
             layout: 1,
             last_spec: None,
+            pressure: None,
             warmed: None,
             presented: None,
             hover: None,
@@ -1774,7 +1776,13 @@ impl OverlayShell {
         !self.is_idle() || self.boot_hint_pending() || self.input.pending_deadline().is_some()
     }
 
+    /// Returns true on a change, including the frame that erases the meter.
+    pub fn set_pressure(&mut self, value: Option<([u8;2],bool)>) -> bool {
+        std::mem::replace(&mut self.pressure, value) != value
+    }
+
     pub fn is_idle(&self) -> bool {
+        if self.pressure.is_some() { return false; }
         let t = self.now;
         if !self.prewarm.idle(t) {
             return false;
@@ -1927,6 +1935,10 @@ impl OverlayShell {
             }
             let mut p = Painter::new(packet, text);
             p.on_light = on_light;
+            if let Some((levels, split)) = self.pressure.filter(|_| view.sheet <= 0. && !boot) {
+                p.begin_slot(larp_ui::primitives::SLOT_MIDDLE);
+                pressure::draw(&mut p, levels, split);
+            }
             paint::overlay_with(&mut p, &view, Some(&self.achievements), &self.extras);
             error = p
                 .error()
@@ -3292,6 +3304,19 @@ mod tests {
     }
 
     #[test]
+    fn pressure_builds_without_a_counter_and_closes_cleanly() {
+        let mut r = Rig::quiet();
+        for split in [false,true] {
+            assert!(r.shell.set_pressure(Some(([0,100],split))));
+            assert!(!r.shell.is_idle());
+            r.build();
+            assert!(!r.shell.set_pressure(Some(([0,100],split))));
+        }
+        assert!(r.shell.set_pressure(None));
+        assert!(r.shell.is_idle());
+    }
+
+    #[test]
     fn every_overlay_state_builds_inside_packet_limits_at_4k() {
         let spec = SPEC_4K;
         let mut text = TextSystem::new();
@@ -3927,3 +3952,6 @@ mod tests {
         assert!(r.host.extra_sets.is_empty());
     }
 }
+
+#[path = "pressure.rs"]
+mod pressure;

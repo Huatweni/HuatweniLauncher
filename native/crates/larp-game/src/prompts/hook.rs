@@ -279,8 +279,113 @@ pub unsafe fn install(
     });
     if let Err(error) = placed {
         tracing::warn!(%error, "prompts: icons on screen change look only when the icon movie loads again");
+    } else if ACTION.get().is_some() {
+        // SAFETY: still before the first title thread.
+        unsafe { install_actions(image) };
     }
     Ok(())
+}
+
+// The reference is consumed by both routines. Save only its control index
+// before calling through, then consider only the newly appended icons.
+type Reference = *mut [usize; 2];
+type Single = unsafe extern "system" fn(Reference, *mut u32, u8) -> u32;
+type Group = unsafe extern "system" fn(Reference, *mut u32) -> u32;
+static SINGLE: AtomicUsize = AtomicUsize::new(0);
+static GROUP: AtomicUsize = AtomicUsize::new(0);
+static ACTION: OnceLock<fn(u16) -> Option<u8>> = OnceLock::new();
+
+/// Register before installation on the 1.0.2.1 build.
+pub fn action_keys(key: fn(u16) -> Option<u8>) {
+    let _ = ACTION.set(key);
+}
+
+unsafe fn install_actions(image: &LoadedImage) {
+    const ONE: &[u8] = &[0x56,0x48,0x83,0xec,0x20,0x48,0x8b,0x41,0x08,0x48,0x89,0xce,0x48,0x85,0xc0];
+    const MANY: &[u8] = &[0x56,0x57,0x48,0x83,0xec,0x28,0x48,0x8b,0x41,0x08,0x48,0x89,0xce,0x41,0xb0,0x01,0x48,0x89,0xd7];
+    for (offset, entry, hook, original) in [
+        (0x1b4e450, ONE, single as Single as usize, &SINGLE),
+        (0x22d9ce0, MANY, group as Group as usize, &GROUP),
+    ] {
+        let placed = image.code_address(offset).map_err(|e| e.to_string()).and_then(|at| {
+            // SAFETY: same pre-start, mapped image as install. Verified whole
+            // instructions, no relative operands. detour checks every byte.
+            unsafe { larp_loader::detour(at, entry, &[], hook, original) }.map_err(|e| e.to_string())
+        });
+        match placed {
+            Ok(()) => tracing::info!(offset, "prompts: action icons installed"),
+            Err(error) => tracing::warn!(offset, %error, "prompts: using button icons"),
+        }
+    }
+}
+
+unsafe extern "system" fn single(reference: Reference, out: *mut u32, flag: u8) -> u32 {
+    // SAFETY: the matching trampoline has this ABI and owns the original arguments.
+    unsafe {
+        let original: Single = std::mem::transmute(SINGLE.load(Ordering::Acquire));
+        append(reference, out, || original(reference, out, flag))
+    }
+}
+
+unsafe extern "system" fn group(reference: Reference, out: *mut u32) -> u32 {
+    // SAFETY: the matching trampoline has this ABI and owns the original arguments.
+    unsafe {
+        let original: Group = std::mem::transmute(GROUP.load(Ordering::Acquire));
+        append(reference, out, || original(reference, out))
+    }
+}
+
+unsafe fn append(reference: Reference, out: *mut u32, call: impl FnOnce() -> u32) -> u32 {
+    if reference.is_null() || out.is_null() {
+        return call();
+    }
+    // SAFETY: a live reference holds the mapping in its second word.
+    let mapping = unsafe { (*reference)[1] as *const u8 };
+    if mapping.is_null() {
+        return call();
+    }
+    // SAFETY: control index of this build's mapping and the count after
+    // the six icon words. The caller initializes the count.
+    let (control, first) = unsafe { (mapping.add(0x18).cast::<u16>().read_unaligned(), out.add(6).read()) };
+    let result = call();
+    // SAFETY: out belongs to the caller, unlike the consumed reference.
+    let end = unsafe { out.add(6).read() };
+    if first < end && end <= 6 && pick() == Some(Style::KeyCaps)
+        && let Some(key) = ACTION.get().and_then(|resolve| resolve(control))
+        && key != 0 && super::drawn(u16::from(key)) {
+        // SAFETY: only initialized words in the range appended by the title.
+        let icons = unsafe { std::slice::from_raw_parts_mut(out.add(first as usize), (end - first) as usize) };
+        tag_icons(icons, key);
+    }
+    result
+}
+
+fn tag_icons(icons: &mut [u32], key: u8) {
+    for icon in icons {
+        if super::PAD_ICONS.contains(icon) {
+            *icon = 0x10000 | (*icon << 8) | u32::from(key);
+        }
+    }
+}
+
+#[test]
+fn action_icons_round_trip_with_the_original_button() {
+    for button in super::PAD_ICONS {
+        let mut icons = [button, 12, 27, 58];
+        tag_icons(&mut icons, b'K');
+        assert_eq!(&icons[1..], &[12, 27, 58]);
+        let name = |n| icon_class(b"platform_xbsx", n);
+        assert_eq!(action_icon(&name(icons[0])), Some((button, b'K')));
+        assert_eq!(action_icon(&name(button)), None);
+        assert_eq!(action_icon(&icon_class(LIVE_PLATFORM, icons[0])), None);
+    }
+}
+
+fn action_icon(name: &[u8]) -> Option<(u32, u8)> {
+    name.strip_prefix(ICON_CLASS)?;
+    let number = icon_number(name)?;
+    let icon = (number >> 8) & 255;
+    (number >> 16 == 1 && super::PAD_ICONS.contains(&icon)).then_some((icon, number as u8))
 }
 
 /// A movie in memory, as the title's address text names it:
@@ -425,7 +530,10 @@ fn redrawn(
             return Ok(None);
         }
     }
-    let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
+    let glyph = |character| match style {
+        Style::KeyCaps => fonts.get_or_init(Fonts::open).glyph(character),
+        Style::PlayStation => fonts.get_or_init(Fonts::open).playstation_glyph(character),
+    };
     let warning = match style.redraw(original, &glyph) {
         Ok(drawn) => {
             let drawn = drawn.into_boxed_slice();
@@ -718,7 +826,7 @@ fn live_names() -> &'static [Box<[u8]>] {
 /// The class name of each key's cap, made once.
 fn key_names() -> &'static [Box<[u8]>] {
     static NAMES: OnceLock<Vec<Box<[u8]>>> = OnceLock::new();
-    NAMES.get_or_init(|| (0..=u8::MAX).map(|key| super::key_class(key).into_boxed_slice()).collect())
+    NAMES.get_or_init(|| (0..320).map(|key| super::key_class(key).into_boxed_slice()).collect())
 }
 
 /// The class to look up in place of `name`: an icon class of the title's
@@ -730,10 +838,12 @@ fn redirected(name: &[u8]) -> Option<&'static [u8]> {
         return Some(LOOK_MARKERS[look_index(pick())]);
     }
     if let Some(number) = super::cap_number(name) {
-        if pick() == Some(Style::KeyCaps) && let Some(key) = super::shown_key(number) {
+        let style = pick();
+        if style == Some(Style::KeyCaps) && let Some(key) = super::shown_key(number) {
             return Some(&key_names()[usize::from(key)]);
         }
-        let marker = match pick() {
+        let marker = match style {
+            Some(Style::KeyCaps) if number >= 16 || super::EVERY_KEY.load(Ordering::Relaxed) => 0,
             Some(Style::KeyCaps) => super::KeyCapLayout(super::KEY_CAPS.load(Ordering::Relaxed)).marker(number),
             controller => look_index(controller),
         };
@@ -775,6 +885,21 @@ unsafe fn holds_object(out: *const u32) -> bool {
         }
 }
 
+fn note_icon(icon: u32, key: u8, resolved: bool) {
+    static SEEN: [AtomicU64; 128] = [const { AtomicU64::new(0) }; 128];
+    let Some(source) = super::PAD_ICONS.iter().position(|&i| i == icon) else { return };
+    let word = &SEEN[usize::from(resolved) * 64 + source * 4 + usize::from(key / 64)];
+    let bit = 1u64 << (key % 64);
+    if word.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        let number = 0x10000 | (icon << 8) | u32::from(key);
+        if resolved {
+            tracing::info!(number, icon, key, "prompts: action icon drawn");
+        } else {
+            tracing::info!(number, icon, key, "prompts: action icon received");
+        }
+    }
+}
+
 /// In place of the UI runtime's `ApplicationDomain.getDefinition(name)`:
 /// an icon class of the title's is looked up as the look picked now
 /// ([`redirected`]); the title's own name when that lookup does not answer
@@ -785,17 +910,35 @@ unsafe extern "system" fn class_lookup(vm: usize, domain: usize, out: *mut u32, 
     let asked = (!out.is_null() && !name.is_null() && len > 0 && len <= 256)
         // SAFETY: the caller's string data, `len` bytes long, alive for the call.
         .then(|| unsafe { std::slice::from_raw_parts(name, len as usize) });
-    if let Some(alternate) = asked.and_then(redirected) {
+    let action = asked.and_then(action_icon);
+    let fallback;
+    let alternate = if let Some((icon, key)) = action {
+        note_icon(icon, key, false);
+        fallback = icon_class(b"platform_xbsx", icon);
+        if pick() == Some(Style::KeyCaps) && super::drawn(u16::from(key)) {
+            Some(&*key_names()[usize::from(key)])
+        } else {
+            redirected(&fallback)
+        }
+    } else {
+        fallback = Vec::new();
+        asked.and_then(redirected)
+    };
+    if let Some(alternate) = alternate {
         // SAFETY: the title's arguments, with a name of ours that lives as
         // long as the process.
         unsafe { original(vm, domain, out, alternate.as_ptr(), alternate.len() as u32) };
         // SAFETY: `out` is not null, and the lookup has just written its
         // answer value there.
         if unsafe { holds_object(out) } {
+            if let Some((icon, key)) = action && alternate == &*key_names()[usize::from(key)] {
+                note_icon(icon, key, true);
+            }
             return;
         }
     }
-    // SAFETY: the title's own call.
+    let (name, len) = if action.is_some() { (fallback.as_ptr(), fallback.len() as u32) } else { (name, len) };
+    // SAFETY: the original name or a valid original icon name for this call.
     unsafe { original(vm, domain, out, name, len) }
 }
 

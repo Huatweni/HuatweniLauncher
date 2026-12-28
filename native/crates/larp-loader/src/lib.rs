@@ -26,6 +26,7 @@ mod console_insn;
 mod crash;
 mod parachute_guard;
 mod frame_batch_take;
+pub mod entry_type;
 mod script_guard;
 mod script_null;
 mod detour;

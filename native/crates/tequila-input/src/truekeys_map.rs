@@ -163,12 +163,9 @@ fn kind(name: &str) -> Kind {
     Kind { menu, button, rank, axis: axis(name) }
 }
 
-/// Which stick an action is of. (The lockpicks' axes stand in every line that walks or steers; the stick they are is pushed there anyway.)
+/// Which stick an action is of. (The lockpicks' too: on or off, as a button is, both ends of theirs would be the same.)
 fn axis(name: &str) -> Option<(u8, i8)> {
-    if name.starts_with("LOCKPICK_") {
-        return None;
-    }
-    let right = name.contains("RIGHT_AXIS") || name.starts_with("HUD_QUICK_SELECT_STICK");
+    let right = name.contains("RIGHT_AXIS") || name.starts_with("HUD_QUICK_SELECT_STICK") || name.starts_with("LOCKPICK_RIGHT_");
     let of = |vertical: bool, sign| Some((u8::from(right) * 2 + u8::from(vertical), sign));
     let ends = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
     if ends(&["_LR", "_AXIS_X", "_STICK_X"]) {
@@ -201,6 +198,11 @@ pub(crate) struct Map {
     tap: u32,
     long: u32,
     pub mouse: Mouse,
+    pub pressure_note: bool,
+    pub pressure_key: Option<u8>,
+    pub pressure_counts: Option<f32>,
+    pub pressure_actions: Vec<u32>,
+    pub levels: Vec<u32>,
     /// Words nobody understood.
     pub wrong: Vec<String>,
 }
@@ -330,6 +332,10 @@ impl Map {
         };
         let mut groups: HashMap<String, String> = HashMap::new();
         lines(Box::new(|section, name, value| match (section, name) {
+            ("options", "pressure_note") => map.pressure_note = switch(value).unwrap_or(false),
+            ("options", "pressure_key") => map.pressure_key = key(value),
+            ("options", "pressure_counts") => map.pressure_counts = number(value).filter(|n| *n >= 1.0),
+            ("options", "pressure_actions") => map.pressure_actions = value.split_whitespace().map(action_id).collect(),
             ("options", "aim_key") => map.aim_key = key(value).unwrap_or(map.aim_key),
             ("options", "tap_ms") => map.tap = value.parse().unwrap_or(map.tap),
             ("options", "hold_ms") => map.long = value.parse().unwrap_or(map.long),
@@ -423,7 +429,10 @@ impl Map {
     fn action(&mut self, said: &str) -> Option<What> {
         let (name, times) = match said.split_once('*') {
             None => (said, 1.0),
-            Some((name, "level")) => (name, 1.0),
+            Some((name, "level")) => {
+                self.levels.push(action_id(name));
+                (name, 1.0)
+            }
             Some((name, times)) => (name, number(times)?),
         };
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
@@ -438,6 +447,8 @@ impl Map {
     pub(crate) fn name(&self, action: u32) -> &str {
         self.names.get(&action).map_or("?", |name| name)
     }
+
+    pub(crate) fn has_minigame(&self) -> bool { self.sections.contains_key("minigame") }
 
     pub(crate) fn actions(&self) -> usize {
         self.names.len()
@@ -463,37 +474,65 @@ impl Map {
 
     /// The keys that do `action` with a value of that sign in a section, the one to show first. Only keys that a keyboard or a mouse has.
     pub(crate) fn keys_doing(&self, section: &str, action: u32, sign: f32) -> Vec<u8> {
-        let mut chain = Vec::new();
-        self.chain(section, &mut chain);
-        let real = |vk: &u8| !(0x7C..=0x87).contains(vk);
+        self.keys_behind(&[], section, action, sign)
+    }
+
+    /// [`Map::keys_doing`] with these sections in front, the first in front of all: a key that one of them has does only what it says there.
+    fn keys_behind(&self, front: &[&str], section: &str, action: u32, sign: f32) -> Vec<u8> {
+        let mut chain: Vec<(Option<&str>, &Section)> = front.iter().filter_map(|name| Some((Some(*name), self.sections.get(*name)?))).collect();
+        let mut state = Vec::new();
+        self.chain(section, &mut state);
+        chain.extend(state.into_iter().map(|section| (None, section)));
+        let real = |vk: u8| !(0x7C..=0x87).contains(&vk);
+        let line = |vk: u8| chain.iter().find_map(|(name, section)| Some((*name, section.line(vk)?)));
         let mut found = Vec::new();
         let mut add = |vk: u8| {
             if !found.contains(&vk) {
                 found.push(vk);
             }
         };
-        if sign > 0.0 {
-            // (In a menu a line of its own says all of a key, as in [`Player::step`].)
-            let other = |vk: u8| section == "menu" && chain.iter().find_map(|section| section.line(vk)).is_some_and(|words| !words.is_empty());
-            self.native.iter().filter(|(vk, does)| *does == action && real(vk) && !other(*vk)).for_each(|(vk, _)| add(*vk));
-        }
         // (Keys that do it as long as they are down come before those that do it for a moment.)
-        for (held, (i, section)) in [true, false].into_iter().flat_map(|held| chain.iter().enumerate().map(move |at| (held, at))) {
-            for (vk, words) in section.lines.iter().filter(|(vk, _)| real(vk)) {
-                if chain[..i].iter().any(|before| before.line(*vk).is_some()) {
-                    continue;
+        let said = |in_front: bool, held: bool, add: &mut dyn FnMut(u8)| {
+            for (i, (_, section)) in chain.iter().enumerate().filter(|(_, (name, _))| name.is_some() == in_front) {
+                for (vk, words) in section.lines.iter().filter(|(vk, _)| real(*vk)) {
+                    if chain[..i].iter().any(|(_, before)| before.line(*vk).is_some()) {
+                        continue;
+                    }
+                    let does = words.iter().any(|word| (word.when == When::Held) == held && match &word.what {
+                        What::Action(does, value) => *does == action && value * sign > 0.0,
+                        What::Key(alias) => sign > 0.0 && self.native(*alias).any(|does| does == action),
+                        _ => false,
+                    });
+                    if does {
+                        add(*vk);
+                    }
                 }
-                let does = words.iter().any(|word| (word.when == When::Held) == held && match &word.what {
-                    What::Action(does, value) => *does == action && value * sign > 0.0,
-                    What::Key(alias) => sign > 0.0 && self.native(*alias).any(|does| does == action),
-                    _ => false,
-                });
-                if does {
+            }
+        };
+        said(true, true, &mut add);
+        said(true, false, &mut add);
+        if sign > 0.0 {
+            for (vk, _) in self.native.iter().filter(|(vk, does)| *does == action && real(*vk)) {
+                // (As in [`Player::step`]: the mouse of a layer is the layer's, and in a menu a line of its own says all of a key.)
+                let other = line(*vk).is_some_and(|(name, words)| layered(*vk, name) || (section == "menu" && !words.is_empty()));
+                if !other {
                     add(*vk);
                 }
             }
         }
+        said(false, true, &mut add);
+        said(false, false, &mut add);
         found
+    }
+
+    /// Whether the file says of this key what it does in a menu, if only that it does nothing there.
+    pub(crate) fn menu_binds(&self, vk: u8, map_open: bool) -> bool {
+        ["map", "menu"].into_iter().skip(usize::from(!map_open)).filter_map(|name| self.sections.get(name)).any(|section| section.line(vk).is_some())
+    }
+
+    /// Whether anything of the file is on this key.
+    pub(crate) fn uses_key(&self, vk: u8) -> bool {
+        self.keys.contains(&vk)
     }
 
     /// The key for a word of a section, by the action's name without `INPUT_`, or `weapon:3`, `layer:radio`, `pad:LS_UP`.
@@ -512,10 +551,17 @@ impl Map {
         if let Some(what) = what {
             let mut chain = Vec::new();
             self.chain(section, &mut chain);
-            return chain.iter().flat_map(|section| &section.lines).find(|(_, words)| words.iter().any(|word| word.what == what)).map(|(vk, _)| *vk);
+            return chain.iter().enumerate().flat_map(|(i, section)| section.lines.iter().map(move |line| (i, line)))
+                .find(|(i, (vk, words))| words.iter().any(|word| word.what == what) && chain[..*i].iter().all(|before| before.line(*vk).is_none()))
+                .map(|(_, (vk, _))| *vk);
         }
+        self.keys_of(section, said).first().copied()
+    }
+
+    /// Every key for an action of a section, by its name without `INPUT_`, the one to show first; `MOVE_UD*-1` for that end of an axis.
+    pub(crate) fn keys_of(&self, section: &str, said: &str) -> Vec<u8> {
         let (name, times) = said.split_once('*').map_or((said, 1.0), |(name, times)| (name, number(times).unwrap_or(1.0)));
-        self.keys_doing(section, action_id(name), times).first().copied()
+        self.keys_doing(section, action_id(name), times)
     }
 
     /// The key for each of the pad's inputs in a menu (0: none), in the order of `inputs`.
@@ -532,20 +578,14 @@ impl Map {
 
     /// Which key does `action` now: the front of the layers first.
     pub(crate) fn shown(&self, front: &[&str], place: Place, action: u32) -> Option<u8> {
-        front.iter().copied().chain([place.section()]).find_map(|section| {
-            let layer = section != place.section();
-            let own = self.sections.get(section)?;
-            if !layer {
-                return self.keys_doing(section, action, 1.0).first().copied();
-            }
-            own.lines.iter().find(|(_, words)| {
-                words.iter().any(|word| match &word.what {
-                    What::Action(does, _) => *does == action,
-                    What::Key(alias) => self.native(*alias).any(|does| does == action),
-                    _ => false,
-                })
-            }).map(|(vk, _)| *vk)
-        })
+        self.keys_behind(front, place.section(), action, 1.0).first().copied()
+    }
+
+    /// Which key does `action` in the game's menus now.
+    pub(crate) fn shown_in_menu(&self, front: &[&str], action: u32) -> Option<u8> {
+        // (Only what [`Wants::in_menu`] presses gets to a menu.)
+        self.kinds.get(&action).filter(|kind| kind.menu != 0)?;
+        self.keys_behind(front, "menu", action, 1.0).first().copied()
     }
 }
 
@@ -555,6 +595,8 @@ pub(crate) struct Now {
     pub place: Place,
     /// A menu of the game's, its map, a film: its buttons are pressed and nothing of the world's.
     pub menu: bool,
+    /// The menu is the map.
+    pub map: bool,
     /// One of the game's wheels is up.
     pub wheel: bool,
     /// No firearm in hand.
@@ -596,6 +638,7 @@ struct Kept {
 /// The keys of one player, from one frame to the next.
 #[derive(Default)]
 pub(crate) struct Player {
+    pub activity: Option<&'static str>,
     down: HashMap<u8, u64>,
     /// Down since before the state changed: nothing until let go.
     stale: Vec<u8>,
@@ -616,6 +659,12 @@ fn layer_name(name: &str) -> Option<&'static str> {
 
 fn is_mouse(vk: u8) -> bool {
     matches!(vk, 1 | 2 | 4..=6 | WHEEL_UP | WHEEL_DOWN)
+}
+
+/// Whether a key's line in this section in front takes the key from the game. (The mouse of a layer is the layer's, but for [aim] and [melee],
+/// which are the player's own hands.)
+fn layered(vk: u8, front: Option<&str>) -> bool {
+    is_mouse(vk) && front.is_some_and(|name| !matches!(name, "aim" | "melee"))
 }
 
 impl Player {
@@ -640,7 +689,11 @@ impl Player {
         // (A key of a layer can open another one.)
         for _ in 0..3 {
             let mut names: Vec<&'static str> = layers.iter().rev().copied().collect();
-            if !at.menu {
+            if at.menu {
+                if at.map {
+                    names.push("map");
+                }
+            } else {
                 if at.wheel && !layers.iter().any(|name| name.starts_with("radio")) {
                     names.push("wheel");
                 } else if at.place == Place::Foot && !at.wheel {
@@ -651,6 +704,9 @@ impl Player {
                         names.insert(layers.len(), "aim");
                     }
                 }
+            }
+            if !at.menu && !at.wheel && let Some(activity) = self.activity {
+                names.insert(0, activity);
             }
             chain.clear();
             chain.extend(names.iter().filter_map(|name| map.sections.get(*name)));
@@ -663,9 +719,15 @@ impl Player {
                 }
             };
             self.kept.iter().flat_map(|kept| &kept.words).for_each(|what| if let What::Layer(name) = what { add(name) });
+            // (A button of the mouse that was down before is left alone by [talk]: in a taxi the right one shows the driver's options.)
+            let since = |vk: u8| self.down.get(&vk).copied().unwrap_or(now);
+            let busy = |vk: u8| [1, 2].into_iter().any(|mouse| down(mouse) && since(mouse) < since(vk));
             for &vk in map.keys.iter().filter(|&&vk| down(vk)) {
                 let words = chain.iter().find_map(|section| section.line(vk)).unwrap_or(&[]);
-                words.iter().for_each(|word| if let (When::Held, What::Layer(name)) = (word.when, &word.what) { add(name) });
+                words.iter().for_each(|word| match (word.when, &word.what) {
+                    (When::Held, What::Layer(name)) if name != "talk" || !busy(vk) => add(name),
+                    _ => {}
+                });
             }
             if next == layers {
                 break;
@@ -674,7 +736,8 @@ impl Player {
         }
 
         let mut wants = Wants { front: front.clone(), ..Wants::default() };
-        let in_front = front.len();
+        // (Not every layer has a section in every file.)
+        let sections: Vec<&'static str> = front.iter().copied().filter(|name| map.sections.contains_key(*name)).collect();
         for &vk in &map.keys {
             let is_down = down(vk);
             let pressed = is_down && !self.down.contains_key(&vk);
@@ -687,8 +750,7 @@ impl Player {
             }
             let found = chain.iter().enumerate().find_map(|(i, section)| section.line(vk).map(|words| (i, words)));
             let words = found.map_or(&[][..], |(_, words)| words);
-            // (The mouse of a layer is the layer's, but for [aim] and [melee], which are the player's own hands.)
-            let layered = is_mouse(vk) && found.is_some_and(|(i, _)| i < in_front && !matches!(front[i], "aim" | "melee"));
+            let layered = found.is_some_and(|(i, _)| layered(vk, sections.get(i).copied()));
             if layered {
                 wants.quiet.push(vk);
             }

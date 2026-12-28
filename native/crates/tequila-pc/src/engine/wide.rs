@@ -840,7 +840,7 @@ mod tests {
                 if i == 0 {
                     // (Some of these can only be put in once in a process.)
                     super::super::threads::recording_threads(laid.base);
-                    super::super::install(laid.base).unwrap();
+                    super::super::install(laid.base, &laid.info).unwrap();
                 }
                 let ui = put(laid.base, o).unwrap_or_else(|why| panic!("{w}x{h}: {why}"));
                 super::super::finish(laid.base, &laid.info);

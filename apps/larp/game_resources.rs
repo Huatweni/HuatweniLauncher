@@ -1,4 +1,4 @@
-//! Optional local game identity. No icon files are needed for a source-only build.
+//! The preparation windows have the launcher icon even with a separate local game identity.
 use std::{env, fs, path::PathBuf, process::Command};
 
 pub fn link() {
@@ -8,8 +8,13 @@ pub fn link() {
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
-    let Some(icon) = env::var_os("HUATWENI_GAME_ICON") else { return };
-    let icon = PathBuf::from(icon);
+    // (Also linked into native/apps/game, which has no copy of its own.)
+    let here = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let launcher = ["assets/huatweni.ico", "../../../apps/larp/assets/huatweni.ico"].map(|p| here.join(p))
+        .into_iter().find(|p| p.is_file()).expect("apps/larp/assets/huatweni.ico");
+    println!("cargo:rerun-if-changed={}", launcher.display());
+    let icon = env::var_os("HUATWENI_GAME_ICON").map(PathBuf::from).unwrap_or_else(|| launcher.clone());
+    let launcher = launcher.to_str().expect("UTF-8 launcher path").replace('\\', "/");
     assert!(icon.is_absolute() && icon.is_file(), "HUATWENI_GAME_ICON must name an absolute .ico file");
     println!("cargo:rerun-if-changed={}", icon.display());
     let icon = icon.to_str().expect("UTF-8 icon path").replace('\\', "/");
@@ -21,9 +26,10 @@ pub fn link() {
     fs::write(&rc, format!(r#"
 #pragma code_page(65001)
 101 ICON "{icon}"
+102 ICON "{launcher}"
 1 VERSIONINFO
-FILEVERSION 3,0,1,0
-PRODUCTVERSION 3,0,1,0
+FILEVERSION 3,1,0,0
+PRODUCTVERSION 3,1,0,0
 BEGIN
  BLOCK "StringFileInfo"
  BEGIN
@@ -31,8 +37,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "{title}\0"
    VALUE "ProductName", "{title}\0"
-   VALUE "ProductVersion", "3.0.1\0"
-   VALUE "FileVersion", "3.0.1\0"
+   VALUE "ProductVersion", "3.1.0\0"
+   VALUE "FileVersion", "3.1.0\0"
   END
  END
  BLOCK "VarFileInfo"

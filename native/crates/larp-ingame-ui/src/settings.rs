@@ -1114,15 +1114,15 @@ pub const NATIVE: &[(Tab, &[Section])] = &[
         ("Input delay", &[X("reflex"), A("frame_warp"), A("frame_warp_reach")]),
     ]),
     (Tab::Visuals, &[
-        ("Ray tracing", &[X("ray_tracing"), X("distant_rt_shadows")]),
+        ("Ray tracing", &[X("ray_tracing"), X("distant_rt_shadows"), A("standalone_rtao"), A("path_tracing")]),
         ("Distance and streets", &[X("draw_scale"), X("crowd_density"), X("traffic_density")]),
-        ("Textures and memory", &[X("texture_detail"), A("nvapi_cvv")]),
+        ("Textures and memory", &[X("texture_detail"), X("sharper_textures"), A("nvapi_cvv")]),
         ("Effects", &[
             X("motion_blur"), A("motion_blur_limit"), A("motion_blur_scale"), X("depth_of_field"), X("vignette"), X("aim_vignette"),
             A("dark_edges"), A("darkening_strength"), A("screen_overlay"), X("heat_haze"), X("lens_flare"), X("cutscene_bars"),
         ]),
         ("Weather and water", &[X("weather"), X("rain_fix"), A("water_light")]),
-        ("Brightness", &[X("exposure"), X("gamma"), A("shadow_lift")]),
+        ("Brightness", &[X("exposure"), X("gamma"), X("yellow_filter"), X("color_temperature"), A("shadow_lift")]),
         ("Light without ray tracing", &[
             A("light_estimate"), A("neutral_probe"), A("reflection_estimate"), A("fog_cap"), A("mirror_light"),
         ]),
@@ -1145,20 +1145,21 @@ pub const NATIVE: &[(Tab, &[Section])] = &[
         ]),
         ("On foot", &[X("keys_sprint")]),
         ("Driving and camera", &[X("keys_driving"), X("keys_center"), X("first_person"), X("first_person_fov")]),
-        ("Controller", &[X("keys_prompts"), X("pad_triggers"), X("pad_light"), X("pad_other_light"), X("pad_speaker")]),
+        ("Controller", &[X("keys_prompts"), X("pad_triggers"), X("pad_light"), X("pad_other_light"), X("pad_speaker"), X("pad_first_person")]),
         ("Keys on foot and in fights", &[
             X("keys_ruled"), X("bind_tk_move"), X("bind_tk_sprint"), X("bind_tk_jump"), X("bind_tk_crouch"),
             X("bind_tk_cover"), X("bind_tk_enter"), X("bind_tk_use"), X("bind_tk_pickup"), X("bind_tk_reload"),
-            X("bind_tk_hit"), X("bind_tk_wheel"), X("bind_tk_slots"), X("bind_tk_next"), X("bind_tk_throw"),
+            X("bind_tk_hit"), X("bind_tk_fight"), X("bind_tk_wheel"), X("bind_tk_slots"), X("bind_tk_next"), X("bind_tk_throw"),
             X("bind_tk_detonate"), X("bind_tk_yes"), X("bind_tk_no"), X("bind_tk_focus"), X("bind_tk_behind"),
             X("bind_tk_view"), X("bind_tk_aim"), X("bind_tk_shoot"), X("bind_tk_shoulder"), X("bind_tk_sight"),
             X("bind_tk_zoom"),
         ]),
-        ("Keys in cars and aircraft", &[
+        ("Keys in vehicles", &[
             X("bind_tk_drive"), X("bind_tk_handbrake"), X("bind_tk_horn"), X("bind_tk_lights"), X("bind_tk_boost"),
             X("bind_tk_duck"), X("bind_tk_exit"), X("bind_tk_veh_aim"), X("bind_tk_veh_shoot"), X("bind_tk_radio"),
-            X("bind_tk_station"), X("bind_tk_lean"), X("bind_tk_power"), X("bind_tk_pitch"), X("bind_tk_roll"),
-            X("bind_tk_yaw"),
+            X("bind_tk_car_view"), X("bind_tk_station"), X("bind_tk_radio_station"), X("bind_tk_pedal"), X("bind_tk_bike_brake"),
+            X("bind_tk_lean"), X("bind_tk_power"), X("bind_tk_pitch"), X("bind_tk_roll"),
+            X("bind_tk_yaw"), X("bind_tk_yaw_right"),
         ]),
         ("Keys for phone, map and pages", &[
             X("bind_tk_phone"), X("bind_tk_map"), X("bind_tk_radar"), X("bind_tk_pause"), X("bind_tk_accept"),
@@ -1187,6 +1188,10 @@ pub const NATIVE: &[(Tab, &[Section])] = &[
     (Tab::Interface, &[
         ("Performance counter", &[S(SettingId::PerfHud), X("perf_alerts")]),
         ("Menu", &[S(SettingId::ReduceMotion), S(SettingId::BootHint)]),
+        ("Sound", &[
+            X("audio_device"), X("audio_volume"), X("audio_mute_background"), X("audio_speakers"), A("audio_latency"), A("audio_cores"),
+            A("audio_realtime"), A("dsp_gain"),
+        ]),
         ("Start and screenshots", &[X("skip_intro"), X("skip_start"), X("screenshot_folder")]),
     ]),
 ];

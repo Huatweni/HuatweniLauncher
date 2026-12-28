@@ -118,6 +118,42 @@ pub fn picture(width: usize, scale: f32, collars: [u32; 2], edge: u32, fill: f32
     (height, texels.into_iter().map(packed).collect())
 }
 
+/// Shader counts arrive in batches. Ease towards each count on the painting thread,
+/// never running ahead. New batches and completion must be visible immediately.
+pub fn glide(done: f32, now: std::time::Instant) -> f32 {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(f32, f32, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+    }
+    LAST.with(|last| {
+        let Some((from, target, start)) = last.get() else {
+            last.set(Some((done, done, now)));
+            return done;
+        };
+        let elapsed = now.saturating_duration_since(start).as_secs_f32();
+        let shown = from + (target - from) * (elapsed / 0.18).min(1.0);
+        if done < target || done >= 1.0 {
+            last.set(Some((done, done, now)));
+            return done;
+        }
+        if done > target {
+            last.set(Some((shown, done, now)));
+        }
+        shown.min(done)
+    })
+}
+
+#[test]
+fn the_walk_follows_the_count_and_resets_for_the_next_batch() {
+    let start = std::time::Instant::now();
+    let at = |ms, value| glide(value, start + std::time::Duration::from_millis(ms));
+    assert_eq!(at(0, 0.0), 0.0);
+    assert_eq!(at(1, 0.6), 0.0);
+    assert!((at(91, 0.6) - 0.3).abs() < 0.001);
+    assert_eq!(at(190, 0.6), 0.6);
+    assert_eq!(at(200, 1.0), 1.0);
+    assert_eq!(at(210, 0.1), 0.1);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

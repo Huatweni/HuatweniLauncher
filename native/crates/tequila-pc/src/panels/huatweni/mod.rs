@@ -596,9 +596,13 @@ impl Ours {
             () if tequila_input::paused() => GamePauseState::NativePauseMenu,
             () => GamePauseState::Playing,
         };
+        if matches!(pause, GamePauseState::Playing) && let Some(message) = tequila_input::pressure_note() {
+            self.say(&message, true, Duration::from_secs(4), now);
+        }
         self.shell.set_pause_state(pause, t);
         self.turned(was_open, now);
         let mut new = self.shell.moves();
+        new |= self.shell.set_pressure(tequila_input::pressure_meter());
         self.shell.tick(t, &mut self.host);
         if self.next.is_none_or(|next| now >= next) {
             self.next = Some(now + Self::EVERY);

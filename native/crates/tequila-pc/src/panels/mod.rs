@@ -154,7 +154,7 @@ fn more_figures() {
     if !tequila::others() {
         return tell(Event::Hud);
     }
-    FIGURES.store((FIGURES.load(Relaxed) + 1) % 3, Relaxed);
+    FIGURES.store(overlay::next_size(FIGURES.load(Relaxed)), Relaxed);
     tell(Event::Changed);
 }
 
@@ -165,6 +165,7 @@ pub(crate) fn asked(what: Asked) {
         Asked::Menu if THREAD.get().is_some() => tell(Event::Menu),
         Asked::Figures => more_figures(),
         Asked::FirstPerson => settings::change_first_person(),
+        Asked::FirstPersonSession => settings::first_person_session(),
         Asked::Screenshot => screenshot::take(),
         Asked::Trainer(name) if crate::trainer::action_index(name).is_some() => {
             crate::trainer::action_index(name).into_iter().for_each(|i| notice::brief(&crate::trainer::rows::run(i)));
@@ -528,7 +529,7 @@ impl Panels {
         if !limits {
             self.painted[3] = None;
         }
-        if figures != 2 && !limits {
+        if figures == 0 && !limits {
             self.load = None;
         }
         if figures == 0 && !limits && !rate {
@@ -538,7 +539,7 @@ impl Panels {
             let all = figures == 2;
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
             numbers.shown = render::frames::with_generated();
-            if all || limits {
+            if figures > 0 || limits {
                 self.load.get_or_insert_with(Load::default).fill(&mut numbers, now);
             }
             if let Some(line) = &mut self.rate {

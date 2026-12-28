@@ -598,22 +598,31 @@ pub(crate) fn feed(slots: Option<Slots>) {
     *FED.lock().unwrap_or_else(|e| e.into_inner()) = slots;
 }
 
-/// Which slots an action of the game's listens to by now.
+// A patched mapping may have disappeared from both input lists or become disabled.
+static LISTENING: Mutex<Slots> = Mutex::new(Slots::NONE);
+
 pub(crate) fn bound_slots() -> Slots {
-    let mut slots = Slots::NONE;
     if !KBM_SUBSCRIBED.load(Ordering::Acquire) {
-        return slots;
+        return Slots::NONE;
     }
-    let bound = |slot: usize| SLOT_USES_BUTTON[slot].load(Ordering::Acquire) || SLOT_USES_COMBO[slot].load(Ordering::Acquire);
-    (0..SLOT_COUNT).filter(|&slot| bound(slot)).for_each(|slot| slots.add(slot));
-    slots
+    *LISTENING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn source_slot(source: u32) -> Option<usize> {
+    for base in [BUTTON_SRC_BASE, COMBO_SRC_BASE, BUTTON_SRC_MORE, COMBO_SRC_MORE] {
+        let slot = source.wrapping_sub(base) as usize;
+        if slot < SLOT_COUNT && (button_src(slot) == source || combo_src(slot) == source) {
+            return Some(slot);
+        }
+    }
+    None
 }
 
 /// Reads which actions are active, and on which inputs of the pad. Nothing of the game's is changed.
 ///
 /// # Safety
 /// On the input-update thread, with the control system's lock held.
-unsafe fn read_active(groups: usize, gptr: u64, count: usize, cptr: u64) -> Active {
+unsafe fn read_active(groups: usize, gptr: u64, count: usize, cptr: u64, listening: &mut Slots) -> Active {
     let mut all = Active::default();
     if groups == 0 || groups >= 4096 || !ptr_ok(gptr) || count == 0 || !ptr_ok(cptr) {
         return all;
@@ -629,7 +638,8 @@ unsafe fn read_active(groups: usize, gptr: u64, count: usize, cptr: u64) -> Acti
                 }
                 let rec = blk + 0x10 + j * 0x78;
                 let source = (rec as *const u32).read_unaligned();
-                if !PAD.contains(&source) {
+                let slot = source_slot(source);
+                if slot.is_none() && !PAD.contains(&source) && !(LEFT_X..=RIGHT_Y).contains(&source) {
                     continue;
                 }
                 for (cnt_off, ptr_off) in [(0x0cu64, 0x10u64), (0x1cu64, 0x20u64)] {
@@ -647,7 +657,14 @@ unsafe fn read_active(groups: usize, gptr: u64, count: usize, cptr: u64) -> Acti
                         if usize::from(ctl) >= count || !control_enabled(cptr, count, ctl) {
                             continue;
                         }
-                        let bit = 1u16 << (source - PAD.start);
+                        if (LEFT_X..=RIGHT_Y).contains(&source) {
+                            // On this build the pool controls are identified by their title indices.
+                            if let Some(hash) = crate::pressure::pool_axis(ctl) {
+                                all.add(hash, On::default());
+                            }
+                            continue;
+                        }
+                        let bit = if slot.is_none() { 1u16 << (source - PAD.start) } else { 0 };
                         let mut on = On::default();
                         let set = ((m + 0x10) as *const u64).read_unaligned();
                         let (entries, len) = if ptr_ok(set) {
@@ -662,12 +679,21 @@ unsafe fn read_active(groups: usize, gptr: u64, count: usize, cptr: u64) -> Acti
                                 if a != source && b != source {
                                     continue;
                                 }
+                                if let Some(slot) = slot {
+                                    if slot_for_hash(control_hash(cptr, usize::from(ctl))) == Some(slot) {
+                                        listening.add(slot);
+                                    }
+                                    break;
+                                }
                                 if PAD.contains(&a) && PAD.contains(&b) && a != b {
                                     on.chord = 1 << (a - PAD.start) | 1 << (b - PAD.start);
                                 } else {
                                     on.single |= bit;
                                 }
                             }
+                        }
+                        if slot.is_some() {
+                            continue;
                         }
                         if on == On::default() {
                             on.single = bit;
@@ -939,13 +965,6 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             let mut st = engine_state();
             let changed = update_control_indices(base as u64, &mut st, layout_seat);
             let scan = scan_minigame_active(base as u64, &st.minigame_ctls, &st.camera_look_ctls);
-            if in_world && crate::launcher_keys::truekeys_active() {
-                let hdr = (base + SOURCES_CAP) as *const u8;
-                let groups = (hdr.cast::<u32>().read_unaligned() & 0x0fff_ffff) as usize;
-                let (count, cptr) = controls_header(base as u64).unwrap_or_default();
-                let now = read_active(groups, hdr.add(8).cast::<u64>().read_unaligned(), count, cptr);
-                *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(now);
-            }
             let (context, matched_ctl) = scan.stick;
             let previous = trigger_context();
             let triggers = scan.triggers(on_foot_in_world, paused || crate::held_out(), previous);
@@ -1004,6 +1023,15 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             if patch_native {
                 sync_created_mappings(base, &st);
             }
+            let mut listening = Slots::NONE;
+            if in_world && crate::launcher_keys::truekeys_active() {
+                let hdr = (base + SOURCES_CAP) as *const u8;
+                let groups = (hdr.cast::<u32>().read_unaligned() & 0x0fff_ffff) as usize;
+                let (count, cptr) = controls_header(base as u64).unwrap_or_default();
+                let now = read_active(groups, hdr.add(8).cast::<u64>().read_unaligned(), count, cptr, &mut listening);
+                *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(now);
+            }
+            *LISTENING.lock().unwrap_or_else(|e| e.into_inner()) = listening;
             drop(st);
             unlock(base + SYSTEM_LOCK);
         }
@@ -1085,6 +1113,14 @@ unsafe fn control_enabled(cptr: u64, count: usize, ctl: u16) -> bool {
     (flags & CONTROL_ENABLED_BIT) != 0
 }
 
+// Read the hashes only under the input system lock. Prompt lookups on other
+// threads need neither a pointer into the title nor a second engine lock.
+static CONTROL_HASHES: std::sync::RwLock<Vec<u32>> = std::sync::RwLock::new(Vec::new());
+
+pub(crate) fn hash_of_control(ctl: u16) -> Option<u32> {
+    CONTROL_HASHES.read().unwrap_or_else(|e| e.into_inner()).get(usize::from(ctl)).copied()
+}
+
 /// Slot and layout membership is constant while the control table and context
 /// stay the same. Only mapping activation needs to be polled after that.
 unsafe fn update_control_indices(base: u64, st: &mut EngineState, seat: Option<Seat>) -> bool {
@@ -1102,8 +1138,10 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState, seat: Option<S
     st.minigame_ctls.clear();
     st.camera_look_ctls.clear();
     st.jump_ctl = None;
+    let mut hashes = Vec::with_capacity(count);
     for i in 0..count {
         let h = unsafe { control_hash(cptr, i) };
+        hashes.push(h);
         if h == HASH_JUMP {
             st.jump_ctl = u16::try_from(i).ok();
         }
@@ -1125,6 +1163,7 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState, seat: Option<S
             st.camera_look_ctls.push(idx);
         }
     }
+    *CONTROL_HASHES.write().unwrap_or_else(|e| e.into_inner()) = hashes;
     true
 }
 
@@ -1581,16 +1620,16 @@ unsafe fn mirror_active_listing(
     orig_entries: &[(u32, u32, u32)],
     new_src: u32,
 ) {
-    let Some(kval) = (unsafe { record_value(find_insert, base, new_src) }) else {
-        return;
-    };
     for &(pad_src, _, _) in orig_entries {
         if !(0x3000..=0x3013).contains(&pad_src) {
             continue;
         }
-        let Some(pval) = (unsafe { record_value(find_insert, base, pad_src) }) else {
+        if unsafe { record_value(find_insert, base, pad_src) }.is_none() {
             continue;
-        };
+        }
+        // Inserting a record can relocate the table. Resolve both after insertion.
+        let Some(kval) = (unsafe { record_value(find_insert, base, new_src) }) else { return };
+        let Some(pval) = (unsafe { record_value(find_insert, base, pad_src) }) else { continue };
         for which in 0..2u64 {
             let p_list = pval + which * 0x10;
             let k_list = kval + which * 0x10;
@@ -1635,9 +1674,6 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState, count: usize, cptr: u6
         if !ptr_ok(cur_set) {
             continue;
         }
-        if st.patched.get(&m) == Some(&cur_set) {
-            continue;
-        }
 
         let cap = unsafe { (cur_set as *const u32).read_unaligned() } as usize;
         let cnt = unsafe { ((cur_set + 4) as *const u32).read_unaligned() } as usize;
@@ -1661,6 +1697,9 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState, count: usize, cptr: u6
             CLASS_PLAIN => {
                 let bsrc = button_src(slot);
                 if entries.iter().any(|e| e.0 == bsrc || e.1 == bsrc) {
+                    if active {
+                        unsafe { mirror_active_listing(find_insert, append, base, m, &entries, bsrc) };
+                    }
                     st.patched.insert(m, cur_set);
                     SLOT_USES_BUTTON[slot].store(true, Ordering::Release);
                     continue;
@@ -1730,6 +1769,9 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState, count: usize, cptr: u6
             CLASS_STEPS => {
                 let csrc = combo_src(slot);
                 if entries.iter().any(|e| e.1 == csrc) {
+                    if active {
+                        unsafe { mirror_active_listing(find_insert, append, base, m, &entries, csrc) };
+                    }
                     st.patched.insert(m, cur_set);
                     SLOT_USES_COMBO[slot].store(true, Ordering::Release);
                     continue;
@@ -2003,7 +2045,8 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
     // there, they do not cycle. So they press the wheel's notches' HUD actions.
     let radial_click = |vk: u8| radial && !unlocked && vk_down(vk);
     let fed = *FED.lock().unwrap_or_else(|e| e.into_inner());
-    let down = |slot: usize| fed.is_some_and(|fed| in_world && !unlocked && fed.has(slot) && (slot != SLOT_VEHICLE_AIM || vehicle_aim_allowed));
+    let listening = bound_slots();
+    let down = |slot: usize| fed.is_some_and(|fed| in_world && listening.has(slot) && fed.has(slot) && (slot != SLOT_VEHICLE_AIM || vehicle_aim_allowed));
     let desired: [bool; OWN_SLOTS] = if fed.is_some() { std::array::from_fn(down) } else { [
         wheel_dir == Some(WheelDir::Down) && !radial, // SLOT_WHEEL_NEXT_FOOT
         wheel_dir == Some(WheelDir::Up) && !radial,   // SLOT_WHEEL_PREV_FOOT
@@ -2028,6 +2071,9 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
             let mut state = f32::from_bits(SLOT_BTN_STATE[slot].load(Ordering::Relaxed));
             if state != value {
                 let flags: u32 = if down { 7 } else { 0xb };
+                if crate::launcher_keys::tell_all() {
+                    tracing::info!(slot, down, source = button_src(slot), "native keys: button");
+                }
                 set(base + KBM_DEVICE, &mut state, button_src(slot), &flags, value);
                 SLOT_BTN_STATE[slot].store(value.to_bits(), Ordering::Relaxed);
             }
@@ -2036,6 +2082,9 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
             let mut state = f32::from_bits(SLOT_COMBO_STATE[slot].load(Ordering::Relaxed));
             if state != value {
                 let flags: u32 = 3;
+                if crate::launcher_keys::tell_all() {
+                    tracing::info!(slot, down, source = combo_src(slot), "native keys: combo");
+                }
                 set(base + KBM_DEVICE, &mut state, combo_src(slot), &flags, value * COMBO_VALUE);
                 SLOT_COMBO_STATE[slot].store(value.to_bits(), Ordering::Relaxed);
             }
@@ -2046,6 +2095,45 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_live_listener_with_the_current_source_receives_a_key() {
+        #[repr(align(8))]
+        struct Aligned<T>(T);
+        let mut control = Aligned([0u8; CONTROL_SIZE]);
+        control.0[0x128..0x12c].copy_from_slice(&HASH_DIVE.to_le_bytes());
+        let mut mapping = Aligned([0u8; 0x60]);
+        let list = [mapping.0.as_ptr() as u64];
+        let mut group = Aligned([0u8; 0x790]);
+        group.0[1..16].fill(0xff);
+        let source = button_src(SLOT_DIVE);
+        group.0[0x10..0x14].copy_from_slice(&source.to_le_bytes());
+        group.0[0x1c..0x20].copy_from_slice(&1u32.to_le_bytes());
+        group.0[0x20..0x28].copy_from_slice(&(list.as_ptr() as u64).to_le_bytes());
+        for (active, enabled, current) in [(true, true, true), (true, false, true), (false, true, true), (true, true, false)] {
+            let entries = [if current { source } else { LEFT_TRIGGER }, NO_SOURCE, 0];
+            let set = [1u64 | (1 << 32), entries.as_ptr() as u64];
+            mapping.0[0x10..0x18].copy_from_slice(&(set.as_ptr() as u64).to_le_bytes());
+            mapping.0[0x41] = u8::from(active);
+            control.0[CONTROL_FLAGS_OFFSET as usize] = if enabled { CONTROL_ENABLED_BIT } else { 0 };
+            let mut slots = Slots::NONE;
+            // SAFETY: all pointers in the one-record table above live through this call.
+            unsafe { read_active(1, group.0.as_ptr() as u64, 1, control.0.as_ptr() as u64, &mut slots) };
+            assert_eq!(slots.has(SLOT_DIVE), active && enabled && current);
+        }
+    }
+
+    #[test]
+    fn launcher_sources_are_unique_and_recover_the_full_slot_number() {
+        let mut sources = std::collections::HashSet::new();
+        for slot in 0..SLOT_COUNT {
+            for source in [button_src(slot), combo_src(slot)] {
+                assert!(sources.insert(source));
+                assert_eq!(source_slot(source), Some(slot));
+            }
+        }
+        assert_eq!(source_slot(LEFT_TRIGGER), None);
+    }
 
     #[test]
     fn layout_scan_uses_active_single_pad_inputs_and_prefers_the_original_button() {

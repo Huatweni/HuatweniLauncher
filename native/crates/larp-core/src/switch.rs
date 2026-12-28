@@ -17,6 +17,27 @@ pub fn on(name: &str) -> bool {
     value_on(name, std::env::var_os(name).as_deref())
 }
 
+/// What the switch `name` was asked to be: `None` when unset, empty or, with
+/// a warning, no switch word. For a switch that is on by itself.
+pub fn asked(name: &str) -> Option<bool> {
+    asked_in(name, std::env::var_os(name).as_deref())
+}
+
+fn asked_in(name: &str, value: Option<&OsStr>) -> Option<bool> {
+    if value.is_some_and(|v| v.to_string_lossy().trim().is_empty()) {
+        return None;
+    }
+    match said(value) {
+        Said::Unset => None,
+        Said::Off => Some(false),
+        Said::On => Some(true),
+        Said::Unknown(value) => {
+            tracing::warn!("{name}: {value:?} is not a switch word, its default is kept; use 1 or 0");
+            None
+        }
+    }
+}
+
 /// Read a switch from a value already read, as [`on`] does; `name` is only
 /// for the warning.
 fn value_on(name: &str, value: Option<&OsStr>) -> bool {
@@ -78,7 +99,7 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, said, value_on, word_in};
+    use super::{Said, asked_in, said, value_on, word_in};
     use std::ffi::OsStr;
 
     fn said_str(value: &str) -> Said<'_> {
@@ -129,6 +150,13 @@ mod tests {
         assert!(!on(Some("")), "empty");
         assert!(on(Some("1")), "\"1\"");
         assert!(on(Some("garbage")), "an unknown word reads as on");
+    }
+
+    #[test]
+    fn asked_keeps_the_default_for_anything_that_is_no_switch_word() {
+        let asked = |value: Option<&str>| asked_in("LARP_TEST", value.map(OsStr::new));
+        assert_eq!([None, Some(""), Some(" "), Some("garbage")].map(asked), [None; 4]);
+        assert_eq!([Some("0"), Some("off "), Some("1")].map(asked), [Some(false), Some(false), Some(true)]);
     }
 
     const WORDS: &[&str] = &["fast", "title", "free"];

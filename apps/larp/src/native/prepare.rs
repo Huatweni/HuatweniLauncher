@@ -51,6 +51,17 @@ const LOOK: Duration = Duration::from_millis(200);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const IDLE_PRIORITY_CLASS: u32 = 0x40;
 
+/// Whether `LARP_STEADY_INDIRECT_LIGHT` asks for the pack's own indirect-light shader (`0` or `off`),
+/// matching `tequila_pc::render::renewed::light_stays`.
+fn steady_light_key() -> &'static str {
+    let off = std::env::var("LARP_STEADY_INDIRECT_LIGHT")
+        .is_ok_and(|v| {
+            let s = v.trim();
+            s == "0" || s.eq_ignore_ascii_case("off")
+        });
+    if off { "steady=0" } else { "steady=1" }
+}
+
 /// What the pipelines are made for.
 fn name(card: &str, folder: &Path) -> String {
     let file = |name: &str| {
@@ -58,7 +69,7 @@ fn name(card: &str, folder: &Path) -> String {
         let time = is.as_ref().and_then(|m| m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
         format!("{} {time}", is.map_or(0, |m| m.len()))
     };
-    let of = [card, &folder.to_string_lossy(), &file("render.pack"), &file("render.pipelines"), &file("D3D12/D3D12Core.dll")].join("\n");
+    let of = [card, &folder.to_string_lossy(), &file("render.pack"), &file("render.pipelines"), &file("D3D12/D3D12Core.dll"), steady_light_key()].join("\n");
     blake3::hash(of.as_bytes()).to_hex().to_string()
 }
 
@@ -233,7 +244,7 @@ struct Far {
     made: u32,
     work: u32,
     done: u32,
-    /// What comes first there: its work, and how many of it are left.
+    /// Work required before play and how many of those pipelines are still missing.
     early: u32,
     first: u32,
 }
@@ -248,12 +259,15 @@ impl Far {
 /// The page as `native/`'s `render/prepare.rs` has it: both have to be the same.
 #[repr(C)]
 struct Sheet {
+    /// [`Far`], in its order.
     far: [AtomicU32; 7],
     stop: AtomicU32,
     whole: AtomicU32,
     /// The names of the driver's files, which the game's program asks for itself.
     len: AtomicU32,
-    text: [AtomicU8; 16 << 10],
+    text: [AtomicU8; (16 << 10) - 4],
+    /// What of [`Far::early`] is done. Only the program itself asks for it: `done` says it here while that is what counts.
+    early_done: AtomicU32,
 }
 
 /// Where the program looks for the page's handle and that of the process that started it.
@@ -358,6 +372,18 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_page_matches_the_native_compiler() {
+        use std::mem::offset_of;
+
+        assert_eq!(offset_of!(Sheet, far), 0);
+        assert_eq!(offset_of!(Sheet, stop), 28);
+        assert_eq!(offset_of!(Sheet, whole), 32);
+        assert_eq!(offset_of!(Sheet, len), 36);
+        assert_eq!(offset_of!(Sheet, text), 40);
+        assert_eq!(size_of::<Sheet>(), 40 + (16 << 10));
+    }
+
+    #[test]
     fn a_job_comes_through_the_command_line() {
         for log in [None, Some(PathBuf::from("C:/logs/a b.log"))] {
             let job = Job { log, ..job(Path::new("C:/games")) };
@@ -404,7 +430,7 @@ mod tests {
         // SAFETY: the handle this process inherited, and a view of all of it.
         let sheet = unsafe { &*MapViewOfFile(handle as HANDLE, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size_of::<Sheet>()).Value.cast::<Sheet>() };
         for made in 0..=4 {
-            [100, 4, made, 40, made * 10, 20, 2 - (made / 2).min(2)].iter().zip(&sheet.far).for_each(|(n, to)| to.store(*n, Ordering::Release));
+            [100, 4, made, 40, made * 10, 20, 2u32.saturating_sub(made)].iter().zip(&sheet.far).for_each(|(n, to)| to.store(*n, Ordering::Release));
             std::thread::sleep(Duration::from_millis(500));
             if sheet.stop.load(Ordering::Acquire) != 0 {
                 return;
@@ -448,8 +474,10 @@ mod tests {
             body.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).map(str::to_owned).collect::<Vec<_>>()
         };
         assert_eq!(page(there), page(include_str!("prepare.rs")));
-        let order = |text: &str| text.split_once("Far { looked, missing, made, work, done, early, first }").is_some();
-        assert!(order(there) && order(include_str!("prepare.rs")));
+        // (The program itself has one number more of its own, which lies behind the text.)
+        assert!(there.contains("Far { looked, missing, made, work, done, early, early_done, first }"));
+        assert!(include_str!("prepare.rs").contains("Far { looked, missing, made, work, done, early, first }"));
+        assert!(there.contains("self.far.iter().zip([looked, missing, made, work, done, early, first])"));
     }
 
     #[test]
