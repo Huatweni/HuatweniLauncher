@@ -422,54 +422,6 @@ fn game_volume_drag_and_navigation_stop_at_the_ends() -> Result<()> {
 }
 
 #[test]
-fn native_controls_reflect_installation_and_keep_delete_separate() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    let mut a = app(root)?;
-    a.hw.vendor = Some(0x10de);
-    a.hw.gpu = Some("NVIDIA GeForce RTX 3080".into());
-    a.goto(Page::Expert);
-    let Some(m) = updater::native::manifest() else { return Ok(()) };
-    frame(&mut a)?;
-    assert!(a.hits.iter().any(|h| h.node == INSTALL_NATIVE));
-    fs::create_dir_all(root.join("bin"))?;
-    fs::File::create(root.join("bin/huatweni-native.exe"))?.set_len(m.size as u64)?;
-    assert!(!a.native_buttons().iter().any(|b| b.0 == PREP_NATIVE));
-    fs::write(root.join("bin/huatweni-native.json"), serde_json::to_vec(&m)?)?;
-    fs::create_dir_all(root.join("data/native"))?;
-    fs::write(root.join("data/native/render.pack"), b"fixture")?;
-    frame(&mut a)?;
-    for id in INSTALL_NATIVE..=CLEAR_NATIVE {
-        assert!(a.hits.iter().any(|h| h.node == id), "missing button {id}");
-    }
-    click(&mut a, REMOVE_NATIVE)?;
-    assert_eq!(a.native_confirm, Some(REMOVE_NATIVE));
-    click(&mut a, CLEAR_NATIVE)?;
-    assert_eq!(a.native_confirm, Some(CLEAR_NATIVE));
-    assert!(a.task.is_none());
-    Ok(())
-}
-
-#[test]
-fn native_renderer_requires_local_helper_and_rtx() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut a = app(dir.path())?;
-    let i = key("native_renderer");
-    a.hw.vendor = Some(0x10de);
-    a.hw.gpu = Some("NVIDIA GeForce RTX 3080".into());
-    assert_eq!(a.visible(i), updater::native::manifest().is_some());
-    fs::create_dir_all(dir.path().join("bin"))?;
-    fs::write(dir.path().join("bin/huatweni-native.exe"), b"fixture")?;
-    assert!(a.visible(i));
-    a.hw.vendor = Some(0x1002);
-    a.hw.gpu = Some("AMD Radeon".into());
-    assert!(!a.visible(i));
-    a.cfg.ui.native_renderer = true;
-    assert!(a.visible(i), "must be able to turn it off");
-    Ok(())
-}
-
-#[test]
 fn graphics_core_groups_upscalers_and_frame_generation() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
@@ -501,7 +453,7 @@ fn graphics_core_groups_upscalers_and_frame_generation() -> Result<()> {
         .into_iter()
         .map(|(_, label)| label)
         .collect();
-    assert_eq!(multipliers, ["Off", "2×", "3×", "4×", "5×", "6×"]);
+    assert_eq!(multipliers, ["Off", "2×", "3×", "4×"]);
     assert_eq!(section_keys(&a, Section::RayReconstruction), ["rr_mode", "rr_preset"]);
     assert_eq!(section_keys(&a, Section::InputDelay), ["reflex", "frame_warp"]);
     a.activate(row_id("frame_generator"), 1, None)?;
@@ -511,7 +463,7 @@ fn graphics_core_groups_upscalers_and_frame_generation() -> Result<()> {
     let g = saved(&a)?.graphics;
     assert_eq!(
         (g.frame_generator.as_str(), g.rr_mode.as_str(), g.reflex.as_str()),
-        ("skodar", "perf", "boost")
+        ("xess", "perf", "boost")
     );
     a.save_now("DLSS", |c| {
         c.graphics.upscaler = "dlss".into();
@@ -840,7 +792,7 @@ fn rc1_graphics_rows_use_native_labels_and_choices() {
     }
     assert_eq!(
         ROWS[key("streamline")].choices(),
-        [("off", "NVIDIA NGX"), ("on", "NVIDIA Streamline")]
+        [("auto", "Auto"), ("off", "NVIDIA NGX"), ("on", "NVIDIA Streamline")]
     );
     assert_eq!(
         ROWS[key("dlss_preset")].choices(),
@@ -1204,9 +1156,7 @@ fn crash_page_decodes_device_removed_with_hashes() -> Result<()> {
     assert_eq!(
         fixes.iter().map(Fix::label).collect::<Vec<_>>(),
         [
-            "Fix NVIDIA Shader Heap",
             "Skip Faulting Shader(s)",
-            "Switch to x86-64-v3",
             "Clear Shader Cache",
             "Restore Last Working Settings",
             "Create Bug Report Zip",
@@ -1214,21 +1164,20 @@ fn crash_page_decodes_device_removed_with_hashes() -> Result<()> {
         ]
     );
     assert!(fixes[0].recommended(&diag) && fixes[1].recommended(&diag));
-    assert!(!fixes[2].recommended(&diag));
     frame(&mut a)?;
     for i in 0..fixes.len() as u32 {
         assert!(!parts(&a, CRASH + i).is_empty());
     }
-    click(&mut a, CRASH + 1)?;
+    click(&mut a, CRASH)?;
     assert!(a.message.contains("2 shader pipeline"), "{}", a.message);
     frame(&mut a)?;
-    click(&mut a, CRASH + 6)?;
+    click(&mut a, CRASH + 4)?;
     assert_eq!(a.page, Page::Home);
     Ok(())
 }
 
 #[test]
-fn crash_page_offers_v3_for_illegal_instruction() -> Result<()> {
+fn crash_page_handles_illegal_instruction() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
     let (code, _) = launch(&mut a);
@@ -1237,14 +1186,9 @@ fn crash_page_offers_v3_for_illegal_instruction() -> Result<()> {
     *code.lock().unwrap() = Some(exit);
     poll_now(&mut a)?;
     assert_eq!(a.page, Page::Crash);
-    let diag = a.crash.clone().unwrap();
     let fixes = a.crash_fixes();
     assert!(!fixes.iter().any(|f| matches!(f, Fix::Skip(_))));
-    let v3 = fixes.iter().position(|f| *f == Fix::V3).unwrap();
-    assert!(fixes[v3].recommended(&diag) && !fixes[0].recommended(&diag));
     frame(&mut a)?;
-    click(&mut a, CRASH + v3 as u32)?;
-    assert!(a.message.contains("x86-64-v3"));
     a.input(Input::Key(27))?;
     assert_eq!(a.page, Page::Home);
     Ok(())
@@ -1534,19 +1478,13 @@ fn coalesced_edits_write_one_snapshot_and_undo_restores_it() -> Result<()> {
 }
 
 #[test]
-fn probe_failure_and_steam_consent_never_block_play() -> Result<()> {
+fn steam_consent_never_block_play() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = fixture(d.path(), None, d.path().join("art"))?;
-    a.probe = Some(std::thread::spawn(|| bail!("Driver unavailable")));
     assert!(!a.busy());
     a.first_steam = false;
     a.goto(Page::Setup(4));
     assert_eq!(a.activate(PLAY, 1, None)?, Action::Play);
-    while !a.probe.as_ref().unwrap().is_finished() {
-        std::thread::yield_now()
-    }
-    a.poll()?;
-    assert!(a.heap_status.contains("Driver unavailable"));
     assert!(!a.close_steam);
     a.activate(CONSENT, 1, None)?;
     assert!(a.close_steam);

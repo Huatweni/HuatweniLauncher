@@ -8,6 +8,7 @@ use std::{
 };
 pub mod store;
 pub mod mods;
+pub mod city_mods;
 pub mod bench;
 pub mod runtimes;
 pub mod sysinfo;

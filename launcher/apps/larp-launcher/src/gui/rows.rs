@@ -80,7 +80,7 @@ impl Section {
 /// An engine option with no place here goes to the Expert page by its kind.
 pub(crate) const LAYOUT: &[(Page, Section, &[&str])] = &[
     (Page::Upscaling, Section::Upscaling, &["upscaler", "upscaler_mode", "dlss_preset", "scaling_mode", "taa"]),
-    (Page::Upscaling, Section::RayReconstruction, &["rr_mode", "rr_raw", "rr_preset"]),
+    (Page::Upscaling, Section::RayReconstruction, &["rr_mode", "rr_preset"]),
     (Page::Upscaling, Section::Sharpness, &["sharpening", "sharpen_mode", "upscaler_stabilise", "texture_bias"]),
     (
         Page::Upscaling,
@@ -88,7 +88,7 @@ pub(crate) const LAYOUT: &[(Page, Section, &[&str])] = &[
         &["frame_generation", "frame_generator", "streamline", "fg_camera", "xess_fg", "mfg_unlocker", "fg_hudless"],
     ),
     (Page::Upscaling, Section::InputDelay, &["reflex", "frame_warp"]),
-    (Page::Graphics, Section::RayTracing, &["rt_ultra", "rt_gi_ultra"]),
+    (Page::Graphics, Section::RayTracing, &["rt_ultra", "rt_gi_ultra", "shadow_fix"]),
     (Page::Graphics, Section::Distance, &["view_distance", "extras", "plant_distance", "plant_models", "grass_distance", "object_alone", "shadow_reach", "crowd_density", "traffic_density"]),
     (
         Page::Graphics,
@@ -169,7 +169,7 @@ pub(crate) const LAYOUT: &[(Page, Section, &[&str])] = &[
     (
         Page::Expert,
         Section::Engine,
-        &["native_renderer", "prewarm_tier", "shader_replace", "ui_half", "tree_tessellation_enabled", "async_compute_enabled", "transfer_queues_enabled"],
+        &["prewarm_tier", "shader_replace", "ui_half", "tree_tessellation_enabled", "async_compute_enabled", "transfer_queues_enabled"],
     ),
     (Page::Expert, Section::Quality, &[]),
     (Page::Expert, Section::Shadows, &[]),
@@ -490,7 +490,6 @@ pub(crate) const ROWS: &[Row] = &[
             ("dlss-rr", "DLSS RR"),
             ("fsr", "AMD FSR"),
             ("xess", "Intel XeSS"),
-            ("dittosr", "DittoSR"),
         ]),
         get: |c| c.graphics.upscaler.clone(),
         set: |c, v| c.graphics.upscaler = v.into(),
@@ -517,9 +516,6 @@ pub(crate) const ROWS: &[Row] = &[
         kind: Kind::Choice(&[
             ("off", "Off"),
             ("dlss", "NVIDIA DLSS"),
-            ("skodar", "Skodar"),
-            ("mvfg", "MVFG"),
-            ("ditto", "Ditto"),
             ("xess", "Intel XeSS"),
             ("fsr", "AMD FSR"),
         ]),
@@ -535,8 +531,6 @@ pub(crate) const ROWS: &[Row] = &[
             ("2x", "2×"),
             ("3x", "3×"),
             ("4x", "4×"),
-            ("5x", "5×"),
-            ("6x", "6×"),
         ]),
         get: |c| c.graphics.frame_generation.clone(),
         set: |c, v| c.graphics.frame_generation = v.into(),
@@ -544,15 +538,15 @@ pub(crate) const ROWS: &[Row] = &[
     Row {
         key: "streamline",
         title: "NVIDIA DLSS backend",
-        help: "Choose Streamline or NGX for DLSS frame generation on the next launch. Skodar can override this choice.",
-        kind: Kind::Choice(&[("off", "NVIDIA NGX"), ("on", "NVIDIA Streamline")]),
+        help: "Choose Streamline or NGX for DLSS frame generation on the next launch.",
+        kind: Kind::Choice(&[("auto", "Auto"), ("off", "NVIDIA NGX"), ("on", "NVIDIA Streamline")]),
         get: |c| c.graphics.streamline.clone(),
         set: |c, v| c.graphics.streamline = v.into(),
     },
     Row {
         key: "fg_camera",
         title: "Frame Gen camera",
-        help: "Classic DLSS Streamline uses real camera movement. Try Projection to rely on motion vectors alone if generated frames look wrong. Restart to apply.",
+        help: "DLSS Streamline uses real camera movement. Try Projection to rely on motion vectors alone if generated frames look wrong. Restart to apply.",
         kind: Kind::Choice(&[("real", "Real"), ("projection", "Projection")]),
         get: |c| ov_get(c, "LARP_FG_CAMERA", "real"),
         set: |c, v| ov_set(c, "LARP_FG_CAMERA", "real", v),
@@ -568,18 +562,10 @@ pub(crate) const ROWS: &[Row] = &[
     Row {
         key: "mfg_unlocker",
         title: "MFG Unlocker",
-        help: "Lets RTX 20, 30 and 40 cards use 3× and higher. Auto keeps it off with Skodar and Frame Warp.",
+        help: "Lets RTX 20, 30 and 40 cards use 3× and higher.",
         kind: Kind::Choice(AUTO_ON_OFF),
         get: |c| c.graphics.mfg_unlocker.clone(),
         set: |c, v| c.graphics.mfg_unlocker = v.into(),
-    },
-    Row {
-        key: "rr_raw",
-        title: "Beer RR (crisp reflections)",
-        help: "Experimental. Sharper reflections from a separate engine. Turns on DLSS RR and Crisp ray tracing. The first start compiles its own shaders.",
-        kind: Kind::Toggle,
-        get: |c| flag(c.graphics.beer_rr()),
-        set: |c, v| c.graphics.set_beer_rr(on(v)),
     },
     Row {
         key: "rr_mode",
@@ -821,13 +807,12 @@ pub(crate) const ROWS: &[Row] = &[
     Row {
         key: "movies",
         title: "Startup movies",
-        help: "Skip intro keeps in-game TVs working. Disable all also turns off TVs in the world.",
+        help: "Skip the opening movies and keep videos in the game.",
         kind: Kind::Choice(&[
-            ("intro", "Skip intro (keeps TVs)"),
+            ("intro", "Skip intro"),
             ("all", "Play all"),
-            ("off", "Disable all (breaks TVs)"),
         ]),
-        get: |c| c.graphics.movies.clone(),
+        get: |c| if c.graphics.movies == "intro" { "intro" } else { "all" }.into(),
         set: |c, v| {
             c.graphics.movies = v.into();
             // The old switch for the same thing must not win over this one.
@@ -891,6 +876,14 @@ pub(crate) const ROWS: &[Row] = &[
         ]),
         get: |c| c.graphics.rt_ultra.clone(),
         set: |c, v| c.graphics.rt_ultra = v.into(),
+    },
+    Row {
+        key: "shadow_fix",
+        title: "Sharp sun and night shadows",
+        help: "Keep sun and night shadows sharp as you move. Restart the game to apply.",
+        kind: Kind::Toggle,
+        get: |c| flag(ov_get(c, "LARP_SHADOW_FIX", "0") == "1"),
+        set: |c, v| ov_set(c, "LARP_SHADOW_FIX", "0", if on(v) { "1" } else { "0" }),
     },
     Row {
         key: "rt_gi_ultra",
@@ -1056,9 +1049,9 @@ pub(crate) const ROWS: &[Row] = &[
     Row {
         key: "hdr_tonemap",
         title: "HDR tone mapping",
-        help: "RenoDRT keeps highlight color; Game uses the original curve.",
-        kind: Kind::Choice(&[("renodrt", "RenoDRT"), ("game", "Game"), ("off", "Off"), ("aces", "ACES"), ("dice", "DICE"), ("reinhard", "Reinhard"), ("renodx", "RenoDX"), ("psychov", "PsychoV")]),
-        get: |c| c.display.hdr_tonemap.clone(),
+        help: "Choose HDR10 or RenoDX for your HDR display.",
+        kind: Kind::Choice(&[("hdr10", "HDR10"), ("renodx", "RenoDX")]),
+        get: |c| if c.display.hdr_tonemap == "renodx" { "renodx" } else { "hdr10" }.into(),
         set: |c, v| c.display.hdr_tonemap = v.into(),
     },
     Row {
@@ -1383,14 +1376,6 @@ pub(crate) const ROWS: &[Row] = &[
         kind: Kind::Choice(larp_settings::theme::CHOICES),
         get: |c| c.ui.ui_theme.clone(),
         set: |c, v| c.ui.ui_theme = v.into(),
-    },
-    Row {
-        key: "native_renderer",
-        title: "Native PC renderer (experimental)",
-        help: "RTX only. First start takes several minutes (about 7 on a fast PC, longer on others). The rest finishes in the background after you close the game. May stutter or fail on 8 GB cards. Falls back to Classic.",
-        kind: Kind::Toggle,
-        get: |c| flag(c.ui.native_renderer),
-        set: |c, v| c.ui.native_renderer = on(v),
     },
     Row {
         key: "skip_splash",

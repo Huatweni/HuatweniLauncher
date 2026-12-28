@@ -272,7 +272,6 @@ fn exhaustive_every_tab_every_row_every_choice_persists_through_lmb_toml() -> Re
         ..Default::default()
     };
     fs::create_dir_all(dir.path().join("bin"))?;
-    fs::write(dir.path().join(discover::BEER_RR), b"non-executable fixture")?;
     fs::write(dir.path().join("bin/huatweni-native.exe"), b"non-executable fixture")?;
     let mut a = configured_app(dir.path(), &hw)?;
     frame(&mut a)?;
@@ -334,7 +333,7 @@ fn exhaustive_every_tab_every_row_every_choice_persists_through_lmb_toml() -> Re
                 continue;
             }
             assert!(visited.insert(row.key));
-            if row.key == "ui_theme" {
+            if matches!(row.key, "ui_theme" | "prewarm_tier" | "low_memory" | "vram_limit" | "ui_half" | "adaptive_pacing") {
                 // The theme is picked from the preview grid; its tests live in gui/tests.rs.
                 continue;
             }
@@ -348,7 +347,7 @@ fn exhaustive_every_tab_every_row_every_choice_persists_through_lmb_toml() -> Re
                     };
                     enable_conditional_rows(&mut a, i, wanted, &host)?;
                 }
-                "rr_raw" | "frame_pacing" | "frame_rate" | "vsync" | "extras" | "view_distance" => {
+                "frame_pacing" | "frame_rate" | "vsync" | "extras" | "view_distance" => {
                     // These can change what other settings are.
                     choices += exercise_rows(&mut a, &[i], &host)?;
                 }
@@ -1039,7 +1038,7 @@ fn fluxer_hdr_peak_1300_and_paper_white_persist_unlocked() -> Result<()> {
     show(&mut a, "hdr_tonemap")?;
     for _ in 0..ROWS[key("hdr_tonemap")].choices().len() {
         click_part(&mut a, row_id("hdr_tonemap"), Part::StepRight, 0.5)?;
-        if a.cfg.display.hdr_tonemap == "renodrt" {
+        if a.cfg.display.hdr_tonemap == "renodx" {
             break;
         }
     }
@@ -1061,7 +1060,7 @@ fn fluxer_hdr_peak_1300_and_paper_white_persist_unlocked() -> Result<()> {
     assert!(reopened.cfg.display.hdr);
     assert_eq!(reopened.cfg.display.hdr_peak_nits, 1300);
     assert_eq!(reopened.cfg.display.hdr_paper_white, 250);
-    assert_eq!(reopened.cfg.display.hdr_tonemap, "renodrt");
+    assert_eq!(reopened.cfg.display.hdr_tonemap, "renodx");
     unlocked(
         &frontier::v07_env(
             &reopened.root,

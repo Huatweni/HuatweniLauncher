@@ -49,9 +49,7 @@ try {
     $names = $z.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
 } finally { $z.Dispose() }
 if ($names -notcontains 'huatweni-launcher.exe') { throw "payload has no huatweni-launcher.exe at its root" }
-foreach ($need in 'bin/larp.exe', 'bin/version.json') {
-    if ($names -notcontains $need) { throw "payload is missing $need" }
-}
+if ($names -notcontains 'bin/version.json') { throw 'payload is missing bin/version.json' }
 $bad = $names | Where-Object {
     $_ -match '^(data|logs|settings-backup|keybinds|game|personal-presets|presets)/' -or $_ -ieq 'lmb.toml' -or
     $_ -match '(?i)(^|/)(MFGUnlocker\.dll|winmm\.dll)$' -or $_ -match '(?i)MicrosoftGame\.config$'

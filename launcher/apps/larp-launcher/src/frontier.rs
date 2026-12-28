@@ -1022,7 +1022,7 @@ pub fn evaluate_guardrails(
             out.push(Guardrail {
                 id: "vram.fg_multi".into(),
                 severity: GuardrailSeverity::Warning,
-                title: "3x-6x Frame Generation needs 12 GB+ VRAM".into(),
+                title: "Higher frame generation multipliers need 12 GB+ VRAM".into(),
                 detail: format!(
                     "Detected {} MiB VRAM (< 12 GB) with {} Frame Generation active.",
                     vram, cfg.graphics.frame_generation
@@ -1497,27 +1497,6 @@ pub fn move_cache(src: &Path, dst: &Path) -> Result<u64> {
 // ---------------------------------------------------------------------------
 // v0.7.0 Launch Environment Builder (Zero Two-Masters)
 // ---------------------------------------------------------------------------
-
-/// Whether PLAY starts the Beer RR engine: wanted, an RTX card, and the engine is installed.
-pub fn beer_rr(root: &Path, cfg: &LmbConfig, gpu: &discover::Hardware) -> bool {
-    cfg.graphics.beer_rr() && gpu.is_rtx() && root.join(discover::BEER_RR).is_file()
-}
-
-/// Variables only the Beer RR engine gets. It translates shaders differently from the normal
-/// engine, so it keeps its cache in a folder of its own inside the chosen one, where clearing
-/// and moving the shader cache still reach it. Frame generation is off with it: with generated
-/// frames this engine lost the graphics device after a few minutes, every time it was tried
-/// (2.1.5). A value set under `[overrides]` still wins.
-pub fn beer_rr_env(vars: &mut Map<String>) {
-    for (key, value) in
-        [("LARP_RR_RAW", "1"), ("LARP_RR_RAW_TITLE", "beer"), ("LARP_FRAME_GENERATION", "off")]
-    {
-        vars.entry(key.into()).or_insert_with(|| value.into());
-    }
-    if let Some(dir) = vars.get_mut("LARP_CACHE_DIR") {
-        *dir = Path::new(dir.as_str()).join("beer-rr").to_string_lossy().into_owned();
-    }
-}
 
 /// Volume of the bootup sound and the loading screen music in percent, unless the player sets
 /// another. Always told to the engine, whose own default of 25 came out twice as loud as the

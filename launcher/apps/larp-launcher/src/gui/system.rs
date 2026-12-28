@@ -189,8 +189,6 @@ impl AppState {
             let driver = hw.driver_version.as_deref().unwrap_or("—");
             let ok = discover::parse_driver_version(driver).map(|_| !preflight::is_nvidia_driver_outdated(driver));
             add("NVIDIA driver", ok, format!("You have {driver}. 621.01 or newer avoids crashes"), DRIVER, "Get driver");
-            let heap = self.heap.as_ref().map(|r| matches!(r.state, nv_heap::State::Adequate | nv_heap::State::Verified));
-            add("NVIDIA shader memory", heap, if heap.is_some() { format!("{}. Too little of it crashes the game", self.heap_line()) } else { self.heap_line() }, HEAP, "Fix");
         }
         add("Windows Game Mode", self.system.mode, "Keeps other programs from slowing the game down".into(), MODE, "Open");
         add("Hardware GPU scheduling", hw.hags_enabled, "NVIDIA frame generation needs it".into(), HAGS, "Open");

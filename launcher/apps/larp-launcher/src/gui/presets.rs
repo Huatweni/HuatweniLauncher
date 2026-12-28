@@ -483,7 +483,7 @@ impl AppState {
         std::mem::take(&mut self.presets.play_now)
     }
 
-    /// PLAY's menu: prepare every shader with the chosen renderer, and then stay here or play.
+    /// PLAY's menu: prepare every shader with the native renderer, and then stay here or play.
     pub(crate) fn start_preload(&mut self, play: bool) -> Result<()> {
         ensure!(self.presets.preload.is_none(), "Shaders are already being prepared");
         self.commit_edits(false)?;

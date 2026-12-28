@@ -7,7 +7,6 @@ pub struct Preload {
     child: Child,
     errors: std::fs::File,
     root: PathBuf,
-    native: bool,
     cancelled: bool,
     finished: bool,
     previous: Option<(u64, std::time::SystemTime)>,
@@ -16,36 +15,24 @@ pub struct Preload {
 pub fn run(root: &Path, engine: &str, facts: &str) -> Result<()> {
     match engine {
         "native" => launch::prepare_native(root, &serde_json::from_str(facts)?),
-        "classic" => {
-            ensure!(
-                launch::preload_shaders(root, Some(facts))? == 0,
-                "Preparation failed. See play.log.err in Logs."
-            );
-            Ok(())
-        }
         _ => bail!("Unknown renderer"),
     }
 }
 
-fn stamp(home: &Path, native: bool) -> Option<(u64, std::time::SystemTime)> {
-    let path = if native {
-        "logs/native-start.log"
-    } else {
-        "logs/prewarm-progress.json"
-    };
+fn stamp(home: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let path = "logs/native-start.log";
     let meta = home.join(path).metadata().ok()?;
     Some((meta.len(), meta.modified().ok()?))
 }
 
 impl Preload {
     pub fn start(root: &Path, hw: &discover::Hardware) -> Result<Self> {
-        let native = store::load_lmb(root)?.ui.native_renderer;
         let home = saves::home::home(root);
-        let previous = stamp(&home, native);
+        let previous = stamp(&home);
         let errors = tempfile::tempfile()?;
         let child = Command::new(std::env::current_exe()?)
             .arg("--preload-only")
-            .arg(if native { "native" } else { "classic" })
+            .arg("native")
             .arg(serde_json::to_string(hw)?)
             .current_dir(root)
             .stdin(Stdio::null())
@@ -56,7 +43,6 @@ impl Preload {
             child,
             errors,
             root: home,
-            native,
             cancelled: false,
             finished: false,
             previous,
@@ -66,14 +52,10 @@ impl Preload {
     pub fn progress(&self) -> Option<launch::PrewarmProgress> {
         // Windows may defer changing the timestamp until a log is closed.
         // Length also changes as the native helper writes progress lines.
-        if self.cancelled || self.finished || stamp(&self.root, self.native) == self.previous {
+        if self.cancelled || self.finished || stamp(&self.root) == self.previous {
             return None;
         }
-        if self.native {
-            launch::native_progress(&self.root)
-        } else {
-            launch::read_prewarm_progress(&self.root)
-        }
+        launch::native_progress(&self.root)
     }
 
     pub fn cancel(&mut self) {
@@ -124,11 +106,11 @@ fn replacing_a_log_does_not_show_the_previous_attempt() -> Result<()> {
     fs::create_dir(&logs)?;
     let path = logs.join("native-start.log");
     fs::write(&path, "PROGRESS 9/10 previous")?;
-    let previous = stamp(dir.path(), true);
+    let previous = stamp(dir.path());
     assert!(previous.is_some());
-    assert_eq!(previous, stamp(dir.path(), true));
+    assert_eq!(previous, stamp(dir.path()));
     fs::write(path, "PROGRESS 1/100 preparing")?;
-    assert_ne!(previous, stamp(dir.path(), true));
+    assert_ne!(previous, stamp(dir.path()));
     assert_eq!(launch::native_progress(dir.path()).unwrap().done, 1);
     Ok(())
 }
@@ -155,7 +137,6 @@ fn helper_completion_failure_and_cancel() -> Result<()> {
             child,
             errors: tempfile::tempfile()?,
             root: dir.path().to_path_buf(),
-            native: false,
             cancelled: false,
             finished: false,
             previous: None,

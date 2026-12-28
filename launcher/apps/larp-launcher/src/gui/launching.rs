@@ -87,6 +87,11 @@ pub(crate) fn outcome(root: &Path, code: i32, started: i64, canceled: bool) -> O
             && s["exit_code"].as_i64() == Some(code as i64)
             && !s["spawn_failed"].as_bool().unwrap_or(false)
     });
+    if let Some(error) = session.as_ref().filter(|s| s["start"].as_i64().is_some_and(|t| t >= started))
+        .and_then(|s| s["error"].as_str())
+    {
+        return Outcome::Failed(error.to_owned());
+    }
     if game_exited {
         return Outcome::Crash(preflight::decode_crash(code, root));
     }
@@ -105,9 +110,7 @@ pub(crate) fn outcome(root: &Path, code: i32, started: i64, canceled: bool) -> O
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Fix {
-    Heap,
     Skip(Vec<String>),
-    V3,
     ClearCache,
     Restore,
     Report,
@@ -117,9 +120,7 @@ pub(crate) enum Fix {
 impl Fix {
     pub fn label(&self) -> &'static str {
         match self {
-            Fix::Heap => "Fix NVIDIA Shader Heap",
             Fix::Skip(_) => "Skip Faulting Shader(s)",
-            Fix::V3 => "Switch to x86-64-v3",
             Fix::ClearCache => "Clear Shader Cache",
             Fix::Restore => "Restore Last Working Settings",
             Fix::Report => "Create Bug Report Zip",
@@ -130,9 +131,7 @@ impl Fix {
         diag.actions.iter().any(|a| {
             matches!(
                 (a, self),
-                (CrashAction::FixNvidiaHeap, Fix::Heap)
-                    | (CrashAction::SkipFaultingShaders(_), Fix::Skip(_))
-                    | (CrashAction::SwitchToV3Cpu, Fix::V3)
+                (CrashAction::SkipFaultingShaders(_), Fix::Skip(_))
                     | (CrashAction::ClearShaderCache, Fix::ClearCache)
                     | (CrashAction::RestoreLastSettings, Fix::Restore)
                     | (CrashAction::CreateBugReport, Fix::Report)
@@ -141,16 +140,12 @@ impl Fix {
     }
 }
 
-pub(crate) fn fixes(diag: &CrashDiagnosis, nvidia: bool) -> Vec<Fix> {
+pub(crate) fn fixes(diag: &CrashDiagnosis, _nvidia: bool) -> Vec<Fix> {
     let mut out = vec![];
-    if nvidia {
-        out.push(Fix::Heap);
-    }
     if !diag.faulting_pipelines.is_empty() {
         out.push(Fix::Skip(diag.faulting_pipelines.clone()));
     }
     out.extend([
-        Fix::V3,
         Fix::ClearCache,
         Fix::Restore,
         Fix::Report,

@@ -61,8 +61,10 @@ pub fn run(root: &Path, http: &dyn HttpClient, index: usize) -> Result<String> {
     };
     let tmp = tempfile::tempdir()?;
     let exe = extract(bytes, tmp.path())?;
+    crate::updater::native::ensure_installed(root)?;
     let plan = launch::preflight(root, &discover::hardware())?;
-    let (engine, argv, vars, overrides) = plan.benchmark_parts();
+    let _guard = crate::updater::native::verify(root)?;
+    let (engine, argv, vars, overrides) = plan.benchmark_parts()?;
     ensure!(
         argv.len() >= 3 && argv[0] == "run" && argv[2] == "--execute",
         "Unsupported launch command"

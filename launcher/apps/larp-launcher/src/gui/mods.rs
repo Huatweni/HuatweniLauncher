@@ -1,20 +1,34 @@
 use super::kit::{Ink, SURFACE, Size, Tone};
 use super::*;
+use larp_launcher::city_mods::{self, PACKS};
 use larp_launcher::mods::{self as catalog, CATALOG, Change, Menu, State};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-pub(crate) const MODS_TABS: &[&str] = &["Catalog", "Installed"];
+pub(crate) const MODS_TABS: &[&str] = &["Included", "Catalog", "Installed"];
 const BASE: u32 = 30000;
 const REFRESH: u32 = 30100;
 const PREV: u32 = 30101;
 const NEXT: u32 = 30102;
 const OURS: u32 = 30103;
-/// Row number of Huatweni's Menu, outside the catalog and local file ranges.
-const OURS_ROW: usize = usize::MAX;
+/// The switches of the two included picture mods.
+const PACK: u32 = 30104;
 const PAGE: usize = 4;
+
+/// One included mod being prepared from the player's game, beside everything else.
+struct Build {
+    index: usize,
+    stop: Arc<AtomicBool>,
+    /// Done in the high half, of how many in the low one.
+    at: Arc<AtomicU64>,
+    worker: std::thread::JoinHandle<Result<()>>,
+}
 
 #[derive(Default)]
 pub(crate) struct ModsState {
+    build: Option<Build>,
+    /// Did not work: not tried again by itself until it is switched on again.
+    failed: Vec<usize>,
+    looked: Option<Instant>,
     worker: Option<std::thread::JoinHandle<Result<String>>>,
     progress: Arc<AtomicU8>,
     active: usize,
@@ -26,7 +40,20 @@ pub(crate) struct ModsState {
     page: usize,
     confirm: Option<usize>,
 }
+impl Drop for ModsState {
+    fn drop(&mut self) {
+        self.stop_build();
+    }
+}
 impl ModsState {
+    /// Ends a preparation at once. The next quiet moment starts it anew.
+    pub(crate) fn stop_build(&mut self) {
+        if let Some(b) = self.build.take() {
+            b.stop.store(true, Ordering::Relaxed);
+            let _ = b.worker.join();
+        }
+        self.looked = Some(Instant::now());
+    }
     pub(crate) fn running(&self) -> bool {
         self.worker.is_some()
     }
@@ -46,7 +73,10 @@ impl AppState {
         if self.mods.states.is_empty() {
             self.mods.refresh(&self.root)
         }
-        let installed = sub == 1;
+        if sub == 0 {
+            return self.included_page(p, area);
+        }
+        let installed = sub == 2;
         let x = area.x;
         let right = x + area.w;
         p.text_left_mid(
@@ -73,9 +103,6 @@ impl AppState {
         let mut rows: Vec<usize> = (0..CATALOG.len())
             .filter(|&i| !installed || self.mods.states[i] != State::Available)
             .collect();
-        if self.mods.menu != Menu::Missing {
-            rows.insert(0, OURS_ROW);
-        }
         if installed {
             rows.extend(CATALOG.len()..CATALOG.len() + self.mods.files.len());
         }
@@ -88,25 +115,6 @@ impl AppState {
             let r = Rect::new(x, y, area.w, 106.0);
             let active = self.mods.running() && self.mods.active == i;
             self.card(p, r, active);
-            if i == OURS_ROW {
-                let on = self.mods.menu == Menu::On;
-                p.text_left_mid("Huatweni's Menu", x + 24.0, y + 35., kit::tok(Size::H), kit::ink(Ink::Main), false);
-                p.text_left_mid("Menu  (F4)", x + 24.0, y + 71., kit::tok(Size::Body), kit::ink(Ink::Dim), false);
-                self.switch(p, OURS, x + 202.0, y + 59.0, on);
-                p.text_right_mid(
-                    if self.mods.clash {
-                        "VISE menu is also on. Turn one off"
-                    } else {
-                        "Included with the launcher"
-                    },
-                    right - 24.,
-                    y + 53.,
-                    kit::tok(Size::Body),
-                    kit::ink(if self.mods.clash { Ink::Accent } else { Ink::Mute }),
-                    false,
-                );
-                continue;
-            }
             let Some(item) = CATALOG.get(i) else {
                 let name = super::paint::fit(p, &self.mods.files[i - CATALOG.len()], area.w - 200.0, 17.0);
                 p.text_left_mid(&name, x + 24.0, y + 53., kit::tok(Size::Body), kit::ink(Ink::Main), false);
@@ -234,6 +242,63 @@ impl AppState {
             }
         }
     }
+    /// What comes with the launcher: our menu and the two picture mods, each with one switch.
+    fn included_page(&mut self, p: &mut Painter, area: Rect) {
+        let (x, right) = (area.x, area.x + area.w);
+        p.text_left_mid("Included mods", x, area.y + 16., kit::tok(Size::Title), kit::ink(Ink::Main), false);
+        p.text_left_mid("On by default. Your game files are never changed.", x, area.y + 44., kit::tok(Size::Body), kit::ink(Ink::Dim), false);
+        let mut y = area.y + 84.0;
+        let mut row = |s: &mut Self, p: &mut Painter, id: u32, name: &str, detail: &str, on: bool, (note, ink): (String, Ink), done: Option<f32>| {
+            s.card(p, Rect::new(x, y, area.w, 106.0), done.is_some());
+            p.text_left_mid(name, x + 24.0, y + 35., kit::tok(Size::H), kit::ink(Ink::Main), false);
+            p.text_left_mid(detail, x + 24.0, y + 71., kit::tok(Size::Body), kit::ink(Ink::Dim), false);
+            p.text_right_mid(&note, right - 104., if done.is_some() { y + 43. } else { y + 53. }, kit::tok(Size::Body), kit::ink(ink), false);
+            if let Some(t) = done {
+                s.progress(p, Rect::new(right - 304.0, y + 64.0, 200.0, 5.0), t);
+            }
+            s.switch(p, id, right - 80.0, y + 41.0, on);
+            y += 120.0;
+        };
+        if self.mods.menu != Menu::Missing {
+            let note = if self.mods.clash { ("VISE menu is also on. Turn one off".to_owned(), Ink::Accent) } else { (String::new(), Ink::Mute) };
+            row(self, p, OURS, "Huatweni's Menu", "The mod menu in the game  (F4)", self.mods.menu == Menu::On, note, None);
+        }
+        for (i, pack) in PACKS.iter().enumerate() {
+            let state = city_mods::state(&self.root, pack);
+            let building = self.mods.build.as_ref().filter(|b| b.index == i).map(|b| b.at.load(Ordering::Relaxed));
+            let (note, done) = match (building, state) {
+                (Some(0), _) => (("Checking the file".to_owned(), Ink::Accent), Some(-1.0)),
+                (Some(at), _) => {
+                    let (n, of) = (at >> 32, at & 0xFFFF_FFFF);
+                    ((format!("Preparing {n} of {of}"), Ink::Accent), Some((n - 1) as f32 / of as f32))
+                }
+                (_, city_mods::State::NoZip) => ((format!("Put {} into the mod-packages folder", pack.zip), Ink::Mute), None),
+                (_, city_mods::State::Ready) if self.mods.failed.contains(&i) => (("Could not be prepared. Switch off and on to retry".to_owned(), Ink::Accent), None),
+                (_, city_mods::State::Ready) => (("Waiting to be prepared".to_owned(), Ink::Mute), None),
+                _ => ((String::new(), Ink::Mute), None),
+            };
+            row(self, p, PACK + i as u32, pack.name, pack.detail, state != city_mods::State::Off, note, done);
+        }
+    }
+
+    /// Starts preparing an included mod once the launcher has nothing else to do.
+    fn prepare_mods(&mut self) {
+        let quiet = self.mods.looked.is_none_or(|t| t.elapsed().as_secs() >= 3);
+        if !quiet || self.mods.build.is_some() || self.launch.is_some() || self.busy() || !self.writable() || !self.cfg.meta.setup_done {
+            return;
+        }
+        self.mods.looked = Some(Instant::now());
+        let Some(game) = self.game.clone() else { return };
+        let Some(index) = (0..PACKS.len()).find(|i| !self.mods.failed.contains(i) && city_mods::state(&self.root, &PACKS[*i]) == city_mods::State::Ready) else { return };
+        if larp_launcher::launch::ensure_idle(&self.root).is_err() {
+            return;
+        }
+        let (stop, at) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let (root, s, a) = (self.root.clone(), stop.clone(), at.clone());
+        let worker = std::thread::spawn(move || city_mods::build(&root, index, &game, &s, |n, of| a.store(u64::from(n) << 32 | u64::from(of), Ordering::Relaxed)));
+        self.mods.build = Some(Build { index, stop, at, worker });
+    }
+
     pub(crate) fn mods_click(
         &mut self,
         id: u32,
@@ -259,6 +324,18 @@ impl AppState {
                 let page = self.mods.page;
                 self.mods.refresh(&self.root);
                 self.mods.page = page;
+                self.toast(message, None);
+            }
+            _ if (PACK..PACK + PACKS.len() as u32).contains(&id) => {
+                let i = (id - PACK) as usize;
+                let on = !city_mods::wanted(&self.root, &PACKS[i]);
+                // (The switch moves files the preparation of either may be using.)
+                self.mods.stop_build();
+                self.mods.failed.retain(|&f| f != i);
+                let message = match city_mods::set(&self.root, i, on) {
+                    Ok(()) => format!("{} {}", PACKS[i].name, if on { "enabled" } else { "disabled" }),
+                    Err(e) => format!("{e:#}"),
+                };
                 self.toast(message, None);
             }
             BASE..=30011 => {
@@ -311,6 +388,30 @@ impl AppState {
         Ok(Action::None)
     }
     pub(crate) fn mods_tick(&mut self) -> bool {
+        if self.mods.build.as_ref().is_some_and(|b| b.worker.is_finished()) {
+            let b = self.mods.build.take().unwrap();
+            let name = PACKS[b.index].name;
+            let result = b.worker.join().unwrap_or_else(|_| Err(anyhow::anyhow!("interrupted")));
+            let message = match result {
+                Ok(()) => format!("{name} is ready"),
+                // Another port or its launcher is open: once more in a minute, without a word.
+                Err(e) if format!("{e:#}").contains(", then try again (") => {
+                    self.log(&format!("{name}: {e:#}"));
+                    self.mods.looked = Some(Instant::now() + std::time::Duration::from_secs(57));
+                    return true;
+                }
+                Err(e) => {
+                    self.mods.failed.push(b.index);
+                    self.log(&format!("{name}: {e:#}"));
+                    format!("{name}: {e:#}")
+                }
+            };
+            self.toast(message, None);
+        }
+        self.prepare_mods();
+        self.mods_job_tick() || self.mods.build.is_some()
+    }
+    fn mods_job_tick(&mut self) -> bool {
         let Some(job) = self.mods.worker.as_ref() else {
             return false;
         };
@@ -343,7 +444,7 @@ fn catalog_and_local_pages_render() -> Result<()> {
     std::fs::write(root.join("mods/HuatweniMenu.asi"), [])?;
     app.goto(Page::Mods);
     app.until = 0.;
-    for (sub, control) in [(0, BASE), (1, NEXT)] {
+    for (sub, control) in [(0, PACK), (1, BASE), (2, NEXT)] {
         app.sub = sub;
         smoke::frame(&mut app)?;
         ensure!(
@@ -361,7 +462,7 @@ fn catalog_and_local_pages_render() -> Result<()> {
     smoke::frame(&mut app)?;
     ensure!(app.hits.iter().any(|h| h.node == PREV));
     ensure!(!app.hits.iter().any(|h| h.node == NEXT));
-    app.sub = 0;
+    app.sub = 1;
     app.mods.states[0] = State::Enabled;
     for enabled in [false, true] {
         app.mods.vise_menu = enabled;
@@ -370,19 +471,21 @@ fn catalog_and_local_pages_render() -> Result<()> {
             ensure!(app.hits.iter().any(|h| h.node == control));
         }
     }
-    // The fourth row keeps every catalog action on the one catalog page.
-    ensure!(app.hits.iter().any(|h| h.node == OURS));
     ensure!(app.hits.iter().any(|h| h.node == BASE + 8));
+    app.sub = 0;
+    for (i, pack) in PACKS.iter().enumerate() {
+        ensure!(city_mods::wanted(root, pack));
+        for on in [false, true] {
+            app.mods_click(PACK + i as u32, 1, None)?;
+            ensure!(city_mods::wanted(root, pack) == on);
+            smoke::frame(&mut app)?;
+        }
+    }
     for on in [false, true] {
         app.mods_click(OURS, 1, None)?;
         ensure!((app.mods.menu == Menu::On) == on);
         smoke::frame(&mut app)?;
         ensure!(app.hits.iter().any(|h| h.node == OURS));
     }
-    app.mods.states = vec![State::Available; CATALOG.len()];
-    app.sub = 1;
-    app.mods.page = 0;
-    smoke::frame(&mut app)?;
-    ensure!(app.hits.iter().any(|h| h.node == OURS));
     Ok(())
 }

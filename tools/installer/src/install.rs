@@ -22,8 +22,11 @@ pub const APP_NAME: &str = "Huatweni Launcher";
 
 /// Files the game or the launcher may have open; checked before writing.
 const BUSY_CHECK: &[&str] = &[
-    LAUNCHER_EXE, "bin/larp.exe", "bin/larp-alderlake.exe", "bin/larp-beer-rr.exe",
+    LAUNCHER_EXE, "bin/huatweni-native.exe", "bin/larp.exe", "bin/larp-alderlake.exe", "bin/larp-beer-rr.exe",
 ];
+
+/// Engines this version no longer ships. Setup moves them to the backup.
+const OLD_ENGINES: &[&str] = &["bin/larp.exe", "bin/larp-alderlake.exe", "bin/larp-beer-rr.exe"];
 
 /// Top-level folders/files that belong to the user and are never replaced or removed.
 fn is_user_path(rel: &str) -> bool {
@@ -280,6 +283,8 @@ pub fn install(payload: &Payload, opts: &Options, mut step: impl FnMut(Step)) ->
     // Extract.
     let mut old_record = read_record(dir);
     include_menu_aliases(&mut old_record);
+    // The engines of 3.0.1 and older: an install from the ZIP has no record of them.
+    old_record.extend(OLD_ENGINES.iter().map(|n| (*n).to_owned()));
     let mut zip = zip::ZipArchive::new(payload.reader().map_err(|e| e.to_string())?)
         .map_err(|e| format!("The files inside this setup are unreadable: {e}"))?;
     let total = zip.len();

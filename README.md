@@ -1,25 +1,25 @@
 <p align="center"><img src="launcher/apps/larp-launcher/assets/huatweni-full.png" alt="Huatweni Launcher" width="320"></p>
 
-Huatweni Launcher combines **LMB (larp-more-better)**, **VODKA** and the native renderer of **Tequila** in one Windows port. Pick a quality preset, check your system and launch from one window. The installer includes the launcher, engines and runtime support files, plus Huatweni's Menu. Bring your own legally obtained Xbox Series GDK game files.
+Huatweni Launcher runs the game with the native renderer of **Tequila** in one Windows port. Pick a quality preset, check your system and launch from one window. The installer includes the launcher and runtime support files, plus Huatweni's Menu. Bring your own legally obtained Xbox Series GDK game files.
 
-[Download the Windows installer](https://github.com/Huatweni/HuatweniLauncher/releases/tag/v3.0.1) | [Release history](https://github.com/Huatweni/HuatweniLauncher/releases) | [Credits](CREDITS.md)
+[Download the Windows installer](https://github.com/Huatweni/HuatweniLauncher/releases/tag/v3.1.0) | [Release history](https://github.com/Huatweni/HuatweniLauncher/releases) | [Credits](CREDITS.md)
 
-## Updating from 3.0.0 or older
+## Updating from 3.0.1 or older
 
 Close the game, open the version menu at the bottom left and choose **Check for updates**. If your update feed is disabled, run the installer over your existing folder. Back up your settings and mods first.
 
 Settings, saves, logs and shader caches now live together in **%APPDATA%\HuatweniLauncher**. When you update from 2.2.1 or older, the launcher copies your files on first start and leaves the originals in place. To keep everything beside the launcher instead, put an empty file called **portable.txt** next to it.
 
-Version 3.0.1 brings sharper launcher text, a new opening animation and a matching look for the in-game menu and FPS counter.
+Version 3.1.0 has one renderer: the native one. Classic and Beer RR are gone, and their settings and presets move over by themselves. The first start prepares the shaders again. Older versions stay on the release page.
 
 ## Install and play
 
-1. On 64-bit Windows with a DirectX 12 GPU, download **Huatweni-Launcher-Setup-3.0.1.exe** and **SHA256SUMS**. Run the command below in PowerShell in your download folder. Check that the hash matches the installer entry before opening it.
+1. On 64-bit Windows with an NVIDIA RTX card, download **Huatweni-Launcher-Setup-3.1.0.exe** and **SHA256SUMS**. Run the command below in PowerShell in your download folder. Check that the hash matches the installer entry before opening it.
 2. Run setup. Choose a writable folder separate from your game files. If setup misses your game, browse to the folder containing `MicrosoftGame.config`.
-3. Open **Huatweni Launcher** and click **Play**. To compile shaders first, use the arrow beside Play. Two cats mark progress on the centered bar. The first run can take longer while caches fill.
+3. Open **Huatweni Launcher** and click **Play**. The launcher downloads and checks the renderer when it is missing. The first start takes several minutes while your PC prepares the shaders from your own game files; two cats walk along the bar. To do that without starting the game, use the arrow beside Play.
 
 ~~~powershell
-Get-FileHash .\Huatweni-Launcher-Setup-3.0.1.exe -Algorithm SHA256
+Get-FileHash .\Huatweni-Launcher-Setup-3.1.0.exe -Algorithm SHA256
 ~~~
 
 For an upgrade, close the game and launcher, back up your installation and select the existing launcher folder in setup. Setup keeps your configuration and creates a backup under **settings-backup**. Click the version at the bottom left for updates, release notes and older versions. Keep your backup if you plan to downgrade.
@@ -39,7 +39,7 @@ Save settings under your own name, switch between profiles or delete old ones. E
 
 ## Settings
 
-Every setting has a short line that says what it does, and the panel beside the list says what it costs. **Upscaling** holds DLSS, FSR, XeSS and frame generation, **Graphics** the picture and distances, **Display** the window, frame rate and HDR. **Controls** covers key bindings and controllers, **Interface** themes and the counter, **Sound** the sound, **Expert** the renderer and rarely needed switches, and **Tools** the Steam entry, shader cache, earlier settings and bug reports. **Find a setting** searches all of them.
+Every setting has a short line that says what it does, and the panel beside the list says what it costs. **Upscaling** holds DLSS, FSR, XeSS and frame generation, **Graphics** the picture and distances, **Display** the window, frame rate and HDR. **Controls** covers key bindings and controllers, **Interface** themes and the counter, **Sound** the sound, **Expert** rarely needed switches, and **Tools** the Steam entry, shader cache, earlier settings and bug reports. **Find a setting** searches all of them.
 
 ## Frame generation
 
@@ -47,20 +47,17 @@ Start with frame generation off and choose a preset that keeps normal gameplay s
 
 - **RTX 20 and 30 series** select the optional MFG Unlocker download during setup for DLSS frame generation. Setup checks the download against a pinned SHA-256 hash. The ZIPs omit this component.
 - **RTX 40 and 50 series** use the built-in DLSS frame generation path. No separate unlocker download is needed.
-- **Other GPUs** can try FSR frame generation where supported.
 
 Check **System > Runtimes** and **Overview**, then restart the game after changing the upscaler or frame generation. If motion looks unstable, compare the same scene with frame generation off.
 
-## Experimental: native PC renderer
+## The renderer
 
-The launcher normally runs the console version of the game and translates what it does while you play (**Classic**). The native PC renderer makes a Windows program from your own copy of the game and runs that instead. It is made by [Tequila](https://github.com/recompdev/tequila) and wears our menu, overlay and settings here.
+The native renderer makes a Windows program from your own copy of the game and runs that. It is made by [Tequila](https://github.com/recompdev/tequila) and wears our menu, overlay and settings here.
 
-- **Off by default, and experimental.** Expect rough edges. Classic stays the version we recommend.
-- **For NVIDIA RTX cards only.** It needs about 11 GB of free space.
-- **To try it:** open **Settings > Expert**, install **Native PC renderer (experimental)** and switch it on. The download is a separate file, checked against a pinned SHA-256 hash.
-- **The first start takes several minutes** while your PC converts the shaders from your own game files. More shaders are finished in the background after you close the game. Later starts are fast.
-- **You can go back at any time.** Both versions use the same saves. If the native version cannot start, the launcher starts Classic and tells you why.
-- Some graphics settings only work in Classic.
+- **For NVIDIA RTX cards.** Other cards are not tested.
+- It needs about 11 GB of free space for the prepared shaders.
+- It is a separate download, `huatweni-native.exe`, which the launcher fetches for you and checks against a pinned SHA-256 hash.
+- If it cannot start, the launcher tells you why and keeps the log.
 
 Thank you to **recompdev**, **Xmarc** and all Tequila contributors, and to the projects it grew from: Hustler, Darner and LarpSandwich Native. See the [credits](CREDITS.md#tequila).
 
@@ -91,6 +88,8 @@ The menu is available in English, German, Spanish (Mexico), French, Polish, Port
 
 Downloads use HTTPS and a pinned SHA-256 digest. The launcher stages each file in quarantine and checks it before installation. This verifies the release bytes. It cannot guarantee that third-party code is safe or compatible with your build.
 
+**Included** holds Huatweni's Menu and two picture mods, **Welcome to Miami** and **Vrais Logos Voitures**, which show real brands in the city and on cars. They are on by default, and each has its own switch. Their files are not part of our download: put the author's original ZIP (Welcome-to-Miami-1.2.zip, Vrais-Logos-Voitures-2.2.zip) into a folder called **mod-packages** beside the launcher. The launcher checks the file and prepares the mod from your own game in a few minutes. This needs up to 15 GB of free space for both, and your game files stay unchanged.
+
 **Installed** lists managed mods and local files. Use the switch to disable a managed mod or select **Uninstall** and confirm. Disable scripts before removing VISE. Close the game before changing mods. The launcher keeps verified packages in **mods\.managed** and installs VISE beside the engine in **bin**. Hand-installed plugins remain under your control. Back up any existing loader before switching.
 
 ## System
@@ -103,7 +102,7 @@ Downloads use HTTPS and a pinned SHA-256 digest. The launcher stages each file i
 ## Known bugs
 
 - Changing graphics options during play can cause a large, lasting frame rate drop. Quick changes are now applied one reset at a time. If it still happens, restart the game. Upscaler changes apply at the next start.
-- Frame generation can show artifacts or briefly stop after a long hitch. Repeated history resets during a slow stretch are fixed in the standard engines.
+- Frame generation can show artifacts or briefly stop after a long hitch.
 - Dense areas can stutter when video memory runs low. Reusable texture space is now counted, which should reduce repeated reloading. The cause of texture pop-in is still unknown.
 - Some 8 GB cards have reported GPU timeouts. The cause is not confirmed.
 - A mod menu may not open. Check under **MODS** that the one you want is switched on. A different VISE version copied in by hand can still block another loader, so back up hand-installed plugins before changing them.
@@ -116,6 +115,6 @@ The launcher can show its own Discord status. Turn it off in **Settings > Tools 
 
 ## License and credits
 
-Built on [larp-more-better](https://github.com/larp-more-better/larp-more-better), VODKA and [Tequila](https://github.com/recompdev/tequila). VODKA has been discontinued: thank you to skuza and everyone who worked on it. Read [our tribute](CREDITS.md#in-memory-of-vodka). See the [license](LICENSE), [credits and third-party notices](CREDITS.md) and corresponding release tag for source. Third-party components have their own terms.
+The renderer is a changed build of [Tequila](https://github.com/recompdev/tequila). The launcher is built on [larp-more-better](https://github.com/larp-more-better/larp-more-better) and VODKA. VODKA has been discontinued: thank you to skuza and everyone who worked on it. Read [our tribute](CREDITS.md#in-memory-of-vodka). See the [license](LICENSE), [credits and third-party notices](CREDITS.md) and corresponding release tag for source. Third-party components have their own terms.
 
 This unofficial project is independent of the game developer, publisher, Microsoft and Xbox. All trademarks belong to their owners.

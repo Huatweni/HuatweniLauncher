@@ -7,6 +7,19 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.1.0",
+        "28 Dec 2026",
+        &[
+            "One renderer from now on: the native one. Classic and Beer RR are gone, and your settings and presets move over by themselves.",
+            "The renderer is on Tequila 0.8.0: more shaders ready before you play, textures sooner, steadier light and many fixes. The first start prepares the shaders again.",
+            "The trigger pressure meter is back, and pool and minigames have their own keys.",
+            "Prompts show the key that really does the action, and short presses work on the phone.",
+            "The walking cats are back while the game is prepared, and skipping the intro works.",
+            "MODS has a new page, Included: Welcome to Miami and Vrais Logos Voitures, on by default, each with its own switch. Add the author's ZIP once.",
+            "The game opens on the display you chose.",
+        ],
+    ),
+    (
         "3.0.1",
         "27 Dec 2026",
         &[

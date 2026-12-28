@@ -220,6 +220,9 @@ fn run() -> Result<()> {
         importing::run(root)?;
         #[cfg(not(windows))]
         larp_launcher::saves::home::initialize(root)?;
+        if let Err(err) = larp_launcher::updater::native::retire_engines(root) {
+            launch::launcher_log(root, &format!("Old engine cleanup skipped. {err:#}"));
+        }
     }
     match parse_cli_args(&refs)? {
         CliAction::HardwareJson => {
@@ -282,6 +285,9 @@ fn run() -> Result<()> {
                 if let Err(err) = larp_launcher::mods::reconcile_menu(root) {
                     launch::launcher_log(root, &format!("Menu switch: {err:#}"));
                 }
+                if let Err(err) = larp_launcher::city_mods::reconcile(root) {
+                    launch::launcher_log(root, &format!("Included mods: {err:#}"));
+                }
                 window::run(root)
             }
             #[cfg(not(windows))]
@@ -322,7 +328,7 @@ fn main() -> ExitCode {
                 if let Ok(path) = env::current_exe()
                     && let Some(root) = path.parent()
                 {
-                    let _ = launch::log_failure(root, &message);
+                    let _ = launch::log_failure(root, &format!("{e:#}"));
                 }
                 #[cfg(windows)]
                 if env::var_os("LMB_LAUNCHER_PARENT").is_none() {

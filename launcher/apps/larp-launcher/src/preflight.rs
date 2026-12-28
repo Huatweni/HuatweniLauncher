@@ -52,7 +52,7 @@ pub fn is_nvidia_driver_outdated(driver: &str) -> bool {
 }
 
 /// Write `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` (`GpuPreference=2;`)
-/// for `larp.exe`, `larp-znver5.exe`, and `larp-alderlake.exe` so hybrid laptops
+/// for the native program so hybrid laptops
 /// always select the high-performance dGPU.
 pub fn ensure_gpu_preference(exe_paths: &[PathBuf]) -> Result<usize> {
     #[cfg(windows)]
@@ -188,7 +188,7 @@ pub fn ensure_game_bar_registration(exe_paths: &[PathBuf]) -> Result<usize> {
 
 /// Collect all runtime executable paths present under `<root>/bin/` for registry registration.
 pub fn runtime_exe_paths(root: &Path) -> Vec<PathBuf> {
-    ["larp.exe", "larp-znver5.exe", "larp-alderlake.exe", "larp-beer-rr.exe"]
+    ["huatweni-native.exe"]
         .into_iter()
         .map(|leaf| root.join("bin").join(leaf))
         .filter(|p| p.is_file())
@@ -489,8 +489,6 @@ pub fn run_health_checks(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CrashAction {
     SkipFaultingShaders(Vec<String>),
-    SwitchToV3Cpu,
-    FixNvidiaHeap,
     ClearShaderCache,
     CreateBugReport,
     RestoreLastSettings,
@@ -535,9 +533,8 @@ pub fn decode_crash(exit_code: i32, root: &Path) -> CrashDiagnosis {
     let (title, summary, mut actions) = match code {
         0x887A0005 | 0x887A0006 => (
             "GPU Device Removed / Hung (DXGI)".to_string(),
-            "The GPU driver reset or timed out. Check your NVIDIA shader heap (>= 1024 MiB) and GPU driver (>= 621.01), or clear the shader cache. On NVIDIA, check that Shader Cache Size is not disabled in NVIDIA Control Panel.".to_string(),
+            "The GPU driver reset or timed out. Check your GPU driver, or clear the shader cache. On NVIDIA, check that Shader Cache Size is not disabled in NVIDIA Control Panel.".to_string(),
             vec![
-                CrashAction::FixNvidiaHeap,
                 CrashAction::ClearShaderCache,
                 CrashAction::CreateBugReport,
             ],
@@ -553,8 +550,8 @@ pub fn decode_crash(exit_code: i32, root: &Path) -> CrashDiagnosis {
         ),
         0xC000001D => (
             "CPU Instruction Set Mismatch (0xC000001D)".to_string(),
-            "An illegal CPU instruction was encountered (commonly AVX-512/hybrid ISA mismatch). Switch to the universal x86-64-v3 binary (larp.exe).".to_string(),
-            vec![CrashAction::SwitchToV3Cpu, CrashAction::CreateBugReport],
+            "The processor could not run an instruction. Please include the logs in a bug report.".to_string(),
+            vec![CrashAction::CreateBugReport],
         ),
         0x4E4F4350 => (
             "Unsupported CPU (NOCP / Missing AVX2+FMA)".to_string(),
@@ -621,15 +618,6 @@ pub fn apply_skip_pipelines(root: &Path, hashes: &[String]) -> Result<Vec<String
         store::save_lmb(root, &cfg, "Skipped faulting shader pipeline(s)")?;
     }
     Ok(merged)
-}
-
-/// 1-click remediation: force universal `x86-64-v3` binary (`larp.exe`) in `lmb.toml` `[overrides]`.
-pub fn apply_force_v3(root: &Path) -> Result<()> {
-    let mut cfg = store::load_lmb(root)?;
-    cfg.overrides
-        .insert("LARP_CPU_VARIANT".into(), "x86-64-v3".into());
-    store::save_lmb(root, &cfg, "Forced x86-64-v3 CPU binary")?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -721,23 +709,21 @@ mod tests {
             dxgi.actions[0],
             CrashAction::SkipFaultingShaders(_)
         ));
-        assert!(dxgi.actions.contains(&CrashAction::FixNvidiaHeap));
+        assert!(dxgi.actions.contains(&CrashAction::ClearShaderCache));
 
         let stack = decode_crash(0xC0000409u32 as i32, root);
         assert!(stack.title.contains("Stack Buffer Overrun"));
 
         let isa = decode_crash(0xC000001Du32 as i32, root);
-        assert!(isa.actions.contains(&CrashAction::SwitchToV3Cpu));
+        assert!(isa.actions.contains(&CrashAction::CreateBugReport));
 
         // 1-click remediations persist cleanly into lmb.toml
         apply_skip_pipelines(root, &dxgi.faulting_pipelines)?;
-        apply_force_v3(root)?;
         let saved = store::load_lmb(root)?;
         assert_eq!(
             saved.overrides["LARP_SKIP_PIPELINES"],
             "0ae87df57872cddb,a9f81cb27f8acf70"
         );
-        assert_eq!(saved.overrides["LARP_CPU_VARIANT"], "x86-64-v3");
         Ok(())
     }
 

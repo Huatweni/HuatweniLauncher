@@ -1273,45 +1273,6 @@ pub fn resolve_cpu_variant_choice(
     }
 }
 
-/// Probe `bin/larp.exe cpu-variant` (bounded timeout) to pick among `znver5`, `alderlake`, `x86-64-v3`.
-/// Safely returns `None` on non-Windows or if the probe fails/times out (falling back to `larp.exe`).
-pub fn probe_cpu_variant_from_binary(root: &Path) -> Option<String> {
-    let tool = root.join("bin/larp.exe");
-    if !tool.is_file() {
-        return None;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new(&tool);
-        cmd.current_dir(root)
-            .arg("cpu-variant")
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        let Ok(mut child) = cmd.spawn() else {
-            return None;
-        };
-        let Ok(status) = crate::nv_heap::bounded(&mut child, std::time::Duration::from_secs(5))
-        else {
-            return None;
-        };
-        if !status.success() {
-            return None;
-        }
-        let mut text = String::new();
-        if let Some(out) = child.stdout.take() {
-            let _ = out.take(1024).read_to_string(&mut text);
-        }
-        parse_cpu_variant_output(&text)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (root, tool);
-        None
-    }
-}
-
 pub fn parse_cpu_variant_output(output: &str) -> Option<String> {
     let token = output
         .lines()
@@ -1323,25 +1284,6 @@ pub fn parse_cpu_variant_output(output: &str) -> Option<String> {
         "znver5" | "alderlake" | "x86-64-v3" => Some(token),
         _ => None,
     }
-}
-
-fn cpu_variant_override(root: &Path) -> Option<String> {
-    if let Ok(cfg) = store::load_lmb(root)
-        && let Some(v) = cfg
-            .overrides
-            .get("LARP_CPU_VARIANT")
-            .filter(|s| !s.trim().is_empty())
-    {
-        return Some(v.trim().to_string());
-    }
-    if let Ok(env) = frontier::env_file(root)
-        && let Some(v) = env.get("LARP_CPU_VARIANT").filter(|s| !s.trim().is_empty())
-    {
-        return Some(v.trim().to_string());
-    }
-    std::env::var("LARP_CPU_VARIANT")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
 }
 
 /// Pure CPUID check matching `cpu_guard.rs`: requires `AuthenticAMD`, Family >= 0x1A (Zen 5+),
@@ -1391,60 +1333,11 @@ pub fn zen() -> bool {
     false
 }
 
-pub fn select_cpu_binary(root: &Path, force_v3: bool) -> (PathBuf, &'static str, &'static str) {
-    let has_znver5 = root.join("bin/larp-znver5.exe").is_file();
-    let has_alderlake = root.join("bin/larp-alderlake.exe").is_file();
-    let ovr = cpu_variant_override(root);
-    let probed = if force_v3 || ovr.is_some() || (!has_znver5 && !has_alderlake) {
-        None
-    } else {
-        probe_cpu_variant_from_binary(root).or_else(|| (has_znver5 && zen()).then(|| "znver5".into()))
-    };
-    let (leaf, variant) = resolve_cpu_variant_choice(
-        ovr.as_deref(),
-        probed.as_deref(),
-        has_znver5,
-        has_alderlake,
-        force_v3,
-    );
-    (root.join("bin").join(leaf), leaf, variant)
-}
-
 #[cfg(test)]
 fn prefer_zen(ini: &Map<String>, process: Option<String>, detected: bool) -> bool {
     let ovr = ini.get("LARP_CPU_VARIANT").cloned().or(process);
     let probed = if detected { Some("znver5") } else { None };
     resolve_cpu_variant_choice(ovr.as_deref(), probed, true, false, false).1 == "znver5"
-}
-
-fn open_read_guard(path: &Path) -> Result<(fs::File, String)> {
-    clean(path)?;
-    ensure!(path.is_file(), "Missing {}", path.display());
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(1);
-    }
-    let mut f = options.open(path)?;
-    let mut h = Sha256::new();
-    std::io::copy(&mut f, &mut h)?;
-    Ok((f, format!("{:x}", h.finalize())))
-}
-
-/// The separate engine for Beer RR. Optional: an installation without it is complete.
-pub const BEER_RR: &str = "bin/larp-beer-rr.exe";
-
-/// Make `r` start the Beer RR engine, verified and held open like the normal one.
-pub(crate) fn use_beer_rr(root: &Path, r: &mut Release) -> Result<()> {
-    let path = inside(root, Path::new(BEER_RR))?;
-    let (image, hash) = open_read_guard(&path)?;
-    r.image = Some(image);
-    r.exe = path;
-    r.hash = hash;
-    r.cpu_variant = "beer-rr".into();
-    Ok(())
 }
 
 pub fn verify(root: &Path) -> Result<Release> {
@@ -1458,12 +1351,7 @@ pub fn verify_with_options(root: &Path, force_v3: bool) -> Result<Release> {
     Ok(r)
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn verify_for_launch(root: &Path) -> Result<Release> {
-    verify_for_launch_with_options(root, false)
-}
-
-pub(crate) fn verify_for_launch_with_options(root: &Path, force_v3: bool) -> Result<Release> {
+pub(crate) fn verify_for_launch_with_options(root: &Path, _force_v3: bool) -> Result<Release> {
     let base = resolved_root(root)?;
     let root = base.as_path();
     inside(root, Path::new("bin"))?;
@@ -1486,31 +1374,25 @@ pub(crate) fn verify_for_launch_with_options(root: &Path, force_v3: bool) -> Res
         EngineCompat::Unsupported(_) => bail!("{}", legacy::REQUIREMENT),
     };
     let l = legacy::load_for(&version_info.version)?;
-    let (exe, leaf, variant) = select_cpu_binary(root, force_v3);
+    // The pinned program may still need downloading. Verify it immediately before spawn.
+    let exe = root.join("bin/huatweni-native.exe");
+    let variant = "native";
     let stamp = InstallStamp::capture(
         root,
         &Map::new(),
         &[
             "launcher-manifest.json",
             "bin/version.json",
-            "bin/larp.exe",
-            "bin/larp-znver5.exe",
-            "bin/larp-alderlake.exe",
             "lmb.toml",
             "env.ini",
         ],
     )?;
-    let (image_file, hash) =
-        open_read_guard(&exe).with_context(|| format!("Cannot verify bin/{leaf}"))?;
-    let profile_image = if leaf != "larp.exe" && root.join("bin/larp.exe").is_file() {
-        Some(open_read_guard(&root.join("bin/larp.exe"))?.0)
-    } else {
-        None
-    };
+    let hash = String::new();
+    let profile_image = None;
     ensure!(stamp.unchanged()?, "Build changed during verification");
     Ok(Release {
         stamp,
-        image: Some(image_file),
+        image: None,
         profile_image,
         exe,
         hash,
@@ -1548,12 +1430,7 @@ pub fn verify_signed(root: &Path, pin: &[u8; 32]) -> Result<Release> {
             "env.ini",
         ],
     )?;
-    let (_, _, detected_variant) = select_cpu_binary(root, false);
-    let variant = if m.binaries.contains_key(detected_variant) {
-        detected_variant
-    } else {
-        "x86-64-v3"
-    };
+    let variant = "x86-64-v3";
     let b = m.binaries.get(variant).context("unsupported CPU")?;
     ensure!(
         m.files.get(&b.path) == Some(&b.sha256),
@@ -1742,13 +1619,12 @@ mod tests {
             d.path().join("bin/version.json"),
             br#"{"version":"v0.7.0","config_schema":1}"#,
         )?;
-        fs::write(d.path().join("bin/larp.exe"), b"rebuilt-v070-binary")?;
         let Inventory::Verified(rel) = discover(d.path()) else {
             panic!("v0.7.0 runtime should verify cleanly");
         };
         assert!(rel.is_v07);
         assert_eq!(rel.version, "v0.7.0");
-        assert_eq!(rel.cpu_variant, "x86-64-v3");
+        assert_eq!(rel.cpu_variant, "native");
         Ok(())
     }
 

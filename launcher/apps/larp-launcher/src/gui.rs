@@ -1,7 +1,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 use anyhow::{Context, Result, bail, ensure};
 use larp_launcher::{
-    self as core, discover, frontier, launch, migrate, nv_heap, preflight, report, saves,
+    self as core, discover, frontier, launch, migrate, preflight, report, saves,
     steam_shortcut as steam, store, update_feed, updater,
 };
 use larp_settings::{legacy, lmb_config::LmbConfig};
@@ -101,7 +101,6 @@ const BACK: u32 = 4;
 const DONE: u32 = 5;
 const STEAM: u32 = 7;
 const REPORT: u32 = 8;
-const HEAP: u32 = 9;
 const PRESET: u32 = 10;
 const NAV: u32 = 20;
 const UNDO: u32 = 35;
@@ -157,10 +156,6 @@ const UPDATE_DISMISS: u32 = 81;
 const TEST_BUILDS: u32 = 89;
 const UPDATE_CHECK: u32 = 90;
 const OLD_CACHE: u32 = 82;
-const INSTALL_NATIVE: u32 = 96;
-const PREP_NATIVE: u32 = 97;
-const REMOVE_NATIVE: u32 = 98;
-const CLEAR_NATIVE: u32 = 99;
 const ROW: u32 = 100;
 const TITLE: u32 = 400;
 const MUSIC_START: u32 = 94;
@@ -306,11 +301,9 @@ enum InputMode {
 }
 #[derive(Debug)]
 enum Job {
-    Native(&'static str),
     Cleaned(u64),
     Steam,
     Report(PathBuf),
-    Heap(nv_heap::Record),
     Updated(updater::UpdateApplyReport),
     Cache(u64),
     OldCache(u64),
@@ -320,26 +313,6 @@ enum Job {
 struct Task {
     worker: std::thread::JoinHandle<Result<Job>>,
     label: &'static str,
-}
-struct HeapReading {
-    dir: PathBuf,
-    gpu: String,
-    driver: String,
-    leaf: String,
-    target: u32,
-    value: Option<u32>,
-}
-impl HeapReading {
-    fn record(self) -> Result<nv_heap::Record> {
-        nv_heap::Record::observe(
-            &self.dir,
-            &self.gpu,
-            &self.driver,
-            &self.leaf,
-            Some(self.target),
-            self.value,
-        )
-    }
 }
 pub(crate) type Http = Arc<dyn updater::HttpClient + Send + Sync>;
 type Stamp = Option<(SystemTime, u64)>;
@@ -382,7 +355,6 @@ pub struct AppState {
     http: Http,
     page: Page,
     focus: u32,
-    native_confirm: Option<u32>,
     slider_drag: Option<(u32, f32, f32)>,
     down: Option<(u32, Part)>,
     hover: Option<u32>,
@@ -400,9 +372,6 @@ pub struct AppState {
     first_steam: bool,
     close_steam: bool,
     include_save: bool,
-    heap: Option<nv_heap::Record>,
-    heap_status: String,
-    probe: Option<std::thread::JoinHandle<Result<HeapReading>>>,
     snapshots: Vec<store::SnapshotInfo>,
     save_sources: Vec<saves::SaveSource>,
     /// What the last import or restore did, shown on the setup step.
@@ -410,8 +379,6 @@ pub struct AppState {
     backups: Vec<PathBuf>,
     last_report: Option<PathBuf>,
     developer_mode: Option<bool>,
-    /// The optional Beer RR engine is installed.
-    beer: bool,
     undo: Option<String>,
     message: String,
     until: f64,
@@ -524,12 +491,6 @@ impl AppState {
     pub(crate) fn open_with(root: &Path, art: PathBuf, smoke: bool, http: Http) -> Result<Self> {
         let real_root = legacy_cache::real_directory(root);
         let root = core::resolved_root(root)?;
-        #[cfg(windows)]
-        let (verified, probe) = match nv_heap::open(&root) {
-            Ok((release, probe)) => (Ok(release), probe),
-            Err(e) => (Err(e), None),
-        };
-        #[cfg(not(windows))]
         let verified = discover::verify(&root);
         let (release, banner) = match verified {
             Ok(r) => (Some(r), None),
@@ -562,7 +523,6 @@ impl AppState {
             } else {
                 std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
             },
-            beer: root.join(discover::BEER_RR).is_file(),
             root,
             art,
             smoke,
@@ -570,12 +530,6 @@ impl AppState {
             titles,
             release,
             version,
-            heap_status: if hw.vendor == Some(0x10de) {
-                "NVIDIA driver profile unavailable for this build"
-            } else {
-                "Requires a supported NVIDIA graphics card"
-            }
-            .into(),
             hw,
             banner,
             cfg: LmbConfig::default(),
@@ -599,7 +553,6 @@ impl AppState {
             http,
             page: Page::Home,
             focus: PLAY,
-            native_confirm: None,
             slider_drag: None,
             down: None,
             hover: None,
@@ -617,8 +570,6 @@ impl AppState {
             first_steam: false,
             close_steam: false,
             include_save: false,
-            heap: None,
-            probe: None,
             snapshots: vec![],
             save_sources: vec![],
             save_note: String::new(),
@@ -688,33 +639,7 @@ impl AppState {
         }
         s.check_steam();
         s.passive_update_check(std::env::var_os(updater::EXTERNAL_UPDATER_VAR).as_deref());
-        #[cfg(windows)]
-        if !smoke
-            && let Some(r) = &s.release
-            && s.banner.is_none()
-            && let Some(target) = nv_heap::target(s.hw.vendor, s.hw.dedicated_mib)
-            && let Some(leaf) = r.exe.file_name().and_then(|n| n.to_str())
-        {
-            let leaf = leaf.to_owned();
-            let gpu = s.hw.gpu.clone().unwrap_or("NVIDIA".into());
-            let driver = s.hw.driver_version.clone().unwrap_or_else(|| "unknown".into());
-            match std::thread::Builder::new().spawn(move || {
-                let dir = nv_heap::profile_dir().context("Cannot access NVIDIA profile folder")?;
-                let v = probe.context("NVIDIA profile unavailable")?.query()?;
-                Ok(HeapReading {
-                    dir,
-                    gpu,
-                    driver,
-                    leaf,
-                    target,
-                    value: v,
-                })
-            }) {
-                Ok(p) => s.probe = Some(p),
-                Err(e) => s.heap_status = format!("Cannot start NVIDIA profile check · {e}"),
-            }
-        }
-        if !smoke && s.probe.is_none() {
+        if !smoke {
             s.start_health();
         }
         Ok(s)
@@ -826,9 +751,8 @@ impl AppState {
         let root = self.root.clone();
         let cfg = self.cfg.clone();
         let hw = self.hw.clone();
-        let heap = self.heap.as_ref().and_then(|r| r.last_read);
         if let Ok(job) = std::thread::Builder::new()
-            .spawn(move || preflight::run_health_checks(&root, &cfg, &hw, heap))
+            .spawn(move || preflight::run_health_checks(&root, &cfg, &hw, None))
         {
             self.health_job = Some(job);
         }
@@ -1061,7 +985,6 @@ impl AppState {
     }
     pub(crate) fn activated(&mut self) {
         self.refresh_developer_mode();
-        self.beer = self.root.join(discover::BEER_RR).is_file();
         self.check_external();
     }
     pub fn check_external(&mut self) {
@@ -1147,18 +1070,12 @@ impl AppState {
     }
     fn visible(&self, i: usize) -> bool {
         let key = ROWS[i].key;
-        if key == "ui_theme" {
+        if matches!(key, "ui_theme" | "prewarm_tier" | "low_memory" | "vram_limit" | "ui_half" | "adaptive_pacing") {
             return false;
-        }
-        if key == "native_renderer" {
-            return self.cfg.ui.native_renderer || (self.hw.is_rtx() && (updater::native::manifest().is_some() || updater::native::installed(&self.root)));
         }
         // Where TrueKeys turns the camera its keyboard page has these, with finer steps.
         if self.hk.own_mouse && matches!(key, "mouse_sens" | "ads_sens" | "mouse_invert_y") {
             return false;
-        }
-        if key == "rr_raw" {
-            return self.beer && self.hw.is_rtx();
         }
         if key == "rr_mode" && self.cfg.graphics.upscaler != "dlss-rr" {
             return false;
@@ -1441,23 +1358,6 @@ impl AppState {
         Ok(())
     }
     fn background_jobs(&mut self) {
-        if self.probe.as_ref().is_some_and(|p| p.is_finished()) {
-            match self
-                .probe
-                .take()
-                .unwrap()
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("NVIDIA profile check stopped")))
-                .and_then(HeapReading::record)
-            {
-                Ok(r) => self.heap = Some(r),
-                Err(e) => {
-                    self.log(&format!("NVIDIA profile check failed: {e:#}"));
-                    self.heap_status = format!("Profile check failed · {e:#}")
-                }
-            }
-            self.start_health();
-        }
         if self.health_job.as_ref().is_some_and(|j| j.is_finished()) {
             match self.health_job.take().unwrap().join() {
                 Ok(Ok(report)) => self.health = Some(report),
@@ -1535,7 +1435,6 @@ impl AppState {
             other => other?,
         };
         match job {
-            Job::Native(note) => self.toast(note.into(), None),
             Job::Cleaned(bytes) => self.toast(
                 format!(
                     "Freed {} from old v0.5 shader cache",
@@ -1552,10 +1451,6 @@ impl AppState {
                 self.toast(format!("Report saved · {}", p.display()), None);
                 self.last_report = Some(p.clone());
                 return Ok(Action::Reveal(p));
-            }
-            Job::Heap(r) => {
-                self.toast(format!("NVIDIA shader heap · {:?}", r.state), None);
-                self.heap = Some(r)
             }
             Job::Updated(r) => {
                 if r.awaiting_exit {
@@ -1611,7 +1506,7 @@ impl AppState {
         let now = Instant::now();
         if now >= l.next_read {
             l.next_read = now + Duration::from_millis(125);
-            if let Some(p) = launch::read_prewarm_progress(&home).or_else(|| self.cfg.ui.native_renderer.then(|| launch::native_progress(&home)).flatten()) {
+            if let Some(p) = launch::read_prewarm_progress(&home).or_else(|| launch::native_progress(&home)) {
                 let ready = p.phase == "window_ready";
                 l.progress = Some(p);
                 if ready && !l.hidden {
@@ -1754,7 +1649,6 @@ impl AppState {
     fn crash_fix(&mut self, fix: Fix) -> Result<Action> {
         let root = self.root.clone();
         match fix {
-            Fix::Heap => return self.activate(HEAP, 1, None),
             Fix::Skip(hashes) => {
                 let merged = preflight::apply_skip_pipelines(&root, &hashes)?;
                 self.reload_cfg();
@@ -1762,11 +1656,6 @@ impl AppState {
                     format!("{} shader pipeline(s) skipped next launch", merged.len()),
                     None,
                 );
-            }
-            Fix::V3 => {
-                preflight::apply_force_v3(&root)?;
-                self.reload_cfg();
-                self.toast("Next launch uses the x86-64-v3 build".into(), None);
             }
             Fix::ClearCache => return self.activate(CACHE_CLEAR, 1, None),
             Fix::Restore => {
@@ -1863,9 +1752,6 @@ impl AppState {
     fn activate(&mut self, id: u32, dir: i32, fraction: Option<f32>) -> Result<Action> {
         use Page::*;
         let root = self.root.clone();
-        if self.native_confirm != Some(id) {
-            self.native_confirm = None;
-        }
         if id != CONFIRM_CLEAN {
             self.cleanup.disarm();
         }
@@ -1981,6 +1867,8 @@ impl AppState {
                 } else {
                     self.commit_edits(false)?;
                     self.flush()?;
+                    // Mods still being prepared go on after the game.
+                    self.mods.stop_build();
                     return Ok(Action::Play);
                 }
             }
@@ -1994,35 +1882,6 @@ impl AppState {
                 }
             }
             id if (PRESET..PRESET + PRESETS.len() as u32).contains(&id) => self.preset((id - PRESET) as usize)?,
-            INSTALL_NATIVE..=CLEAR_NATIVE => {
-                ensure!(self.writable() && !self.busy() && self.hw.is_rtx(), "Native renderer unavailable");
-                if id >= REMOVE_NATIVE && self.native_confirm.take() != Some(id) {
-                    self.native_confirm = Some(id);
-                    return Ok(Action::None);
-                }
-                match id {
-                    INSTALL_NATIVE => self.start("Downloading native renderer", move || {
-                        updater::native::install(&root)?;
-                        Ok(Job::Native("Native renderer installed. Turn it on in Expert."))
-                    })?,
-                    PREP_NATIVE => {
-                        let hw = self.hw.clone();
-                        self.start("Preparing native shaders", move || {
-                            launch::prepare_native(&root, &hw)?;
-                            Ok(Job::Native("Shader preparation finished"))
-                        })?;
-                    }
-                    _ => {
-                        if id == REMOVE_NATIVE && self.cfg.ui.native_renderer {
-                            self.save_now("Classic renderer", |c| { c.ui.native_renderer = false; Ok(()) })?;
-                        }
-                        self.start("Removing native files", move || {
-                            updater::native::remove(&root, id == CLEAR_NATIVE)?;
-                            Ok(Job::Native(if id == CLEAR_NATIVE { "Converted files removed" } else { "Renderer removed. Converted files kept." }))
-                        })?;
-                    }
-                }
-            }
             WARP_FG_OFF => self.save_now("Frame generation off", |c| {
                 frontier::apply_guardrail_fix(c, &frontier::GuardrailFixAction::DisableFg);
                 Ok(())
@@ -2271,18 +2130,6 @@ impl AppState {
                     })?))
                 })?;
             }
-            #[cfg(windows)]
-            HEAP => {
-                ensure!(self.writable(), "Read only");
-                let mut r = self.heap.clone().context("No NVIDIA profile")?;
-                self.start("Updating NVIDIA profile", move || {
-                    let retry = r.state != nv_heap::State::Offer;
-                    r.fix_once(&root, &nv_heap::profile_dir()?, retry)?;
-                    Ok(Job::Heap(r))
-                })?
-            }
-            #[cfg(not(windows))]
-            HEAP => bail!("NVIDIA profile tools need Windows"),
             _ => {}
         }
         Ok(Action::None)
@@ -2334,7 +2181,6 @@ impl AppState {
     }
     pub fn polling(&self) -> bool {
         self.busy()
-            || self.probe.is_some()
             || self.pending.is_some()
             || self.health_job.is_some()
             || self.update_job.is_some()
@@ -2383,7 +2229,7 @@ impl AppState {
             return Err(e);
         }
         let native_log = self.home().join("logs/native-start.log");
-        if native_log.is_file() && self.cfg.ui.native_renderer {
+        if native_log.is_file() {
             fs::remove_file(native_log).context("Cannot reset native progress")?;
         }
         let progress = self.home().join("logs/prewarm-progress.json");
@@ -2403,24 +2249,6 @@ impl AppState {
             }
         }
     }
-    fn native_buttons(&self) -> Vec<(u32, &'static str)> {
-        let mut buttons = vec![];
-        if !self.hw.is_rtx() { return buttons; }
-        let installed = updater::native::installed(&self.root);
-        if updater::native::manifest().is_some() {
-            buttons.push((INSTALL_NATIVE, if installed { "Update" } else { "Install" }));
-        }
-        if installed {
-            if updater::native::manifest().is_some_and(|m| updater::native::current(&self.root, &m)) {
-                buttons.push((PREP_NATIVE, "Prepare shaders now"));
-            }
-            buttons.push((REMOVE_NATIVE, if self.native_confirm == Some(REMOVE_NATIVE) { "Confirm removal" } else { "Remove" }));
-        }
-        if self.root.join("data/native/render.pack").is_file() {
-            buttons.push((CLEAR_NATIVE, if self.native_confirm == Some(CLEAR_NATIVE) { "Confirm deletion" } else { "Delete converted files" }));
-        }
-        buttons
-    }
     fn list_step(&mut self, key: u32) -> bool {
         if !self.page.list() {
             return false;
@@ -2434,10 +2262,6 @@ impl AppState {
                 Item::Head(_) | Item::Themes => None,
             })
             .collect();
-        if let Some(i) = ROWS.iter().position(|row| row.key == "native_renderer")
-            && let Some(n) = ids.iter().position(|id| *id == ROW + i as u32) {
-            ids.splice(n+1..n+1, self.native_buttons().into_iter().map(|b| b.0));
-        }
         if self.page == Page::Audio {
             ids.splice(0..0, [MUSIC_START, MUSIC_LOAD]);
         }

@@ -17,14 +17,7 @@ pub(super) fn fixture(root: &Path, source: Option<&Path>, art: PathBuf) -> Resul
     if let Some(source) = source {
         let rel = discover::verify(source)?;
         let mut files = vec!["bin/version.json"];
-        if rel.is_v07 {
-            files.push("bin/larp.exe");
-            for variant in ["bin/larp-alderlake.exe", "bin/larp-znver5.exe", discover::BEER_RR] {
-                if source.join(variant).is_file() {
-                    files.push(variant);
-                }
-            }
-        } else {
+        if !rel.is_v07 {
             ensure!(legacy::canonical(&rel.version) == legacy::V06);
             files.extend(l.index.files.keys().map(String::as_str).filter(|n| !n.starts_with("bin/streamline/")));
         }

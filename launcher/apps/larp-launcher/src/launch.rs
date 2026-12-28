@@ -311,6 +311,7 @@ fn signed_texture_bias_precedence() {
     }
 }
 
+#[cfg(test)]
 fn logs(root: &Path) -> Result<(fs::File, fs::File)> {
     let log = crate::saves::home::home(root).join("logs");
     clean(&log)?;
@@ -376,7 +377,6 @@ fn play_uses_verified_engine_capabilities_and_migrates_under_its_launch_lock() -
             root.join("bin/version.json"),
             format!(r#"{{"version":"{version}"}}"#),
         )?;
-        fs::write(root.join("bin/larp.exe"), b"engine")?;
         fs::write(root.join("title.exe"), b"title")?;
         fs::write(root.join("options.ini"), "ds_speaker = off\n")?;
         let settings = root.join("data/1234ABCD/settings.ini");
@@ -394,6 +394,8 @@ fn play_uses_verified_engine_capabilities_and_migrates_under_its_launch_lock() -
         for flag in ["--config", "--progress-file"] {
             assert_eq!(plan.argv.iter().any(|arg| arg == flag), v07);
         }
+        assert_eq!(plan.r.exe, plan.base.join("bin/huatweni-native.exe"));
+        assert_eq!(plan.native_renderer.is_some(), v07);
         drop(plan);
         assert_eq!(settings.exists(), !v07);
         assert_eq!(root.join("options.ini").exists(), !v07);
@@ -408,81 +410,19 @@ fn play_uses_verified_engine_capabilities_and_migrates_under_its_launch_lock() -
     Ok(())
 }
 
-#[test]
-fn beer_rr_engine_starts_only_when_wanted_possible_and_installed() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    fs::create_dir_all(root.join("bin"))?;
-    fs::write(root.join("bin/version.json"), r#"{"version":"v0.7.0"}"#)?;
-    fs::write(root.join("bin/larp.exe"), b"engine")?;
-    let hardware = |vendor, gpu: &str| discover::Hardware {
-        vendor: Some(vendor),
-        gpu: Some(gpu.into()),
-        ..Default::default()
-    };
-    let rtx = hardware(0x10de, "NVIDIA GeForce RTX 3080");
-    let started = |cfg: &LmbConfig, hw: &discover::Hardware| -> Result<bool> {
-        let mut r = discover::verify_for_launch_with_options(root, false)?;
-        let host = frontier::Host { gpu: hw.clone(), ..Default::default() };
-        let (mut vars, _) = frontier::v07_env(root, cfg, &host)?;
-        let normal = vars.clone();
-        choose_beer_rr(root, cfg, hw, &mut r, &mut vars)?;
-        let beer = r.exe.ends_with("larp-beer-rr.exe");
-        assert!(r.image.is_some());
-        if beer {
-            assert_eq!(r.hash, digest(b"beer"));
-            assert_eq!((&*vars["LARP_RR_RAW"], &*vars["LARP_RR_RAW_TITLE"]), ("1", "beer"));
-            assert_eq!(vars["LARP_FRAME_GENERATION"], "off");
-            assert_eq!(
-                Path::new(&vars["LARP_CACHE_DIR"]),
-                Path::new(&normal["LARP_CACHE_DIR"]).join("beer-rr")
-            );
-        } else {
-            assert_eq!(r.hash, digest(b"engine"));
-            assert_eq!(vars, normal);
-            assert!(!vars.contains_key("LARP_RR_RAW"));
-        }
-        Ok(beer)
-    };
-    let stock = LmbConfig::default();
-    let mut cfg = stock.clone();
-    cfg.graphics.set_beer_rr(true);
-    assert!(!started(&cfg, &rtx)?, "engine is not installed");
-    fs::write(root.join(discover::BEER_RR), b"beer")?;
-    assert!(started(&cfg, &rtx)?);
-    assert!(!started(&stock, &rtx)?);
-    assert!(!started(&cfg, &hardware(0x10de, "NVIDIA GeForce GTX 1660"))?);
-    assert!(!started(&cfg, &hardware(0x1002, "AMD Radeon RX 7900 XTX"))?);
-    cfg.graphics.rt_ultra = "off".into();
-    assert!(!started(&cfg, &rtx)?);
-    Ok(())
-}
-
 impl LaunchPlan {
-    /// Engine exe, argv, engine variables and process environment (for the VIrage benchmark).
-    pub(crate) fn benchmark_parts(&self) -> (&Path, &[String], &Map<String>, &Map<String>) {
-        (&self.r.exe, &self.argv, &self.vars, &self.env)
+    pub(crate) fn benchmark_parts(&self) -> Result<(&Path, Vec<String>, Map<String>, &Map<String>)> {
+        let mut vars = self.native_renderer.clone().context("Current launcher required")?;
+        vars.extend(self.vars.clone());
+        frontier::without_classic_distances(&mut vars, &self.env);
+        vars.insert("LARP_ENGINE".into(), "native".into());
+        vars.insert("HUATWENI_NATIVE_DIR".into(), crate::saves::home::home(&self.base).join("data/native").to_string_lossy().into_owned());
+        Ok((&self.r.exe, native_args(&self.argv), vars, &self.env))
     }
 }
 
 pub fn preflight(root: &Path, hw: &discover::Hardware) -> Result<LaunchPlan> {
     prepare(root, None, false, || Ok(hw.clone()))
-}
-
-/// Swap in the Beer RR engine and its variables when it is wanted and can run here.
-/// On an error the normal engine stays in place.
-fn choose_beer_rr(
-    root: &Path,
-    cfg: &LmbConfig,
-    hw: &discover::Hardware,
-    r: &mut Release,
-    vars: &mut Map<String>,
-) -> Result<()> {
-    if frontier::beer_rr(root, cfg, hw) {
-        discover::use_beer_rr(root, r)?;
-        frontier::beer_rr_env(vars);
-    }
-    Ok(())
 }
 
 fn prepare(
@@ -556,18 +496,18 @@ fn prepare(
 
         let host = frontier::Host::probe(root, cfg.effective_console() == "series-s", hw.clone());
         let (mut vars, mut warnings) = frontier::v07_env(root, &cfg, &host)?;
-        warnings.extend(mig.warnings);
-        // After an illegal instruction only the universal engine is safe to try.
-        if !force_v3 && let Err(err) = choose_beer_rr(root, &cfg, &hw, &mut r, &mut vars) {
-            warnings.push(format!("Beer RR engine not used: {err:#}"));
+        if let Some(m) = hw.selected_monitor(&cfg.display.monitor) {
+            vars.insert("HUATWENI_MONITOR".into(), m.device.clone());
         }
+        vars.retain(|k, _| !matches!(k.to_ascii_uppercase().as_str(), "LARP_SKIP_INTRO" | "LARP_SKIP_BINK"));
+        warnings.extend(mig.warnings);
         crate::nvidia::check_v07(root, &cfg, &hw)?;
 
         let argv = args_v07(root, &title, &cfg)?;
         let screen = hw.selected_resolution(&cfg.display.monitor);
         return Ok(LaunchPlan {
             title_id,
-            native_renderer: cfg.ui.native_renderer.then(|| native_options(root, &cfg, screen.as_deref())),
+            native_renderer: Some(native_options(root, &cfg, screen.as_deref())),
             base,
             r,
             use_v07: true,
@@ -913,21 +853,13 @@ pub fn play_with_options(
     profile: Option<&str>,
     force_v3: bool,
 ) -> Result<i32> {
-    play_inner(root, facts, profile, force_v3, false)
+    play_inner(root, facts, profile, force_v3)
 }
 
-/// Build the shader pipelines without playing (`LARP_PRELOAD=1`): the engine makes every
-/// pipeline earlier runs listed, saves them and exits, so the next start's menu hold is short.
-/// Blocks until the engine exits; the exit code is the engine's.
-pub fn preload_shaders(root: &Path, facts: Option<&str>) -> Result<i32> {
-    play_inner(root, facts, None, false, true)
-}
-
-// Native doesn't read lmb.toml. Translate only choices both renderers understand.
-// These values are never sent to the classic process, even on fallback.
 fn native_options(root: &Path, cfg: &LmbConfig, screen: Option<&str>) -> Map<String> {
     let g = &cfg.graphics;
     let mut out = Map::new();
+    out.insert("LARP_SKIP_INTRO".into(), if g.movies == "intro" { "1" } else { "0" }.into());
     if let Some(size) = frontier::display_resolution(&cfg.display.resolution, screen, false) {
         out.insert("LARP_RESOLUTION".into(), size);
     }
@@ -936,7 +868,12 @@ fn native_options(root: &Path, cfg: &LmbConfig, screen: Option<&str>) -> Map<Str
         "dlss" | "xess" | "fsr" => &g.upscaler,
         _ => "off",
     };
-    let scale = match g.upscaler_mode.as_str() {
+    let quality = if g.upscaler == "dlss-rr" && g.rr_mode != "default" {
+        &g.rr_mode
+    } else {
+        &g.upscaler_mode
+    };
+    let scale = match quality.as_str() {
         "perf" => "0.5",
         "ultra-perf" => "0.33333333",
         "ultra-quality" => "0.77",
@@ -946,7 +883,7 @@ fn native_options(root: &Path, cfg: &LmbConfig, screen: Option<&str>) -> Map<Str
     };
     let d = &cfg.display;
     for (name, value) in [
-        ("LARP_HDR", if d.hdr { "on" } else { "off" }.to_owned()),
+        ("LARP_HDR", if !d.hdr { "0" } else if d.hdr_tonemap == "renodx" { "2" } else { "1" }.to_owned()),
         ("LARP_HDR_PAPER_WHITE", d.hdr_paper_white.clamp(80, 500).to_string()),
         ("LARP_HDR_BRIGHTNESS", d.hdr_brightness.clamp(0.25, 4.).to_string()),
         ("LARP_HDR_PEAK_NITS", d.hdr_peak_nits.min(10000).to_string()),
@@ -1039,6 +976,13 @@ fn native_options(root: &Path, cfg: &LmbConfig, screen: Option<&str>) -> Map<Str
         "2x" | "3x" | "4x" if matches!(g.frame_generator.as_str(), "fsr" | "dlss" | "xess") => &g.frame_generation,
         _ => "off",
     };
+    let fg = if g.frame_generator == "xess" && g.xess_fg == "off" { "off" } else { fg };
+    if g.frame_generator == "xess" {
+        out.insert("LARP_XESS_FG".into(), fg.into());
+    }
+    if g.frame_generator == "dlss" && matches!(g.streamline.as_str(), "on" | "off") {
+        out.insert("LARP_FG_BACKEND".into(), if g.streamline == "on" { "streamline" } else { "ngx" }.into());
+    }
     out.insert("LARP_FRAME_GENERATION".into(), fg.into());
     if fg != "off" {
         out.insert("LARP_FRAME_GENERATOR".into(), g.frame_generator.clone());
@@ -1084,7 +1028,7 @@ fn native_settings_follow_tequila_071_parser_domains() {
                 let vars = native_options(Path::new("."), &cfg, None);
                 assert!(matches!(vars["LARP_FRAME_GENERATION"].as_str(), "off" | "2x" | "3x" | "4x"));
                 assert!(matches!(vars["LARP_UPSCALER"].as_str(), "off" | "dlss" | "fsr" | "xess"));
-                assert!(matches!(vars["LARP_HDR"].as_str(), "off" | "on"));
+                assert!(matches!(vars["LARP_HDR"].as_str(), "0" | "1"));
                 assert!(matches!(vars["LARP_REFLEX"].as_str(), "off" | "on" | "boost"));
             }
         }
@@ -1155,6 +1099,13 @@ fn native_maps_supported_generation_only() {
     assert_eq!(vars["LARP_RR"], "on");
     assert_eq!(vars["LARP_FRAME_GENERATION"], "2x");
     assert_eq!(vars["LARP_FRAME_GENERATOR"], "dlss");
+    cfg.graphics.streamline = "off".into();
+    cfg.graphics.rr_mode = "perf".into();
+    let vars = native_options(Path::new("."), &cfg, None);
+    assert_eq!(vars["LARP_FG_BACKEND"], "ngx");
+    assert_eq!(vars["LARP_UPSCALER_SCALE"], "0.5");
+    cfg.graphics.frame_generator = "xess".into();
+    assert_eq!(native_options(Path::new("."), &cfg, None)["LARP_XESS_FG"], "2x");
     cfg.graphics.frame_generation = "6x".into();
     assert_eq!(native_options(Path::new("."), &cfg, Some("2560x1440"))["LARP_FRAME_GENERATION"], "off");
 }
@@ -1198,7 +1149,7 @@ fn fresh_unlocker_settings(dir: &Path) -> Result<()> {
     match fs::File::create_new(dir.join("RTX40MFG-UI.ini")) {
         Ok(mut file) => {
             use std::io::Write;
-            file.write_all(b"[Overlay]\r\nFirstLaunchMenuShown=1\r\n[Compatibility]\r\nRtx30FlipMetering=0\r\n")?;
+            file.write_all(b"[Overlay]\r\nToggleKey=106\r\nFirstLaunchMenuShown=1\r\n[Compatibility]\r\nRtx30FlipMetering=0\r\n")?;
             Ok(())
         }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
@@ -1212,16 +1163,35 @@ fn a_first_start_keeps_the_unlockers_panel_closed_and_later_choices_stand() {
     let dir = tempfile::tempdir().unwrap();
     let ini = dir.path().join("RTX40MFG-UI.ini");
     fresh_unlocker_settings(dir.path()).unwrap();
+    assert!(fs::read_to_string(&ini).unwrap().contains("ToggleKey=106"));
     assert!(fs::read_to_string(&ini).unwrap().contains("FirstLaunchMenuShown=1"));
     fs::write(&ini, "[Overlay]\r\nFirstLaunchMenuShown=0\r\n").unwrap();
     fresh_unlocker_settings(dir.path()).unwrap();
     assert_eq!(fs::read_to_string(&ini).unwrap(), "[Overlay]\r\nFirstLaunchMenuShown=0\r\n");
 }
 
-// Only the helper's explicit fallback exit may restart a completed process.
+#[test]
+fn native_hdr_modes() {
+    let mut cfg = LmbConfig::default();
+    for (enabled, style, value) in [(false, "renodx", "0"), (true, "renodrt", "1"), (true, "hdr10", "1"), (true, "renodx", "2")] {
+        cfg.display.hdr = enabled;
+        cfg.display.hdr_tonemap = style.into();
+        assert_eq!(native_options(Path::new("."), &cfg, None)["LARP_HDR"], value);
+    }
+}
+
+#[test]
+fn startup_movie_choices() {
+    let mut cfg = LmbConfig::default();
+    for (mode, skip) in [("intro", "1"), ("all", "0"), ("off", "0")] {
+        cfg.graphics.movies = mode.into();
+        assert_eq!(native_options(Path::new("."), &cfg, None)["LARP_SKIP_INTRO"], skip);
+    }
+}
+
 fn try_native(root: &Path, args: &[String], vars: &Map<String>, overrides: &Map<String>) -> Result<i32> {
     let helper = root.join("bin/huatweni-native.exe");
-    ensure!(helper.is_file(), "Native helper is missing. Install the native components first.");
+    ensure!(helper.is_file(), "The game program is missing. Connect to the internet and retry Play.");
     let _verified = updater::native::verify(root)?;
     let home = crate::saves::home::home(root);
     let dir = home.join("data/native");
@@ -1268,21 +1238,22 @@ fn try_native(root: &Path, args: &[String], vars: &Map<String>, overrides: &Map<
     let code = match child.wait() {
         Ok(code) => code,
         Err(err) => {
-            launcher_log(root, &format!("Lost contact with native renderer. Classic will not start while saves may be open. {err:#}"));
+            launcher_log(root, &format!("Lost contact with native renderer. {err:#}"));
             return Ok(1);
         }
     };
     if code == 221 {
         let text = fs::read_to_string(log).unwrap_or_default();
         let reason = text.lines().find_map(|line| line.split_once("native: not used: ").map(|(_, why)| why))
-            .unwrap_or("Classic was selected during native setup.");
-        anyhow::bail!("{reason}");
+            .unwrap_or("The graphics card could not start the renderer.");
+        anyhow::bail!("{reason} Check your graphics card, available video memory and driver. See logs/native-start.log.");
     }
     Ok(code)
 }
 
 pub fn prepare_native(root: &Path, hw: &discover::Hardware) -> Result<()> {
     ensure!(updater::native::manifest().is_some(), "Preparation needs the matching native download");
+    updater::native::ensure_installed(root)?;
     let plan = preflight(root, hw)?;
     ensure!(plan.use_v07, "Native preparation needs the current engine");
     let cfg = store::load_lmb(root)?;
@@ -1299,9 +1270,8 @@ fn play_inner(
     facts: Option<&str>,
     profile: Option<&str>,
     force_v3: bool,
-    preload: bool,
 ) -> Result<i32> {
-    // `--play` is its own process: without this a custom theme falls back to the default.
+    updater::native::ensure_installed(root)?;
     for error in larp_settings::theme::load_dir(&root.join("themes")) {
         launcher_log(root, &error);
     }
@@ -1334,20 +1304,12 @@ fn play_inner(
         #[cfg(windows)]
         _mutex,
     } = plan;
-    let (mut vars, mut env) = (vars, env);
-    if preload {
-        ensure!(use_v07, "This version of the game has no shader preparation of its own");
-        // Whatever was set by hand: without the full list it would start the game instead of ending.
-        for (name, value) in [("LARP_PRELOAD", "1"), ("LARP_PIPELINE_DEMAND_ONLY", "0")] {
-            env.retain(|key, _| !key.trim().eq_ignore_ascii_case(name));
-            vars.insert(name.into(), value.into());
-        }
-    }
+    let (mut vars, env) = (vars, env);
+    let mut native = native_renderer.context("Update the launcher to play with the current renderer")?;
     let root = base.as_path();
     if !use_v07 && r.legacy {
         seed_settings(root, &title_id, &r.version, &game, &vars, screen.as_deref())?;
     }
-    let files = logs(root)?;
     // Remove stale progress JSON before launch so Launching UI starts clean
     let home = crate::saves::home::home(root);
     let progress_file = home.join("logs/prewarm-progress.json");
@@ -1382,7 +1344,7 @@ fn play_inner(
     if let Err(err) = crate::mods::prepare_menu(root, id) {
         launcher_log(root, &format!("Menu preparation: {err:#}"));
     }
-    if !preload && let Some(dir) = argv.get(1).and_then(|title| Path::new(title).parent()) {
+    if let Some(dir) = argv.get(1).and_then(|title| Path::new(title).parent()) {
         let on = env.get(crate::truekeys::OVERRIDE).is_none_or(|v| v.trim() != "0");
         match crate::truekeys::apply(dir, on, env.get(crate::truekeys::PICKUP).is_some_and(|v| v.trim() == "1"), crate::truekeys::chosen_walk(&env)) {
             Ok(true) => launcher_log(root, &format!("truekeys: keys brought in line (hit and pick up on separate keys: {on})")),
@@ -1396,7 +1358,7 @@ fn play_inner(
     }
     // A restore may have lost power between moving out the old saves and publishing the new set.
     let saves_home = crate::saves::home::home(root);
-    let _saves_guard = if !preload && discover::valid_title_id(&title_id) && saves_home.is_dir() {
+    let _saves_guard = if discover::valid_title_id(&title_id) && saves_home.is_dir() {
         Some(crate::saves::transaction::guard(&saves_home, &title_id)?)
     } else { None };
     // Last, with the start lock held and no game of this folder running.
@@ -1414,67 +1376,22 @@ fn play_inner(
         }
     }
     let play_log = crate::session_log::Session::start(root);
-    if let Some(mut native) = native_renderer.filter(|_| !preload) {
-        native.extend(vars.clone());
-        match try_native(root, &argv, &native, &env) {
-            Ok(code) => {
-                play_log.finish(Some(code));
-                session["image"] = "huatweni-native.exe".into();
-                session["sha256"] = discover::sha(&root.join("bin/huatweni-native.exe"))?.into();
-                session["pending"] = false.into();
-                session["exit_code"] = code.into();
-                atomic(&home.join("logs/session.json"), &canonical(&session)?)?;
-                return Ok(code);
-            }
-            Err(why) => {
-                let message = format!("Starting Classic.\n\n{why:#}");
-                launcher_log(root, &message);
-                #[cfg(windows)]
-                {
-                    use windows::{Win32::UI::WindowsAndMessaging::*, core::{HSTRING, w}};
-                    // SAFETY: both strings live through this synchronous call.
-                    unsafe {
-                        let _ = MessageBoxW(None, &HSTRING::from(message), w!("Native PC renderer"), MB_OK | MB_ICONINFORMATION);
-                    }
-                }
-            }
-        }
-    }
-    updater::native::stop_background(root)?;
-    if vars.contains_key("LARP_MFG_UNLOCKER") {
-        if let Some(Err(err)) = r.exe.parent().map(fresh_unlocker_settings) {
-            launcher_log(root, &format!("MFG Unlocker's settings were not prepared, its panel may open once. {err:#}"));
-        }
-    }
-    let mut child = match spawn(root, &r.exe, &argv, &vars, &env, files) {
-        Ok(child) => child,
-        Err(e) => {
-            session["pending"] = false.into();
-            session["spawn_failed"] = true.into();
-            let _ = atomic(&home.join("logs/session.json"), &canonical(&session)?);
-            play_log.finish(None);
-            return Err(e);
-        }
-    };
-    drop(vars);
-    drop(r);
-    drop(argv);
-    drop(env);
-    drop(game);
-    let code = match child.wait() {
-        Ok(code) => code,
-        Err(e) => {
-            play_log.finish(None);
-            return Err(e);
-        }
-    };
-    play_log.finish(Some(code));
+    native.extend(vars);
+    let result = try_native(root, &argv, &native, &env);
+    play_log.finish(result.as_ref().ok().copied());
     session["pending"] = false.into();
-    session["exit_code"] = code.into();
-    if let Err(e) = atomic(&home.join("logs/session.json"), &canonical(&session)?) {
-        eprintln!("session receipt: {e}")
+    match &result {
+        Ok(code) => {
+            session["sha256"] = discover::sha(&r.exe)?.into();
+            session["exit_code"] = (*code).into();
+        }
+        Err(err) => {
+            launcher_log(root, &format!("{err:#}"));
+            session["error"] = format!("{err:#}").into();
+        }
     }
-    Ok(code)
+    atomic(&home.join("logs/session.json"), &canonical(&session)?)?;
+    result
 }
 #[cfg(not(windows))]
 struct Child(std::process::Child);
@@ -1791,7 +1708,7 @@ mod tests {
 }
 
 pub fn log_failure(root: &Path, message: &str) -> Result<()> {
-    let p = inside(root, Path::new("logs/play.log.err"))?;
+    let p = inside(&crate::saves::home::home(root), Path::new("logs/play.log.err"))?;
     fs::create_dir_all(p.parent().unwrap())?;
     writeln!(
         fs::OpenOptions::new().create(true).append(true).open(p)?,

@@ -192,8 +192,6 @@ pub struct GraphicsConfig {
     pub tree_tessellation_enabled: bool,
     pub hair_tile_shadows: bool,
     pub rr_rt_blend: String,
-    /// Beer RR is wanted. See [`GraphicsConfig::beer_rr`] for when it can work.
-    pub rr_raw: bool,
     pub aniso_16: bool,
     pub weather_fix: bool,
     pub ui_half: String,
@@ -204,28 +202,6 @@ pub struct GraphicsConfig {
     pub stream_budget: u32,
     pub card_budget: u32,
     pub game: Map<String>,
-}
-
-impl GraphicsConfig {
-    /// Beer RR is wanted and every setting it needs is in place.
-    pub fn beer_rr(&self) -> bool {
-        self.rr_raw
-            && self.upscaler == "dlss-rr"
-            && self.rt_ultra != "off"
-            && self.rr_rt_blend == "off"
-    }
-
-    /// Turn Beer RR on together with the settings it needs, or off on its own.
-    pub fn set_beer_rr(&mut self, on: bool) {
-        self.rr_raw = on;
-        if on {
-            self.upscaler = "dlss-rr".into();
-            if self.rt_ultra == "off" {
-                self.rt_ultra = "crisp".into();
-            }
-            self.rr_rt_blend = "off".into();
-        }
-    }
 }
 
 impl Default for GraphicsConfig {
@@ -262,7 +238,6 @@ impl Default for GraphicsConfig {
             tree_tessellation_enabled: false,
             hair_tile_shadows: true,
             rr_rt_blend: "off".into(),
-            rr_raw: false,
             aniso_16: true,
             weather_fix: true,
             ui_half: "default".into(),
@@ -364,7 +339,6 @@ pub struct UiConfig {
     pub panel_scale: u32,
     pub ui_theme: String,
     pub skip_splash: bool,
-    pub native_renderer: bool,
     /// `music`, `sfx` or `off`. Before 2.2.0 this was a bool.
     pub intro_sound: String,
     pub test_builds: bool,
@@ -387,7 +361,6 @@ impl Default for UiConfig {
             panel_scale: 100,
             ui_theme: "graphite".into(),
             skip_splash: false,
-            native_renderer: false,
             intro_sound: "music".into(),
             test_builds: false,
             update_feed: "github:Huatweni/HuatwenisLauncher".into(),
@@ -631,7 +604,6 @@ impl LmbConfig {
             copy.graphics.hair_tile_shadows,
         );
         write_str(&mut out, "rr_rt_blend", &copy.graphics.rr_rt_blend);
-        write_bool(&mut out, "rr_raw", copy.graphics.rr_raw);
         write_bool(&mut out, "aniso_16", copy.graphics.aniso_16);
         write_bool(&mut out, "weather_fix", copy.graphics.weather_fix);
         write_str(&mut out, "ui_half", &copy.graphics.ui_half);
@@ -711,7 +683,6 @@ impl LmbConfig {
         write_u32(&mut out, "panel_scale", copy.ui.panel_scale);
         write_str(&mut out, "ui_theme", &copy.ui.ui_theme);
         write_bool(&mut out, "skip_splash", copy.ui.skip_splash);
-        write_bool(&mut out, "native_renderer", copy.ui.native_renderer);
         write_str(&mut out, "intro_sound", &copy.ui.intro_sound);
         write_bool(&mut out, "test_builds", copy.ui.test_builds);
         write_str(&mut out, "update_feed", &copy.ui.update_feed);
@@ -979,7 +950,6 @@ impl LmbConfig {
         self.graphics.rt_gi_ultra = false;
         self.graphics.rr_mode = "default".into();
         self.graphics.rr_rt_blend = "off".into();
-        self.graphics.rr_raw = false;
         self.graphics.hair_tile_shadows = true;
         self.graphics.aniso_16 = true;
         self.graphics.weather_fix = true;
@@ -1456,11 +1426,7 @@ impl LmbConfig {
                     }
                 }
                 "rr_rt_blend" => self.graphics.rr_rt_blend = as_string(&val).to_ascii_lowercase(),
-                "rr_raw" => {
-                    if let Some(b) = as_bool(&val) {
-                        self.graphics.rr_raw = b;
-                    }
-                }
+                "rr_raw" => {}, // obsolete renderer choice
                 "aniso_16" => {
                     if let Some(b) = as_bool(&val) {
                         self.graphics.aniso_16 = b;
@@ -1671,7 +1637,7 @@ impl LmbConfig {
                 }
                 "ui_theme" => self.ui.ui_theme = as_string(&val),
                 "skip_splash" => if let Some(b) = as_bool(&val) { self.ui.skip_splash = b; },
-                "native_renderer" => if let Some(b) = as_bool(&val) { self.ui.native_renderer = b; },
+                "native_renderer" => {},
                 "intro_sound" => {
                     let mode = as_string(&val).trim().to_ascii_lowercase();
                     if matches!(mode.as_str(), "music" | "sfx" | "off") {
@@ -2526,36 +2492,14 @@ future_ui_flag = \"keep\"\n";
     }
 
     #[test]
-    fn beer_rr_sets_what_it_needs_and_stops_when_that_changes() {
-        let mut cfg = LmbConfig::default();
-        assert!(!cfg.graphics.beer_rr());
-        cfg.graphics.upscaler = "fsr".into();
-        cfg.graphics.rr_rt_blend = "on".into();
-        cfg.graphics.set_beer_rr(true);
-        assert!(cfg.graphics.beer_rr());
-        assert_eq!(cfg.graphics.upscaler, "dlss-rr");
-        assert_eq!(cfg.graphics.rt_ultra, "crisp");
-        assert_eq!(LmbConfig::parse(&cfg.serialize()).unwrap(), cfg);
-
-        // A stronger ray tracing choice is kept.
-        cfg.graphics.rt_ultra = "max".into();
-        cfg.graphics.set_beer_rr(true);
-        assert_eq!(cfg.graphics.rt_ultra, "max");
-
-        for change in [
-            (|g| g.upscaler = "dlss".into()) as fn(&mut GraphicsConfig),
-            |g| g.rt_ultra = "off".into(),
-            |g| g.rr_rt_blend = "on".into(),
-            |g| g.set_beer_rr(false),
-        ] {
-            let mut g = cfg.graphics.clone();
-            change(&mut g);
-            assert!(!g.beer_rr());
-        }
-        for preset in PRESET_NAMES {
-            let mut c = cfg.clone();
-            c.apply_profile(preset).unwrap();
-            assert!(!c.graphics.rr_raw, "{preset}");
+    fn retired_renderers_do_not_change_settings() {
+        for native in ["true", "false"] {
+            let text = format!("[graphics]\nrr_raw = true\nmovies = \"all\"\n[ui]\nnative_renderer = {native}\nskip_splash = true\n");
+            let cfg = LmbConfig::parse(&text).unwrap();
+            assert!(cfg.ui.skip_splash);
+            assert_eq!(cfg.graphics.movies, "all");
+            let saved = cfg.serialize();
+            assert!(!saved.contains("rr_raw") && !saved.contains("native_renderer"));
         }
     }
 
@@ -2616,9 +2560,6 @@ fn density_text(val: &TomlValue) -> String {
 fn ui_preferences_round_trip() {
     let mut cfg = LmbConfig::parse("").unwrap();
     assert_eq!(cfg.ui.ui_theme, "graphite");
-    assert!(!cfg.ui.native_renderer);
-    cfg.ui.native_renderer = true;
-    assert!(LmbConfig::parse(&cfg.serialize()).unwrap().ui.native_renderer);
     assert!(!cfg.ui.skip_splash && !cfg.ui.test_builds);
     cfg.ui.skip_splash = true;
     assert_eq!(cfg.ui.intro_sound, "music");
