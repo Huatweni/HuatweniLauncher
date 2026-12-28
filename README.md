@@ -1,6 +1,6 @@
 <p align="center"><img src="launcher/apps/larp-launcher/assets/huatweni-full.png" alt="Huatweni Launcher" width="320"></p>
 
-Huatweni Launcher runs the game with the native renderer of **Tequila** in one Windows port. Pick a quality preset, check your system and launch from one window. The installer includes the launcher and runtime support files, plus Huatweni's Menu. Bring your own legally obtained Xbox Series GDK game files.
+Huatweni Launcher is a native port launcher that combines the top popular Windows ports in one: **Tequila**, **Darner**, **Hustler**, **LarpSandwich Native**, **LarpCity**, **larp-more-better** and **VODKA**. Pick a quality preset, check your system and launch from one window. The installer includes the launcher and runtime support files, plus Huatweni's Menu. Bring your own legally obtained Xbox Series GDK game files.
 
 [Download the Windows installer](https://github.com/Huatweni/HuatweniLauncher/releases/tag/v3.1.1) | [Release history](https://github.com/Huatweni/HuatweniLauncher/releases) | [Credits](CREDITS.md)
 
@@ -52,14 +52,14 @@ Check **System > Runtimes** and **Overview**, then restart the game after changi
 
 ## The renderer
 
-The native renderer makes a Windows program from your own copy of the game and runs that. It is made by [Tequila](https://github.com/recompdev/tequila) and wears our menu, overlay and settings here.
+The native renderer makes a Windows program from your own copy of the game and runs that. It combines work from several popular Windows ports: the base is [Tequila](https://github.com/recompdev/tequila), which itself grew from Hustler, Darner and LarpSandwich Native. On top come more fixes and features from Darner and LarpCity, and our own menu, overlay and settings.
 
 - **For NVIDIA RTX cards.** Other cards are not tested.
 - It needs about 11 GB of free space for the prepared shaders.
 - It is a separate download, `huatweni-native.exe`, which the launcher fetches for you and checks against a pinned SHA-256 hash.
 - If it cannot start, the launcher tells you why and keeps the log.
 
-Thank you to **recompdev**, **Xmarc** and all Tequila contributors, and to the projects it grew from: Hustler, Darner and LarpSandwich Native. See the [credits](CREDITS.md#tequila).
+Thank you to everyone behind these ports: **recompdev**, **Xmarc** and all Tequila contributors, **CoinTosser** (Hustler), **TrustNo1** and **C-GDev** (Darner), **MochaMishu** (LarpSandwich Native) and the **LarpCity** contributors. See the [credits](CREDITS.md).
 
 ## Huatweni's Menu
 
@@ -115,6 +115,6 @@ The launcher can show its own Discord status. Turn it off in **Settings > Tools 
 
 ## License and credits
 
-The renderer is a changed build of [Tequila](https://github.com/recompdev/tequila). The launcher is built on [larp-more-better](https://github.com/larp-more-better/larp-more-better) and VODKA. VODKA has been discontinued: thank you to skuza and everyone who worked on it. Read [our tribute](CREDITS.md#in-memory-of-vodka). See the [license](LICENSE), [credits and third-party notices](CREDITS.md) and corresponding release tag for source. Third-party components have their own terms.
+Huatweni Launcher combines several open-source Windows ports. The renderer is a changed build of [Tequila](https://github.com/recompdev/tequila) with fixes and features from other ports. The launcher is built on [larp-more-better](https://github.com/larp-more-better/larp-more-better) and VODKA. VODKA has been discontinued: thank you to skuza and everyone who worked on it. Read [our tribute](CREDITS.md#in-memory-of-vodka). See the [license](LICENSE), [credits and third-party notices](CREDITS.md) and corresponding release tag for source. Third-party components have their own terms.
 
 This unofficial project is independent of the game developer, publisher, Microsoft and Xbox. All trademarks belong to their owners.
