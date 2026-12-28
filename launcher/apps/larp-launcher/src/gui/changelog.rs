@@ -7,6 +7,14 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.1.1",
+        "28 Dec 2026",
+        &[
+            "Huatweni's Menu (F4) has a new look that matches the F10 menu: same lettering, plain dark surfaces and clean lines.",
+            "It follows the colours of your launcher theme. A menu theme you edited yourself stays as it is.",
+        ],
+    ),
+    (
         "3.1.0",
         "28 Dec 2026",
         &[

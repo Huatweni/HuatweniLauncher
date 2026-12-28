@@ -84,7 +84,13 @@ foreach ($item in (Get-Content -Raw -LiteralPath $manifestPath -Encoding UTF8 | 
         $name -cnotmatch '^mods/(HuatweniMenu\.asi|ViceHook\.dll|HuatweniMenu/.+)$' -or $menu.Contains($name)) {
         throw "Forbidden or duplicate menu path: $name"
     }
-    $file = Get-Item -LiteralPath (Join-Path $MenuRoot $name)
+    # Our own look of the menu (theme, header, English texts) is in git beside this script.
+    $path = Join-Path $MenuRoot $name
+    if ($name.StartsWith('mods/HuatweniMenu/')) {
+        $own = Join-Path $PSScriptRoot ('menu/' + $name.Substring(18))
+        if (Test-Path -LiteralPath $own -PathType Leaf) { $path = $own }
+    }
+    $file = Get-Item -LiteralPath $path
     if ($file.PSIsContainer -or !$file.Length -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Expected a nonempty regular file for $name"
     }
@@ -249,22 +255,18 @@ if ($hasPlugin) {
     "$channel."
     ""
     # Short public notes of this version. Older ones are on the release page and in the history of this file.
-    if ($Version -eq '3.1.0') {
-        "## Changes since 3.0.1"
+    if ($Version -eq '3.1.1') {
+        "## Changes since 3.1.0"
         ""
-        "- One renderer: the native one. Classic and Beer RR are gone. Your settings and saves move over by themselves."
-        "- The renderer is now based on Tequila 0.8.0. The first start after this update prepares the shaders again."
-        "- The trigger pressure meter is back, and pool and minigames have their own keys."
-        "- Prompts show the right key, and short presses work on the phone."
-        "- The walking cats are back while the game is prepared, and skipping the intro works."
-        "- Two included mods, Welcome to Miami and Vrais Logos Voitures, are on by default and can be switched off under MODS. Add the author's original ZIP to the mod-packages folder; it is not part of this download."
-        "- An NVIDIA RTX card is needed. Other cards are not tested."
+        "- Huatweni's Menu (F4) has a new look that matches the F10 menu: same lettering, plain dark surfaces and clean lines."
+        "- It follows the colours of your launcher theme. A menu theme you edited yourself stays as it is."
+        "- The renderer is the same as in 3.1.0, so your shaders do not have to be prepared again."
         ""
-        "Thanks to [Tequila](https://github.com/recompdev/tequila), Darner and LarpCity, whose work is in this release."
+        "Huatweni's Menu is built on [Kerosene](https://github.com/ACDevkit/Kerosene) by ACDevkit and its contributors."
         ""
         "The file huatweni-native.exe below is the renderer. The launcher downloads and checks it for you."
         ""
-        "[Launcher source](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-$Version)"
+        "[Launcher source](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.1.0)"
         ""
         "## Installation"
         ""

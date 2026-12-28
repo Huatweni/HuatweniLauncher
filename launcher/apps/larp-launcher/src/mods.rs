@@ -504,43 +504,85 @@ fn reconcile_bridge(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn menu_skin(template: &str, p: &larp_settings::theme::Palette) -> String {
-    let mut skin = template
-        .replace("Inter-SemiBold.ttf", "Montserrat-SemiBold.ttf")
-        .replace("Inter-Regular.ttf", "Montserrat-Medium.ttf")
-        .replace("header.png", "launcher-logo.png")
-        .replace("menu_radius       = 22", "menu_radius       = 10")
-        .replace("select_radius       = 12", "select_radius       = 10")
-        .replace("corner_radius     = 12", "corner_radius     = 10")
-        .replace("desc_radius       = 16", "desc_radius       = 10")
-        .replace("notify_radius     = 16", "notify_radius     = 10")
-        .replace("select_shadow_size  = 12", "select_shadow_size  = 4")
-        .replace("#2E7C8A80", "#2E7C8A38")
-        .replace("#1C1E25DE", "#1C1E25F2")
-        .replace("slider_fill_color = #FFFFFF40", "slider_fill_color = $blue");
-    // Resolve through placeholders so a custom color matching a stock token
-    // can't be replaced a second time. Preserve each original alpha suffix.
+// Setup keeps existing INIs and updates ship a .stock beside the live file.
+// Use one template for every install route, including an older parked menu.
+const MENU_THEME: &str = include_str!("../../../../tools/release/menu/themes/huatweni.ini");
+
+fn menu_skin(p: &larp_settings::theme::Palette) -> String {
     let colors = [
-        ("1C1E25", p.surface),
-        ("16181E", p.bg),
-        ("45E0FF", p.accent),
-        ("FF5C9E", p.secondary),
-        ("F4F5F8", p.text),
-        ("A3A8B8", p.muted),
-        ("6E7385", p.muted),
-        ("3A3D48", p.raised),
-        ("FFFFFF", p.text),
-        ("24646F", p.accent),
-        ("2E7C8A", p.accent),
-        ("3A8E9C", p.accent),
+        ("$surface", p.surface), ("$bg", p.bg), ("$raised", p.raised),
+        ("$accent", p.accent), ("$secondary", p.secondary),
+        ("$text", p.text), ("$muted", p.muted), ("$edge", p.border),
     ];
-    for (key, _) in colors {
-        skin = skin.replace(&format!("#{key}"), &format!("@{key}@"));
+    let mut body = String::new();
+    for line in MENU_THEME.lines() {
+        let key = line.split_once('=').map(|(key, _)| key.trim());
+        if let Some((name, value)) = colors.iter().find(|(name, _)| Some(*name) == key) {
+            body.push_str(&format!("{name} = #{value:06X}"));
+        } else {
+            body.push_str(line);
+        }
+        body.push('\n');
     }
-    for (key, value) in colors {
-        skin = skin.replace(&format!("@{key}@"), &format!("#{value:06X}"));
+    format!("# Launcher skin {:x}\n{body}", Sha256::digest(body.as_bytes()))
+}
+
+fn stock_theme(data: &[u8]) -> bool {
+    data == MENU_THEME.as_bytes()
+        // 2.2.1, 3.0.0, 3.0.1 and 3.1.0 all shipped the same template.
+        || format!("{:x}", Sha256::digest(data))
+            == "e0741265fa7721c83e58cd3fabe1faba44afd34739214b24be8e27eccb9bc0e3"
+}
+
+fn launcher_skin(data: &[u8]) -> bool {
+    let Some((stamp, body)) = std::str::from_utf8(data).ok().and_then(|s| s.split_once('\n')) else {
+        return false;
+    };
+    stamp == format!("# Launcher skin {:x}", Sha256::digest(body.as_bytes()))
+}
+
+fn prepare_theme(root: &Path, id: &str) -> Result<()> {
+    let dir = root.join("mods/HuatweniMenu/themes");
+    let ini = dir.join("huatweni.ini");
+    let backup = dir.join("huatweni.ini.original");
+    check(root, &ini)?;
+    check(root, &backup)?;
+    fs::create_dir_all(&dir)?;
+    let skin = menu_skin(larp_settings::theme::palette(id));
+    let current = if ini.try_exists()? {
+        let data = fs::read(&ini)?;
+        if !launcher_skin(&data) && !stock_theme(&data) {
+            return Ok(());
+        }
+        Some(data)
+    } else {
+        None
+    };
+    // Preserve a manually edited backup, but never render from a stale one.
+    if backup.try_exists()? {
+        let old = fs::read(&backup)?;
+        if old != MENU_THEME.as_bytes() && stock_theme(&old) {
+            crate::atomic(&backup, MENU_THEME.as_bytes())?;
+        }
+    } else {
+        crate::atomic(&backup, MENU_THEME.as_bytes())?;
     }
-    skin
+    if current.as_deref() != Some(skin.as_bytes()) {
+        crate::atomic(&ini, skin.as_bytes())?;
+    }
+    // Only retire our own assets after replacing the theme that needed them.
+    for (name, hash) in [
+        ("Montserrat-Medium.ttf", "cd161cba3a3cdcf68ad721920fcd164c87e7b7cc9e6bad510278c3fa378d91d2"),
+        ("Montserrat-SemiBold.ttf", "b4e1563393d73fdff491a869441245aef31add2ec03d9c97a6dae4de07c52fd0"),
+        ("launcher-logo.png", "693c2cb959bb01f4cadbbdf142f5c71c81416e04be716c33bdb7add1af0e5057"),
+    ] {
+        let path = dir.join("huatweni").join(name);
+        check(root, &path)?;
+        if path.is_file() && format!("{:x}", Sha256::digest(fs::read(&path)?)) == hash {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 /// The mod menu's hotkeys that are automatic, as they are in Classic.
@@ -585,9 +627,11 @@ fn menu_keys(old: &str) -> String {
 pub(crate) fn prepare_menu(root: &Path, id: &str) -> Result<()> {
     reconcile_menu(root)?;
     reconcile_bridge(root)?;
-    let dir = root.join("mods/HuatweniMenu/themes");
-    let ini = dir.join("huatweni.ini");
-    if !root.join(HUATWENI).is_file() {
+    let menu = root.join(HUATWENI);
+    if !menu.is_file() {
+        if off(&menu).is_file() {
+            prepare_theme(root, id)?;
+        }
         return Ok(());
     }
     // Auto depends on the program: with the native renderer the menu does not know it and takes F7, F8, F9, F11
@@ -595,79 +639,13 @@ pub(crate) fn prepare_menu(root: &Path, id: &str) -> Result<()> {
     // So each automatic key is written down as it is in Classic, where nothing changes by that.
     let settings = root.join("mods/HuatweniMenu/settings.ini");
     check(root, &settings)?;
+    fs::create_dir_all(root.join("mods/HuatweniMenu"))?;
     let old = if settings.is_file() { fs::read_to_string(&settings)? } else { String::new() };
     let updated = menu_keys(&old);
     if updated != old {
         crate::atomic(&settings, updated.as_bytes())?;
     }
-    // Updates ship the theme as .stock so that they never replace a custom one.
-    let stock = dir.join("huatweni.ini.stock");
-    if !ini.try_exists()? && stock.is_file() {
-        check(root, &stock)?;
-        check(root, &ini)?;
-        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-        file.write_all(&fs::read(stock)?)?;
-        file.persist_noclobber(&ini)?;
-    }
-    if !ini.is_file() {
-        return Ok(());
-    }
-    check(root, &ini)?;
-    let backup = dir.join("huatweni.ini.original");
-    check(root, &backup)?;
-    let current = fs::read_to_string(&ini)?;
-    if !backup.exists() {
-        if !current.contains(r"huatweni\Inter-SemiBold.ttf") {
-            return Ok(());
-        }
-        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-        file.write_all(current.as_bytes())?;
-        file.persist_noclobber(&backup)?;
-    }
-    let template = fs::read_to_string(backup)?;
-    // Keep later hand edits intact, including a replacement from a menu update.
-    if current != template {
-        let Some((stamp, body)) = current.split_once('\n') else {
-            return Ok(());
-        };
-        if stamp != format!("# Launcher skin {:x}", Sha256::digest(body.as_bytes())) {
-            return Ok(());
-        }
-    }
-    let body = menu_skin(&template, larp_settings::theme::palette(id));
-    let skin = format!(
-        "# Launcher skin {:x}\n{body}",
-        Sha256::digest(body.as_bytes())
-    );
-    let assets: [(&str, &[u8]); 4] = [
-        (
-            "Montserrat-SemiBold.ttf",
-            include_bytes!("../../../assets/fonts/Montserrat-SemiBold.ttf"),
-        ),
-        (
-            "Montserrat-Medium.ttf",
-            include_bytes!("../../../assets/fonts/Montserrat-Medium.ttf"),
-        ),
-        (
-            "launcher-logo.png",
-            include_bytes!("../assets/huatweni.png"),
-        ),
-        ("huatweni.ini", skin.as_bytes()),
-    ];
-    for (name, data) in assets {
-        let dest = if name == "huatweni.ini" {
-            ini.clone()
-        } else {
-            dir.join("huatweni").join(name)
-        };
-        check(root, &dest)?;
-        if fs::read(&dest).ok().as_deref() != Some(data) {
-            let mut file = tempfile::NamedTempFile::new_in(dest.parent().unwrap())?;
-            file.write_all(data)?;
-            file.persist(dest)?;
-        }
-    }
-    Ok(())
+    prepare_theme(root, id)
 }
 
 #[cfg(test)]
@@ -788,11 +766,77 @@ mod tests {
             fs::read_to_string(&keys)?,
             "# menu_key: auto\r\nmenu_key=F6\r\nclean_key=F3\r\nghost_key=none\r\nsearch_key=Home\r\nnoclip_key=auto\r\nfirst_person_key=F12\r\nx=1"
         );
-        assert_eq!(fs::read(&ini)?, fs::read(ini.with_extension("ini.stock"))?);
+        assert!(launcher_skin(&fs::read(&ini)?));
         fs::write(&ini, b"custom")?;
         prepare_menu(root, "")?;
         assert_eq!(fs::read(&ini)?, b"custom");
         Ok(())
+    }
+
+    #[test]
+    fn menu_theme_fresh_repeated_and_edited() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        files(root, &[OURS])?;
+        let ini = root.join("mods/HuatweniMenu/themes/huatweni.ini");
+        let backup = ini.with_extension("ini.original");
+        prepare_menu(root, "light")?;
+        let light = fs::read_to_string(&ini)?;
+        assert!(light.contains("Inter-SemiBold.ttf"));
+        assert!(light.contains(r"huatweni\header.png"));
+        assert_eq!(fs::read(&backup)?, MENU_THEME.as_bytes());
+        let times = || [&ini, &backup].map(|p| p.metadata().unwrap().modified().unwrap());
+        let first = times();
+        prepare_menu(root, "light")?;
+        assert_eq!(times(), first);
+        prepare_menu(root, "graphite")?;
+        let dark = fs::read_to_string(&ini)?;
+        assert_ne!(dark, light);
+        let edited = format!("{dark}menu_radius = 3\n");
+        fs::write(&ini, &edited)?;
+        prepare_menu(root, "light")?;
+        assert_eq!(fs::read_to_string(ini)?, edited);
+        Ok(())
+    }
+
+    #[test]
+    fn menu_migrates_parked_skin_and_only_removes_stock_assets() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        files(root, &[PARKED])?;
+        let dir = root.join("mods/HuatweniMenu/themes");
+        let assets = dir.join("huatweni");
+        fs::create_dir_all(&assets)?;
+        let body = "font = Montserrat-Medium.ttf\n";
+        let ini = dir.join("huatweni.ini");
+        fs::write(&ini, format!("# Launcher skin {:x}\n{body}", Sha256::digest(body)))?;
+        let backup = dir.join("huatweni.ini.original");
+        fs::write(&backup, "custom backup")?;
+        fs::write(assets.join("launcher-logo.png"), include_bytes!("../assets/huatweni.png"))?;
+        fs::write(assets.join("Montserrat-Medium.ttf"), b"mine")?;
+        prepare_menu(root, "light")?;
+        assert!(root.join(PARKED).is_file());
+        assert!(!root.join("mods/HuatweniMenu/settings.ini").exists());
+        assert!(fs::read_to_string(ini)?.contains("Inter-Regular.ttf"));
+        assert_eq!(fs::read_to_string(backup)?, "custom backup");
+        assert!(!assets.join("launcher-logo.png").exists());
+        assert_eq!(fs::read(assets.join("Montserrat-Medium.ttf"))?, b"mine");
+        Ok(())
+    }
+
+    #[test]
+    fn menu_fills_only_palette_definitions() {
+        for p in larp_settings::theme::THEMES {
+            let skin = menu_skin(p);
+            for (key, value) in [
+                ("surface", p.surface), ("bg", p.bg), ("raised", p.raised),
+                ("accent", p.accent), ("secondary", p.secondary),
+                ("text", p.text), ("muted", p.muted), ("edge", p.border),
+            ] {
+                assert!(skin.lines().any(|line| line == format!("${key} = #{value:06X}")));
+            }
+            assert!(skin.contains("text = $text"));
+        }
     }
 
     #[test]
@@ -815,11 +859,8 @@ mod tests {
         fs::write(dir.join("huatweni.ini"), stock)?;
         prepare_menu(root, "light")?;
         prepare_menu(root, "light")?;
-        assert_eq!(
-            fs::read_to_string(dir.join("huatweni.ini.original"))?,
-            stock
-        );
-        assert!(fs::read_to_string(dir.join("huatweni.ini"))?.contains("Montserrat-SemiBold.ttf"));
+        assert!(!dir.join("huatweni.ini.original").exists());
+        assert_eq!(fs::read_to_string(dir.join("huatweni.ini"))?, stock);
         assert!(root.join("bin/ViceHook.dll").exists());
         fs::write(dir.join("huatweni.ini"), "hand edit")?;
         prepare_menu(root, "graphite")?;
@@ -864,9 +905,9 @@ mod tests {
         }
         prepare_menu(root, "light")?;
         assert!(!root.join("bin/ViceHook.dll").exists());
-        assert!(dir.join("huatweni/launcher-logo.png").is_file());
+        assert!(!dir.join("huatweni/launcher-logo.png").exists());
         let light = fs::read_to_string(dir.join("huatweni.ini"))?;
-        assert!(light.contains("Montserrat-SemiBold.ttf"));
+        assert!(light.contains("Inter-SemiBold.ttf"));
         fs::remove_file(root.join("mods/ViceHook.dll"))?;
         prepare_menu(root, "")?;
         assert_ne!(light, fs::read_to_string(dir.join("huatweni.ini"))?);
