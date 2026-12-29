@@ -401,9 +401,36 @@ fn full_requested(value: Option<&str>, card: u64) -> bool {
     }
 }
 
-/// Whether the reflections of quality `tier` are made larger after they are traced.
-fn upscales(tier: i32, full: bool) -> bool {
-    tier != 3 && !(full && (1..3).contains(&tier))
+/// Whether the title's second look at the frames before runs for quality `tier`. Below Ultra it also makes half-size reflections larger. At full
+/// size the title leaves it out, and four passes of its spatial filter blur what mirror-like paint shows. With `clear` it runs there as well
+/// (with our program 71883e40620a567a) and lets two of those passes go.
+fn upscales(tier: i32, full: bool, clear: bool) -> bool {
+    tier != 3 && (clear || !(full && (1..3).contains(&tier)))
+}
+
+/// Passes of the title's spatial filter in a quality row, and how many stay for clear paint.
+const PASSES: usize = 0x38;
+const STOCK_PASSES: i32 = 4;
+const CLEAR_PASSES: i32 = 2;
+static CLEAR_PAINT: AtomicBool = AtomicBool::new(false);
+
+/// `LARP_RT_CLEAR_PAINT=0`: full-size reflections with the title's four passes, as 3.2.2 had them.
+fn clear_requested(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+// Safety: writable title rows, before any reset. Only Medium and High, and only where both still say what the title says.
+unsafe fn clear_paint(base: usize) -> bool {
+    let rows = [1, 2].map(|tier| GI_ROWS + tier * GI_ROW + PASSES);
+    unsafe {
+        if rows.iter().any(|&row| read::<i32>(base, row) != STOCK_PASSES) {
+            return false;
+        }
+        for row in rows {
+            write(base, row, CLEAR_PASSES);
+        }
+    }
+    true
 }
 
 // Safety: writable title rows, before any reset. Validate every layer before writing.
@@ -428,7 +455,7 @@ unsafe fn sync_upscale(base: usize) {
     if UPSCALE_OK.load(Relaxed) {
         unsafe {
             let tier: i32 = read(base, GI_TIER);
-            write(base, SR_UPSCALE, u8::from(upscales(tier, FULL_REFLECTIONS.load(Relaxed))));
+            write(base, SR_UPSCALE, u8::from(upscales(tier, FULL_REFLECTIONS.load(Relaxed), CLEAR_PAINT.load(Relaxed))));
         }
     }
 }
@@ -591,7 +618,9 @@ pub(super) fn install(base: usize) {
         // Both hooks are needed when the second tile list borrows the first.
         if reset.is_ok() && destroy.is_ok() && upscale == 1 && unsafe { full_grids(base) } {
             FULL_REFLECTIONS.store(true, Relaxed);
-            tracing::info!(card_mib = card >> 20, "RT Ultra: reflections from Medium up at the size that is drawn");
+            let clear = clear_requested(std::env::var("LARP_RT_CLEAR_PAINT").ok().as_deref()) && unsafe { clear_paint(base) };
+            CLEAR_PAINT.store(clear, Relaxed);
+            tracing::info!(card_mib = card >> 20, clear, "RT Ultra: reflections from Medium up at the size that is drawn");
         } else {
             tracing::warn!("RT Ultra: full reflection grids refused, check hooks and quality rows");
         }
@@ -794,8 +823,24 @@ mod tests {
 
     #[test]
     fn the_enlarging_goes_with_the_size_of_every_quality() {
-        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, false)), [true, true, true, false]);
-        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, true)), [true, false, false, false], "Low stays halved");
+        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, false, false)), [true, true, true, false]);
+        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, true, false)), [true, false, false, false], "Low stays halved");
+        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, true, true)), [true, true, true, false], "clear paint: the second look from Medium up");
+    }
+
+    #[test]
+    fn clear_paint_changes_medium_and_high_only_and_only_the_titles_own_rows() {
+        let mut image = vec![0u32; SR_SPATIAL / 4 + 1];
+        let base = image.as_mut_ptr() as usize;
+        let row = |tier| (GI_ROWS + GI_ROW * tier + PASSES) / 4;
+        for tier in 0..4 {
+            image[row(tier)] = STOCK_PASSES as u32;
+        }
+        assert!(unsafe { clear_paint(base) });
+        assert_eq!([0, 1, 2, 3].map(|t| image[row(t)]), [4, 2, 2, 4]);
+        assert!(!unsafe { clear_paint(base) }, "numbers of somebody else stay");
+        assert_eq!([0, 1, 2, 3].map(|t| image[row(t)]), [4, 2, 2, 4]);
+        assert!(clear_requested(None) && clear_requested(Some("1")) && !clear_requested(Some("0")) && !clear_requested(Some(" off ")));
     }
 
     #[test]

@@ -79,6 +79,23 @@ fn a_button_is_pressed_only_if_it_does_nothing_of_another_keys() {
 }
 
 #[test]
+fn mouse_pressure_does_not_drive_a_car() {
+    let active = Active::of(&[
+        ("VEH_CAR_ACCELERATE", S_RT, 0), ("VEH_CAR_BRAKE", S_LT, 0),
+        ("VEH_CAR_ATTACK", S_RB, 0), ("VEH_CAR_AIM", S_LB, 0),
+        ("SCRIPT_LT", S_LT, 0), ("SCRIPT_RT", S_RT, 0),
+        ("CONTEXT_LT", S_LT, 0), ("CONTEXT_RT", S_RT, 0),
+    ]);
+    for (mouse, button) in [(1, RIGHT_SHOULDER), (2, LEFT_SHOULDER)] {
+        let (done, _, _) = press(&[mouse], Place::Car, &active, &[]);
+        assert_eq!(done.pressure, [None, None]);
+        assert_eq!(done.buttons, button);
+    }
+    let (done, _, _) = press(&[1, 2, b'W'], Place::Car, &active, &[]);
+    assert_eq!(done.pressure, [None, Some(1.)]);
+}
+
+#[test]
 fn a_drivers_keys_do_one_thing_each() {
     let active = drive();
     let driving = |held: &[u8]| {

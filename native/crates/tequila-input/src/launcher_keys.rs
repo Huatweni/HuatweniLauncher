@@ -418,6 +418,14 @@ impl Hand {
                 continue;
             }
             if map.pressure_actions.contains(&action) && active.get(action).is_some_and(|on| on.single & ((1 << 9) | (1 << 12)) != 0) {
+                // Script and context triggers can stay active in a car. Their pressure
+                // would overwrite the driver's gas or brake after W/S were sampled.
+                if matches!(vk, 1 | 2) && (place.drives() || place.flies()) {
+                    if tell_all() {
+                        self.tell(map, vk, action, place, || "skip mouse pressure while driving".to_owned());
+                    }
+                    continue;
+                }
                 let i = usize::from(map.name(action).ends_with("_RT"));
                 done.pressure[i] = Some(self.meter.level[i]);
                 continue;

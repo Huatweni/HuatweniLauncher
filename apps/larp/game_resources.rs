@@ -28,8 +28,8 @@ pub fn link() {
 101 ICON "{icon}"
 102 ICON "{launcher}"
 1 VERSIONINFO
-FILEVERSION 3,1,0,0
-PRODUCTVERSION 3,1,0,0
+FILEVERSION 3,2,3,0
+PRODUCTVERSION 3,2,3,0
 BEGIN
  BLOCK "StringFileInfo"
  BEGIN
@@ -37,8 +37,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "{title}\0"
    VALUE "ProductName", "{title}\0"
-   VALUE "ProductVersion", "3.2.0\0"
-   VALUE "FileVersion", "3.2.0\0"
+   VALUE "ProductVersion", "3.2.3\0"
+   VALUE "FileVersion", "3.2.3\0"
   END
  END
  BLOCK "VarFileInfo"
