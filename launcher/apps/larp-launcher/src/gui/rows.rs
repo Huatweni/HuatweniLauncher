@@ -102,7 +102,7 @@ pub(crate) const LAYOUT: &[(Page, Section, &[&str])] = &[
         Page::Graphics,
         Section::Effects,
         &[
-            "motion_blur", "motion_blur_limit", "depth_of_field", "vignette", "aim_vignette", "heatwave", "lens_flare",
+            "motion_blur", "motion_blur_limit", "depth_of_field", "vignette", "aim_vignette", "heatwave", "rain_fix", "weather_fix", "lens_flare",
             "cutscene_bars",
         ],
     ),
@@ -649,6 +649,22 @@ pub(crate) const ROWS: &[Row] = &[
         kind: Kind::Toggle,
         get: |c| flag(c.graphics.heatwave),
         set: |c, v| c.graphics.heatwave = on(v),
+    },
+    Row {
+        key: "rain_fix",
+        title: "Rain fix",
+        help: "Restores falling rain in wet weather. F10 can override this setting.",
+        kind: Kind::Toggle,
+        get: |c| flag(c.graphics.rain_fix),
+        set: |c, v| c.graphics.rain_fix = on(v),
+    },
+    Row {
+        key: "weather_fix",
+        title: "Weather fix",
+        help: "Keeps the seasonal weather cycle moving after missions.",
+        kind: Kind::Toggle,
+        get: |c| flag(c.graphics.weather_fix),
+        set: |c, v| c.graphics.weather_fix = on(v),
     },
     Row {
         key: "motion_blur",

@@ -7,6 +7,16 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.4",
+        "30 Dec 2026",
+        &[
+            "You can steer your car again while the phone is open or ringing. In a vehicle the Left and Right arrow keys move through the phone, on foot A and D do.",
+            "The rain fix no longer brings rain into weather that is meant to be dry.",
+            "Rain fix and Weather fix are back as switches, under Graphics, Effects.",
+            "Less ghosting on the road under and behind your car in the shade: ground the car has just uncovered gets smooth light instead of dark specks that smear.",
+        ],
+    ),
+    (
         "3.2.3",
         "29 Dec 2026",
         &[

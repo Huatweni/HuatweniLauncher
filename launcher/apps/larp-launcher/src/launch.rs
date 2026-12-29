@@ -978,7 +978,14 @@ fn native_options(root: &Path, cfg: &LmbConfig, screen: Option<&str>) -> Map<Str
     if let Some(lang) = g.game.get("language").filter(|v| !matches!(v.as_str(), "" | "default")) {
         out.insert("LARP_LANGUAGE".into(), lang.clone());
     }
-    for (name, on) in [("LARP_DEPTH_OF_FIELD", g.depth_of_field), ("LARP_VIGNETTE", g.vignette), ("LARP_HEAT_HAZE", g.heatwave)] {
+    // Empty means enabled unless F10 explicitly chose Varied. "on" would block that choice.
+    out.insert("LARP_WEATHER_FIX".into(), if g.weather_fix { "" } else { "off" }.into());
+    for (name, on) in [
+        ("LARP_RAIN_FIX", g.rain_fix),
+        ("LARP_DEPTH_OF_FIELD", g.depth_of_field),
+        ("LARP_VIGNETTE", g.vignette),
+        ("LARP_HEAT_HAZE", g.heatwave),
+    ] {
         out.insert(name.into(), if on { "on" } else { "off" }.into());
     }
     if let Some(blur) = g.game.get("motion_blur").filter(|v| matches!(v.as_str(), "on" | "off")) {
@@ -1092,6 +1099,20 @@ fn native_takes_the_keys_and_the_mouse_along() {
     cfg.controls.sensitivity = f32::NAN;
     cfg.controls.prompts = "steam".into();
     assert_eq!(sent(&cfg), ["", "1", "1", "0", ""], "what native does not know is not sent");
+}
+
+#[test]
+fn native_weather_switches_round_trip() {
+    let mut cfg = LmbConfig::parse("[graphics]\nweather_fix = false\n").unwrap();
+    assert!(cfg.graphics.weather_fix && cfg.graphics.rain_fix);
+    for (rain, weather) in [(true, false), (false, true), (true, true), (false, false)] {
+        cfg.graphics.rain_fix = rain;
+        cfg.graphics.weather_fix = weather;
+        let saved = LmbConfig::parse(&cfg.serialize()).unwrap();
+        let vars = native_options(Path::new("."), &saved, None);
+        assert_eq!(vars["LARP_RAIN_FIX"], if rain { "on" } else { "off" });
+        assert_eq!(vars["LARP_WEATHER_FIX"], if weather { "" } else { "off" });
+    }
 }
 
 #[test]

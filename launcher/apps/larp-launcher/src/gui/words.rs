@@ -60,6 +60,8 @@ const WORDS: &[(&str, &str, &str, &str)] = &[
     ("depth_of_field", "", "Blurs what is out of focus in scenes and while aiming.", "o"),
     ("vignette", "Dark picture edges", "Darkens the corners of the screen.", "o"),
     ("aim_vignette", "", "Darkens the corners while you aim or move fast.", "o"),
+    ("rain_fix", "Rain fix", "Restores falling rain in wet weather. F10 can override this setting.", "o"),
+    ("weather_fix", "Weather fix", "Keeps the seasonal weather cycle moving after missions.", "o"),
     ("heatwave", "Heat haze", "The shimmering air over hot streets.", "o"),
     ("lens_flare", "", "Light spots when you look into the sun or a lamp.", "o"),
     ("cutscene_bars", "", "Off fills the screen. Now and then you see what the bars hid.", "o"),

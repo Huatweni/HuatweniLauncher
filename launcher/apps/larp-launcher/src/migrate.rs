@@ -579,12 +579,7 @@ fn migrate_from_legacy_locked(
                         report.migrated_keys.push("graphics.aniso_16".into());
                     }
                 }
-                "weather_fix" => {
-                    if let Some(b) = parse_bool_str(v) {
-                        cfg.graphics.weather_fix = b;
-                        report.migrated_keys.push("graphics.weather_fix".into());
-                    }
-                }
+                "weather_fix" => {} // Legacy setting predates native weather.
                 "ui_half" => {
                     let s = v.to_ascii_lowercase();
                     if matches!(s.as_str(), "default" | "half" | "off") {

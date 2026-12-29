@@ -255,8 +255,15 @@ if ($hasPlugin) {
     "$channel."
     ""
     # Short public notes of this version. Older ones are on the release page and in the history of this file.
-    if ($Version -eq '3.2.3') {
-        "## Changes since 3.2.2"
+    if ($Version -eq '3.2.4') {
+        "## Changes since 3.2.3"
+        ""
+        "- You can steer your car again while the phone is open or ringing. In a vehicle the Left and Right arrow keys move through the phone, on foot A and D do."
+        "- The rain fix no longer brings rain into weather that is meant to be dry."
+        "- Rain fix and Weather fix are back as switches, under Graphics, Effects."
+        "- Less ghosting on the road under and behind your car in the shade: ground the car has just uncovered gets smooth light instead of dark specks that smear."
+        ""
+        "## Also new since 3.2.2"
         ""
         "- The left and right mouse buttons no longer make a car drive forward or backward. W and S drive, the mouse aims and shoots."
         "- Metallic and chrome car paint shows clear reflections instead of a foggy film."
@@ -275,7 +282,7 @@ if ($hasPlugin) {
         ""
         "The file huatweni-native.exe below is the renderer. The launcher downloads and checks it for you."
         ""
-        "[Launcher source](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.3)"
+        "[Launcher source](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.4)"
         ""
         "## Installation"
         ""

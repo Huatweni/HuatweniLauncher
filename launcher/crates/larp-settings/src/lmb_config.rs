@@ -193,6 +193,7 @@ pub struct GraphicsConfig {
     pub hair_tile_shadows: bool,
     pub rr_rt_blend: String,
     pub aniso_16: bool,
+    pub rain_fix: bool,
     pub weather_fix: bool,
     pub ui_half: String,
     pub low_memory: String,
@@ -239,6 +240,7 @@ impl Default for GraphicsConfig {
             hair_tile_shadows: true,
             rr_rt_blend: "off".into(),
             aniso_16: true,
+            rain_fix: true,
             weather_fix: true,
             ui_half: "default".into(),
             low_memory: "auto".into(),
@@ -607,7 +609,8 @@ impl LmbConfig {
         );
         write_str(&mut out, "rr_rt_blend", &copy.graphics.rr_rt_blend);
         write_bool(&mut out, "aniso_16", copy.graphics.aniso_16);
-        write_bool(&mut out, "weather_fix", copy.graphics.weather_fix);
+        write_bool(&mut out, "rain_fix", copy.graphics.rain_fix);
+        write_bool(&mut out, "native_weather_fix", copy.graphics.weather_fix);
         write_str(&mut out, "ui_half", &copy.graphics.ui_half);
         write_str(&mut out, "low_memory", &copy.graphics.low_memory);
         write_str(&mut out, "prewarm_tier", &copy.graphics.prewarm_tier);
@@ -955,6 +958,7 @@ impl LmbConfig {
         self.graphics.rr_rt_blend = "off".into();
         self.graphics.hair_tile_shadows = true;
         self.graphics.aniso_16 = true;
+        self.graphics.rain_fix = true;
         self.graphics.weather_fix = true;
         self.graphics.dlss_preset = "default".into();
         self.graphics.vram_limit = "off".into();
@@ -1435,7 +1439,14 @@ impl LmbConfig {
                         self.graphics.aniso_16 = b;
                     }
                 }
-                "weather_fix" => {
+                // The old switch never controlled native weather. Start native users on.
+                "weather_fix" => {}
+                "rain_fix" => {
+                    if let Some(b) = as_bool(&val) {
+                        self.graphics.rain_fix = b;
+                    }
+                }
+                "native_weather_fix" => {
                     if let Some(b) = as_bool(&val) {
                         self.graphics.weather_fix = b;
                     }
