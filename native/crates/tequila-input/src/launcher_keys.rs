@@ -510,6 +510,38 @@ pub(crate) fn rules(world: bool) -> bool {
     })
 }
 
+// Reserve only the phone's two keys in both input paths. Drivers need A/D for steering,
+// so route the arrow keys to the pad instead of their usual vehicle actions.
+fn phone_keys(place: Place) -> [u8; 2] {
+    if place.drives() || place.flies() { [0x25, 0x27] } else { *b"AD" }
+}
+
+fn phone_buttons(done: &mut Done, keys: [u8; 2], held: impl Fn(u8) -> bool) {
+    done.quiet.extend(keys);
+    if held(keys[0]) { done.buttons |= crate::pad::LEFT; }
+    if held(keys[1]) { done.buttons |= crate::pad::RIGHT; }
+}
+
+#[test]
+fn phone_navigation_leaves_driving_keys_free() {
+    for place in [Place::Foot, Place::Passenger, Place::Car, Place::Motorbike, Place::Bicycle, Place::Boat, Place::Plane, Place::Heli] {
+        let driving = !matches!(place, Place::Foot | Place::Passenger);
+        let [left, right] = if driving { [0x25, 0x27] } else { *b"AD" };
+        for (key, button) in [(left, crate::pad::LEFT), (right, crate::pad::RIGHT)] {
+            let mut done = Done::default();
+            let keys = phone_keys(place);
+            phone_buttons(&mut done, keys, |k| k == key);
+            assert_eq!(done.buttons, button, "{place:?}");
+            assert_eq!(done.quiet.as_slice(), &[left, right]);
+            for k in b"WASD " {
+                if driving || !b"AD".contains(k) {
+                    assert!(!keys.contains(k) && !done.quiet.contains(k));
+                }
+            }
+        }
+    }
+}
+
 /// The launcher's keys in this frame; `None` while they do not rule. `held`: whether a key or a button of the mouse is down.
 pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
     if !rules(around.world) {
@@ -542,14 +574,14 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
         }
         hand.phone = (now + 50, visible);
     }
-    let phone = around.world && hand.phone.1 && !around.wheel;
+    let phone = (around.world && hand.phone.1 && !around.wheel).then(|| phone_keys(around.place));
     let activity = if around.wheel { None } else { crate::pressure::activity(&active, &held,
         native_actions::right_stick_context(crate::vehicle::seat) == native_actions::StickContext::Minigame) };
     if hand.player.activity != activity && tell_all() {
         tracing::info!(?activity, "keys: new activity");
     }
     hand.player.activity = activity;
-    let blocked = |k| (open && matches!(k,14|15|0x26|0x28)) || (phone && matches!(k,b'A'|b'D'));
+    let blocked = |k| (open && matches!(k,14|15|0x26|0x28)) || (phone.is_some_and(|keys| keys.contains(&k)));
     let wants = hand.player.step(&map, now, |k| !blocked(k) && held(k), Now { place: around.place, menu: !around.world, map: on_map, wheel: around.wheel, fists });
     *lock(&ASKED) = Some(Asked { menu: !around.world, place: around.place, front: wants.front.clone() });
     if !around.world {
@@ -567,10 +599,8 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
         done.left_stick = crate::pressure::cue(crate::mouselook::take_stick_delta(), map.mouse.wheel.unwrap_or(1.));
     }
     if open { done.quiet.extend([14,15,0x26,0x28]); }
-    if phone {
-        done.quiet.extend([b'A',b'D']);
-        if held(b'A') { done.buttons |= crate::pad::LEFT; }
-        if held(b'D') { done.buttons |= crate::pad::RIGHT; }
+    if let Some(keys) = phone {
+        phone_buttons(&mut done, keys, &held);
     }
     if activity == Some("pool_aim") {
         done.quiet.extend(*b"AD");

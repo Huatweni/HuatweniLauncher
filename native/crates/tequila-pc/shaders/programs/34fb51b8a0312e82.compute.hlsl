@@ -11,7 +11,8 @@
 //   from Beer and from Darner by Volteone and HissingCat: beside something that moves no history is looked for in the pixels around (6363fa6, 258c7ab),
 //   whether a thing moves is told at its own place while the view moves (6363fa6), and the half-size light there is only kept if the pixel that wrote
 //   it was this surface (7023461). Tequila's own: a history grows up slowly (hold_grow), and beside
-//   something fast the light keeps no more than with the title's program (HOLD_FAST).
+//   something fast the light keeps no more than with the title's program (HOLD_FAST), and ground
+//   it has just uncovered takes its first light from a wider ring of like pixels (wide_like).
 //
 // What it is for: the light is gathered by probes 32 drawn pixels apart and is grainy. The title keeps next to no history on small things, and few
 // frames wherever the view moves, so soft spots as large as a probe flash on shelves and caps. With DLSS there are fewer probes on the screen, and Ray
@@ -297,18 +298,6 @@ void steady_moments(Texture2D<float4> diffTex, Texture2D<float4> zTex, Texture2D
     }
     mean = sum / n;
     spread = sqrt(max(sq / n - mean * mean, 0.0f));
-}
-
-// The gather at `at` averaged with its like neighbours (steady_moments). For pixels with next to no
-// history, such as ground a vehicle has just uncovered: there the title's rule shows one sample.
-float3 steady_fill(Texture2D<float4> diffTex, Texture2D<float4> zTex, Texture2D<float4> matTex,
-                   int2 at, int2 last, float3 centre, float z, float2 zParams, uint cls, float scale)
-{
-    float3 mean;
-    float3 spread;
-    float  n;
-    steady_moments(diffTex, zTex, matTex, at, last, centre, z, zParams, cls, scale, mean, spread, n);
-    return steady_expand(mean);
 }
 
 // With none of the reprojection's four taps on this pixel's surface, the last frame's pixels around
@@ -755,6 +744,57 @@ float3 hold_fill(Texture2D<float4> tex, int2 at, int2 last, float3 centre, uint 
     return sum / n;
 }
 
+// Tequila's own, for ground a vehicle has just uncovered (and beside a fast one, where next to no history is kept). There is one sample of a grainy
+// gather there, seen from behind the whole strip under and behind the car: dark specks, which the upscaler then draws out over the road as streaks.
+// The five by five above took nine samples of the matte light, and with no history the glossy and the translucent light were not averaged at all, as
+// nobody had looked for their like neighbours. So three rings of eight (2, 5 and 10 pixels) of the same surface at a like depth are taken there, for
+// all three lights. The probes lie 32 pixels apart, so this blurs little that was there.
+#define WIDE_ROUGH 0.45f
+static const int2 WIDE_OFFS[24] = {
+    int2(-2, -2), int2(2, -2), int2(-2, 2), int2(2, 2), int2(0, -2), int2(-2, 0), int2(2, 0), int2(0, 2),
+    int2(-2, -5), int2(5, -2), int2(2, 5),  int2(-5, 2), int2(3, -4), int2(4, 3), int2(-3, 4), int2(-4, -3),
+    int2(-9, -4), int2(4, -9), int2(9, 4),  int2(-4, 9), int2(-10, 1), int2(-1, -10), int2(10, -1), int2(1, 10)
+};
+
+// A bit for each of them that is this surface.
+uint wide_like(Texture2D<float4> zTex, Texture2D<float4> matTex, int2 at, int2 last, float z, float2 zParams, uint cls)
+{
+    uint  mask = 0u;
+    float invZ = 1.0f / max(9.99999975e-06f, z);
+    [loop]
+    for (uint i = 0u; i < 24u; i++)
+    {
+        int2  p = at + WIDE_OFFS[i];
+        float d = zTex.Load(int3(clamp(p, int2(0, 0), last), 0)).x;
+        float nz = zParams.x / ((zParams.y + 1.0f) - d);
+        bool  ok = all(p >= 0) & all(p <= last) & (d != 0.0f) & (abs(nz - z) * invZ < 0.0500000007f) &
+                   (steady_class(asuint(matTex.Load(int3(clamp(p, int2(0, 0), last), 0)).y)) == cls);
+        mask |= select(ok, 1u << i, 0u);
+    }
+    return mask;
+}
+
+// The mean of a light over this pixel (`centre`, in the space it is blended in) and those in `mask`. `matte`: every one counts, in steady_comp's
+// space; else those that have this light at all, in the space of the glossy and the translucent light.
+float3 wide_mean(Texture2D<float4> tex, int2 at, float3 centre, uint mask, float scale, bool matte, float tonemapScale)
+{
+    float3 sum = centre;
+    float  n = 1.0f;
+    [loop]
+    for (uint i = 0u; i < 24u; i++)
+    {
+        [branch]
+        if (((mask >> i) & 1u) != 0u)
+        {
+            float3 c = finite_or(tex.Load(int3(at + WIDE_OFFS[i], 0)).xyz * scale, 0.0f);
+            bool   ok = matte | ((c.x + c.y + c.z) > 0.0f);
+            sum += select(ok, matte ? steady_comp(c) : tonemap_fwd(c, tonemapScale), 0.0f);
+            n += select(ok, 1.0f, 0.0f);
+        }
+    }
+    return sum / n;
+}
+
 [WaveSize(32)]
 [numthreads(8, 4, 1)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -875,6 +915,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
     int4   holdY = 0;
     int    holdStored = 1;
     uint   holdMask = 0u;
+    // (the like pixels of wide_like; none: not looked for)
+    uint   wideMask = 0u;
     float  holdBlend = 0.0f;
     float  blendFactor = 0.0f;
     float  specHistFactor = 1.0f;
@@ -1224,6 +1266,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 prevUse = prevDiff;
                 // With next to no history the gather is averaged over its neighbours, as above.
                 curUse = select(effHistCount <= STEADY_FILL, steady_expand(mean), curDiff);
+                [branch]
+                if (besideFast & (effHistCount <= STEADY_FILL))
+                {
+                    wideMask = wide_like(depthTex, gbufMatTex, int2(pix), int2(maxCoord), linearZ, cam8.xy, surfaceClass);
+                    curUse = steady_expand(wide_mean(curDiffTex, int2(pix), steady_comp(curDiff), wideMask, expCur.x, true, 0.0f));
+                }
             }
             else
             {
@@ -1250,7 +1298,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
     [branch]
     if (!steadyBlended)
     {
-        diffOut = steady_fill(curDiffTex, depthTex, gbufMatTex, int2(pix), int2(maxCoord), curDiff, linearZ, cam8.xy, surfaceClass, expCur.x);
+        wideMask = wide_like(depthTex, gbufMatTex, int2(pix), int2(maxCoord), linearZ, cam8.xy, surfaceClass);
+        diffOut = steady_expand(wide_mean(curDiffTex, int2(pix), steady_comp(curDiff), wideMask, expCur.x, true, 0.0f));
     }
 
     // 5. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
@@ -1284,7 +1333,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float viewAlign = 0.0f;
     // How far the view turned around this point since the last frame, in radians.
     float viewTurn = 1.0f;
-    if (hasSpec | (hasTrans & (blendFactor > 0.0f)))
+    if (hasSpec | (hasTrans & ((blendFactor > 0.0f) | (wideMask != 0u))))
     {
         tonemapScale = asfloat(cbTonemap_d[9].x) * expLutTex.Load(int3(0, 0, 0)).x;
 
@@ -1314,7 +1363,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
         // Under the hold, on a wide lobe: the like neighbours' mean while the history is short, as the matte light.
         bool holdGloss = held & (rough4 >= HOLD_GUARD);
         [branch]
-        if (holdGloss & (effHistCount <= STEADY_FILL) & (holdMask != 0u))
+        if ((wideMask != 0u) & (rough4 >= WIDE_ROUGH))
+        {
+            tmSpec = wide_mean(curSpecTex, int2(pix), tmSpec, wideMask, expCur.x, false, tonemapScale);
+        }
+        else if (holdGloss & (effHistCount <= STEADY_FILL) & (holdMask != 0u))
         {
             tmSpec = hold_fill(curSpecTex, int2(pix), int2(maxCoord), tmSpec, holdMask, expCur.x, tonemapScale);
         }
@@ -1361,7 +1414,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
         transDice = hold_dice(uint2(pix), transVal, linearZ);
 
         [branch]
-        if (held & (effHistCount <= STEADY_FILL) & (holdMask != 0u) & (blendFactor > 0.0f))
+        if (wideMask != 0u)
+        {
+            transVal = tonemap_inv(wide_mean(curTransTex, int2(pix), tonemap_fwd(transVal, tonemapScale), wideMask, expCur.x, false, tonemapScale),
+                                   tonemapScale);
+        }
+        else if (held & (effHistCount <= STEADY_FILL) & (holdMask != 0u) & (blendFactor > 0.0f))
         {
             transVal = tonemap_inv(hold_fill(curTransTex, int2(pix), int2(maxCoord), tonemap_fwd(transVal, tonemapScale), holdMask,
                                              expCur.x, tonemapScale), tonemapScale);

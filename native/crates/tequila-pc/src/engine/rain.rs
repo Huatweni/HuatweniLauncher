@@ -99,6 +99,10 @@ fn precipitation(tag: u32) -> Option<(Precip, f32)> {
 /// 60% or more -> RAIN, 40% rain -> DRIZZLE, heavy rain below 60% -> RAIN and
 /// from 60% -> THUNDERSTORM (lightning only where the tag asks for real force).
 fn rainy_base_for(kind: u32, tag: Option<u32>) -> Option<usize> {
+    // A seasonal variant can have a wet family but explicitly disable drops.
+    if matches!(tag.and_then(precipitation), Some((Precip::None, _))) {
+        return None;
+    }
     let base = rainy_base(kind)?;
     if base != 12 {
         return Some(base);
@@ -417,7 +421,13 @@ impl Types {
         let rain = preset_rain_with(current, cache)?;
         let tag = self.precipitation_tag(index);
         let Some(base) = rainy_base_for(kind, tag) else {
-            return Some((rain, None));
+            // The shared preset may still be wet after a transition. Never
+            // promote it to a global rain override for a dry weather type.
+            // The original rain records can be unnamed. Keep their own
+            // intensity unless the timecycle explicitly disables precipitation.
+            let wet = RAINY_BASE_TYPES.contains(&index)
+                && !matches!(tag.and_then(precipitation), Some((Precip::None, _)));
+            return Some((if wet { rain } else { 0.0 }, None));
         };
         // The game can restore just the preset mid-blend. Keep the original
         // atmosphere while our rainy one is still in the record.
@@ -481,7 +491,7 @@ impl Types {
     fn has_missing_rain(&self, blend: Blend, cache: &mut MappedCache) -> bool {
         let mut wet_preset_rain = |index: i32| {
             let index = usize::try_from(index).ok()?;
-            rainy_base(self.kind(index, cache)?)?;
+            rainy_base_for(self.kind(index, cache)?, self.precipitation_tag(index))?;
             preset_rain_with(self.preset(index)?, cache)
         };
         let t = sanitize_interp(blend.interp);
@@ -1183,6 +1193,25 @@ mod tests {
 
     fn atmosphere_of(types: Types, index: usize) -> u32 {
         types.atmosphere(index).unwrap()
+    }
+
+    #[test]
+    fn explicit_dry_and_clear_types_release_rain_even_with_wet_data() {
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), 0.75);
+        set_word(types, 17, TYPE_ATMOSPHERE + 4, 0x03AB_85B6);
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+        assert_eq!(types.preset(17), Some(world.dry.as_ptr() as usize));
+        assert!(!types.has_missing_rain(WET, &mut state.mapped_cache));
+        set_word(types, 17, TYPE_ATMOSPHERE + 4, 0);
+        world.kind.store(0, Ordering::Relaxed);
+        types.slot(17).unwrap().store(world.wet.as_ptr() as usize, Ordering::Relaxed);
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), -1.0);
     }
 
     #[test]
