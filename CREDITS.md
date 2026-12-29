@@ -108,7 +108,7 @@ The two files, `bin/music/bootup.mp3` and `bin/music/loadingscreen.mp3`, are onl
 
 ## Huatweni's Menu
 
-Huatweni's Menu ships with the launcher. It is a renamed and themed build of [Kerosene](https://github.com/ACDevkit/Kerosene) 0.13.5 by ACDevkit and the Kerosene contributors (MIT). It is loaded with ViceHook by Ethan Aldrich. Its Body Shape feature builds on work by KLVS and Z-ROX. License and third-party notices are included with the download.
+Huatweni's Menu ships with the launcher. It is a renamed and themed build of [Kerosene](https://github.com/ACDevkit/Kerosene) 0.13.5 by ACDevkit and the Kerosene contributors (MIT), with one small change of ours (tools/release/menu/size_check_fix.py). It is loaded with ViceHook by Ethan Aldrich. Its Body Shape feature builds on work by KLVS and Z-ROX. License and third-party notices are included with the download.
 
 ## Launcher 2.2 integrations
 

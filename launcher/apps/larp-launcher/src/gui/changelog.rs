@@ -7,6 +7,14 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.1",
+        "29 Dec 2026",
+        &[
+            "Huatweni's Menu (F4) no longer says that your game version is wrong when you add money. Cash and BuckMe work again.",
+            "The same wrong message is gone from the menu's pages for car parts, body shape, looks, carrying and first person.",
+        ],
+    ),
+    (
         "3.2.0",
         "29 Dec 2026",
         &[
