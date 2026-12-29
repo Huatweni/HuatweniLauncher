@@ -255,8 +255,12 @@ if ($hasPlugin) {
     "$channel."
     ""
     # Short public notes of this version. Older ones are on the release page and in the history of this file.
-    if ($Version -eq '3.2.1') {
-        "## Changes since 3.2.0"
+    if ($Version -eq '3.2.2') {
+        "## Changes since 3.2.1"
+        ""
+        "- The game starts again. Version 3.2.1 stopped at Play with the message: Native manifest mismatch. Update needed."
+        ""
+        "## Also new since 3.2.0"
         ""
         "- Huatweni's Menu (F4) no longer says that your game version is wrong when you add money. Cash and BuckMe work again."
         "- The same wrong message is gone from the menu's pages for car parts, body shape, looks, carrying and first person."

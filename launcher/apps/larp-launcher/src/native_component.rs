@@ -7,13 +7,9 @@ const EXE: &str = "bin/huatweni-native.exe";
 const PART: &str = "bin/huatweni-native.exe.part";
 const RECEIPT: &str = "bin/huatweni-native.json";
 
-#[derive(serde::Deserialize,serde::Serialize,PartialEq,Debug)]
-pub struct Manifest {
-    pub version: String,
-    sha256: String,
-    pub size: usize,
-    file: String,
-}
+#[path = "native_manifest.rs"]
+mod native_manifest;
+pub use native_manifest::Manifest;
 
 // Portable installs have no setup receipt. Only remove the exact binaries from
 // the 3.0.0 and 3.0.1 archives, never a user's custom build with the same name.
@@ -60,10 +56,7 @@ fn keep_custom_engine_and_unrelated_files() -> Result<()> {
 }
 
 pub fn manifest() -> Option<Manifest> {
-    let m: Manifest = serde_json::from_str(option_env!("HUATWENI_NATIVE_MANIFEST")?).ok()?;
-    (m.version == env!("CARGO_PKG_VERSION") && m.file == "huatweni-native.exe"
-        && (1..=1024*1024*1024).contains(&m.size)
-        && m.sha256.len() == 64 && m.sha256.bytes().all(|v| v.is_ascii_hexdigit())).then_some(m)
+    native_manifest::parse(option_env!("HUATWENI_NATIVE_MANIFEST")?).ok()
 }
 
 pub fn installed(root: &Path) -> bool { root.join(EXE).is_file() }

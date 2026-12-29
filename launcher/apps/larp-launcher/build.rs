@@ -103,7 +103,16 @@ fn versioned(template: &str) -> String {
         .replace("@NUMERIC@", &version.replace('.', ","))
         .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
 }
+#[path = "src/native_manifest.rs"]
+mod native_manifest;
+
 fn main() {
+    println!("cargo:rerun-if-changed=src/native_manifest.rs");
+    println!("cargo:rerun-if-env-changed=HUATWENI_NATIVE_MANIFEST");
+    if let Some(raw) = option_env!("HUATWENI_NATIVE_MANIFEST") {
+        native_manifest::parse(raw)
+            .unwrap_or_else(|e| panic!("Invalid HUATWENI_NATIVE_MANIFEST: {e}"));
+    }
     println!("cargo:rerun-if-changed=build.rs");
     // Nothing in the parked supervisor may eagerly import the GUI graphics stack.
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

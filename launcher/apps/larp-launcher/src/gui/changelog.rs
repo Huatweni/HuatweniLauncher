@@ -7,6 +7,13 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.2",
+        "29 Dec 2026",
+        &[
+            "The game starts again. Version 3.2.1 stopped at Play with \"Native manifest mismatch. Update needed.\"",
+        ],
+    ),
+    (
         "3.2.1",
         "29 Dec 2026",
         &[
