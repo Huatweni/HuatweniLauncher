@@ -289,6 +289,39 @@ pub(crate) fn kept_here() -> usize {
 /// So many turns a state stays at least after a draw wanted it.
 pub(crate) const STAYS: u32 = 60;
 
+// Different states can share the same unfinished shader inside NVIDIA's driver.
+// Vodka Continued 1.1.3, issue #132 (DistaNn), GPL-3.0-or-later. Only a
+// state's first bind takes these locks. Always acquire them in ascending order.
+static FIRST_BINDS: [Mutex<()>; 256] = [const { Mutex::new(()) }; 256];
+
+fn bind_stripes(first: u64, pixel: Option<u64>) -> (usize, Option<usize>) {
+    let stripe = |hash: u64| hash.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_shr(56) as usize;
+    let a = stripe(first);
+    let Some(b) = pixel.map(stripe).filter(|&b| b != a) else { return (a, None) };
+    (a.min(b), Some(a.max(b)))
+}
+
+fn guard_first_bind(programs: &Programs, set: impl FnOnce()) {
+    static SHARED: OnceLock<bool> = OnceLock::new();
+    let shared = *SHARED.get_or_init(|| {
+        super::card::get().is_some_and(|card| card.vendor == super::driver_profile::NVIDIA)
+            && !std::env::var("LARP_PSO_FIRST_BIND_LOCK").is_ok_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "pso" | "0" | "off" | "false" | "no"))
+    });
+    if !shared {
+        return set();
+    }
+    let pixel = match &programs.pixel {
+        Pixel::None => None,
+        Pixel::Of(p) => Some(p.hash),
+        Pixel::MaskAlone => Some(0),
+    };
+    let (a, b) = bind_stripes(programs.first.hash, pixel);
+    let lock = |i: usize| FIRST_BINDS[i].lock().unwrap_or_else(PoisonError::into_inner);
+    let _first = lock(a);
+    let _second = b.map(lock);
+    set();
+}
+
 impl Made {
     /// The pipeline state, once it is made. It stays for [`STAYS`] turns after a draw wanted it ([`Pipelines::want`]).
     pub fn state(&self) -> Option<&ID3D12PipelineState> {
@@ -315,7 +348,11 @@ impl Made {
         let mut first = false;
         used.get_or_init(|| {
             first = true;
-            set();
+            if let Some(recipe) = &self.recipe {
+                guard_first_bind(&recipe.programs, set);
+            } else {
+                set();
+            }
         });
         if !first {
             set();
@@ -2202,6 +2239,20 @@ pub(super) fn key_into(p: &Pipeline, quad: bool, out: &mut Vec<u8>) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn first_binds_share_one_lock_per_shader_in_a_fixed_order() {
+        for a in 0..256 {
+            let (own, _) = super::bind_stripes(a, None);
+            assert_eq!(super::bind_stripes(a, Some(a)), (own, None));
+            for b in 0..256 {
+                let pair = super::bind_stripes(a, Some(b));
+                assert_eq!(pair, super::bind_stripes(b, Some(a)));
+                assert!(pair.0 == own || pair.1 == Some(own));
+                assert!(pair.1.is_none_or(|next| pair.0 < next));
+            }
+        }
+    }
+
     use std::collections::BTreeMap;
     use std::path::Path;
 

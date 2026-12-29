@@ -162,6 +162,9 @@ extern "system" fn haze(settings: usize) -> u8 {
 }
 
 /// What blurs that which is out of focus.
+// Darner 2026.12.28.01, issue 1315. Restore only the camera we disabled.
+static DISABLED_FOCUS: AtomicUsize = AtomicUsize::new(0);
+
 mod focus {
     /// Where the engine keeps it.
     pub(super) const OBJECT: usize = 0x9E2_4E70;
@@ -181,7 +184,20 @@ unsafe fn focus(kept: usize) {
             return;
         }
         let way = (object + focus::WAY) as *mut u32;
-        let wanted = if left_out(FOCUS) { 0 } else { ((object + focus::MADE_FOR) as *const u32).read() };
+        let wanted = if left_out(FOCUS) {
+            DISABLED_FOCUS.store(object, Relaxed);
+            0
+        } else {
+            let previous = DISABLED_FOCUS.load(Relaxed);
+            if previous == 0 {
+                return;
+            }
+            DISABLED_FOCUS.store(0, Relaxed);
+            if previous != object || way.read() != 0 {
+                return;
+            }
+            ((object + focus::MADE_FOR) as *const u32).read()
+        };
         if way.read() != wanted {
             way.write(wanted);
         }
@@ -315,6 +331,17 @@ mod tests {
         assert_eq!(now(), 0);
         turn();
         assert_eq!(now(), 4);
+        // A camera mod chooses a different mode. Leave it alone, even on the first frame after re-enabling blur.
+        // SAFETY: the test owns this camera object.
+        let camera = || unsafe { ((kept + focus::WAY) as *mut u32).write(2) };
+        camera();
+        turn();
+        assert_eq!(now(), 2);
+        without(ScreenEffect::DepthOfField, turn);
+        assert_eq!(now(), 0);
+        camera();
+        turn();
+        assert_eq!(now(), 2);
         // There is none yet.
         // SAFETY: as above.
         unsafe { focus(&raw const *Box::new(0usize) as usize) };

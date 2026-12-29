@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
 };
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
 use super::window::{PIPELINES, STEPS_DONE, step_line};
 
@@ -31,6 +31,82 @@ const DONE: &str = "prepared.txt";
 /// Held open by the process that makes the rest behind the game, and the file that asks it to stop.
 const LOCK: &str = "preparing.lock";
 const STOP: &str = "preparing.stop";
+const STATUS: &str = "preparing.status";
+const BACKGROUND: &str = "HUATWENI_BACKGROUND_PREPARE";
+const LAUNCHER: &str = "HUATWENI_LAUNCHER_PID";
+const BACKGROUND_GRACE: Duration = Duration::from_secs(1);
+const CHECK: Duration = Duration::from_millis(100);
+
+fn enabled(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+pub(super) fn background_enabled() -> bool {
+    enabled(std::env::var(BACKGROUND).ok().as_deref())
+}
+
+/// Keep one handle to the GUI for the entire job. A PID supplied by a
+/// launcher that has already gone away must never start unattended work.
+struct Background {
+    stop: PathBuf,
+    status: PathBuf,
+    launcher: Option<Handle>,
+    last: std::cell::Cell<Option<Instant>>,
+    _lock: File,
+}
+
+impl Background {
+    fn begin(folder: &Path, pid: Option<&str>) -> Option<Self> {
+        let lock = held(&folder.join(LOCK))?;
+        let status = folder.join(STATUS);
+        let _ = std::fs::remove_file(&status);
+        let launcher = if let Some(pid) = pid {
+            // SAFETY: synchronization only, with no inheritance.
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid.parse().ok()?) };
+            if handle.is_null() {
+                return None;
+            }
+            Some(Handle(handle))
+        } else {
+            None
+        };
+        Some(Self { stop: folder.join(STOP), status, launcher, last: Default::default(), _lock: lock })
+    }
+
+    fn wait(&self, time: Duration) -> bool {
+        if self.stop.exists() {
+            return false;
+        }
+        if let Some(process) = &self.launcher {
+            // SAFETY: the handle stays open throughout the wait.
+            if unsafe { WaitForSingleObject(process.0, time.as_millis() as u32) } != WAIT_TIMEOUT {
+                return false;
+            }
+        } else {
+            std::thread::sleep(time);
+        }
+        !self.stop.exists()
+    }
+
+    fn report(&self, far: Far) {
+        if self.last.get().is_some_and(|last| last.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.last.set(Some(Instant::now()));
+        let line = format!("v1 {} {} {}\n", std::process::id(), far.done.min(far.work), far.work);
+        if let Err(e) = super::put(&self.status, line.as_bytes()) {
+            tracing::warn!("pipeline progress could not be written: {e}");
+        }
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        // Still holding the lock, so neither file can belong to a newer job.
+        let _ = std::fs::remove_file(&self.status);
+        let _ = std::fs::remove_file(&self.stop);
+    }
+}
 /// The lists of the engine's pipelines in the cache: what the native program saw it create, and the classic version.
 const LISTS: [&str; 2] = ["pipelines/pc/created.bin", "pipelines/created-pipelines.bin"];
 /// Huatweni's Launcher keeps the classic version's cache elsewhere: its list, which has the same format.
@@ -139,7 +215,7 @@ impl Job {
     pub(super) fn before_play(&self) -> Result<i32> {
         let last = std::cell::Cell::new(Far::default());
         let set = std::env::var(SET).unwrap_or_else(|_| "drawn".into());
-        let whole = self.compile(0, &set, &|far| {
+        let whole = self.compile(None, &set, &|far| {
             last.set(far);
             let Far { missing, made, work, done, .. } = far;
             println!("{}", step_line(1, 1, PIPELINES, (done.into(), work.into()), (missing > 0).then_some((made.into(), missing.into()))));
@@ -154,33 +230,35 @@ impl Job {
 
     /// `tequila native-later`.
     pub(super) fn behind_the_game(&self) -> Result<i32> {
-        // (Another one waits already.)
-        let Some(_lock) = held(&self.folder().join(LOCK)) else { return Ok(0) };
-        let stop = self.folder().join(STOP);
-        let _ = std::fs::remove_file(&stop);
+        if !background_enabled() {
+            return Ok(0);
+        }
+        let pid = std::env::var(LAUNCHER).ok();
+        let Some(background) = Background::begin(self.folder(), pid.as_deref()) else { return Ok(0) };
         // The game may start itself again: it is closed when nothing has run for a while.
         let mut closed = None::<Instant>;
         while closed.is_none_or(|since| since.elapsed() < Duration::from_secs(10)) {
-            if stop.exists() {
+            if !background.wait(CHECK) {
                 return Ok(0);
             }
             closed = if super::runs(&self.program) { None } else { closed.or_else(|| Some(Instant::now())) };
-            std::thread::sleep(Duration::from_secs(1));
         }
+        background.report(Far::default());
         // (`LARP_GAME_DIR`: as the game's program was given it.)
         let game = PathBuf::from(std::env::var_os("LARP_GAME_DIR").unwrap_or_default()).join(super::GAME);
         super::make_list(self.folder(), &game, &lists_in(&self.cache));
-        if !self.has_list() || self.no_room().is_some() {
+        if !background.wait(Duration::ZERO) || !self.has_list() || self.no_room().is_some() {
             return Ok(NOT_ALL);
         }
         // (Half of the processor: whoever has closed the game may be at something else, and the fans need not say so.)
         let threads = if self.threads == 1 { (std::thread::available_parallelism().map_or(4, |n| n.get()) / 2).max(2) } else { self.threads };
         let job = Job { threads, ..self.clone() };
-        Ok(if job.compile(IDLE_PRIORITY_CLASS, "all", &|_| !stop.exists())? { 0 } else { NOT_ALL })
+        Ok(if job.compile(Some(&background), "all", &|far| { background.report(far); true })? { 0 } else { NOT_ALL })
     }
 
     /// Has everything compiled that is missing; whether nothing is, afterwards, which is written down then.
-    fn compile(&self, priority: u32, set: &str, look: &dyn Fn(Far) -> bool) -> Result<bool> {
+    fn compile(&self, background: Option<&Background>, set: &str, look: &dyn Fn(Far) -> bool) -> Result<bool> {
+        let priority = if background.is_some() { IDLE_PRIORITY_CLASS } else { 0 };
         let mut other = Command::new(&self.program);
         other.current_dir(self.folder()).env("LARP_PC_RENDER_COMPILE", self.threads.to_string()).env(SET, set);
         match &self.log {
@@ -189,7 +267,7 @@ impl Job {
         };
         other.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW | priority);
         let of = format!("{} {}", name(&self.card, self.folder()), self.lists().sum::<u64>());
-        let whole = with_sheet(other, look)?;
+        let whole = with_sheet(other, background, look)?;
         if whole {
             super::put(&self.folder().join(DONE), of.as_bytes())?;
         }
@@ -220,7 +298,16 @@ fn held(file: &Path) -> Option<File> {
 /// Has the process that works behind the last game stop, if there is one, and waits for it.
 pub(super) fn stop_later(folder: &Path) {
     let (lock, stop) = (folder.join(LOCK), folder.join(STOP));
-    if !lock.exists() || held(&lock).is_some() {
+    let clean = || {
+        let _ = std::fs::remove_file(folder.join(STATUS));
+        let _ = std::fs::remove_file(&stop);
+    };
+    if !lock.exists() {
+        clean();
+        return;
+    }
+    if let Some(_idle) = held(&lock) {
+        clean();
         return;
     }
     println!("native         pipelines are being made in the background: that stops now");
@@ -228,10 +315,13 @@ pub(super) fn stop_later(folder: &Path) {
         return;
     }
     let began = Instant::now();
-    while held(&lock).is_none() && began.elapsed() < PATIENCE + Duration::from_secs(5) {
-        std::thread::sleep(LOOK);
+    while began.elapsed() < PATIENCE + Duration::from_secs(5) {
+        if let Some(_idle) = held(&lock) {
+            clean();
+            return;
+        }
+        std::thread::sleep(CHECK);
     }
-    let _ = std::fs::remove_file(&stop);
 }
 
 // ---- What the two processes tell each other ----------------------------------------------------------------------------------------------
@@ -323,7 +413,7 @@ impl Drop for Shared {
 }
 
 /// Runs the process that compiles to its end. `look` hears what is new and says whether to go on (it is asked again and again). Whether nothing is missing then.
-fn with_sheet(mut other: Command, look: &dyn Fn(Far) -> bool) -> Result<bool> {
+fn with_sheet(mut other: Command, background: Option<&Background>, look: &dyn Fn(Far) -> bool) -> Result<bool> {
     let shared = Shared::new()?;
     // SAFETY: a handle of this process that says no more than whether it still runs; one started from here on can have it.
     let own = Handle(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 1, std::process::id()) });
@@ -331,7 +421,24 @@ fn with_sheet(mut other: Command, look: &dyn Fn(Far) -> bool) -> Result<bool> {
         return Err(std::io::Error::last_os_error()).context("a handle of this process");
     }
     other.env(SHARED, format!("{},{}", shared.memory.0 as usize, own.0 as usize));
+    if background.is_some_and(|job| !job.wait(Duration::ZERO)) {
+        return Ok(false);
+    }
     let mut other = other.spawn().context("starting the program that makes the pipelines")?;
+    // Close the compiler too if its supervisor exits unexpectedly.
+    let _bound = if background.is_some() {
+        match super::follow::Bound::new(&other) {
+            Ok(bound) => Some(bound),
+            Err(error) => {
+                let _ = other.kill();
+                let _ = other.wait();
+                return Err(error).context("tying the background compiler to its supervisor");
+            }
+        }
+    } else {
+        None
+    };
+    let grace = if background.is_some() { BACKGROUND_GRACE } else { PATIENCE };
     let (mut last, mut heard, mut stopped, mut hung) = (None, Instant::now(), None::<Instant>, false);
     let ended = loop {
         if let Some(ended) = other.try_wait()? {
@@ -341,15 +448,21 @@ fn with_sheet(mut other: Command, look: &dyn Fn(Far) -> bool) -> Result<bool> {
         if last != Some(far) {
             (last, heard) = (Some(far), Instant::now());
         }
-        if !look(far) && stopped.is_none() {
+        let proceed = look(far);
+        if stopped.is_none() && (!proceed || background.is_some_and(|job| !job.wait(CHECK))) {
             shared.sheet().stop.store(1, Ordering::Release);
             stopped = Some(Instant::now());
         }
         hung |= far.missing == 0 && heard.elapsed() > SILENT;
-        if hung || stopped.is_some_and(|since| since.elapsed() > PATIENCE) {
+        if hung || stopped.is_some_and(|since| since.elapsed() >= grace) {
             let _ = other.kill();
+            break other.wait()?;
         }
-        std::thread::sleep(LOOK);
+        if background.is_none() {
+            std::thread::sleep(LOOK);
+        } else if stopped.is_some() {
+            std::thread::sleep(CHECK);
+        }
     };
     look(shared.far());
     if hung {
@@ -368,7 +481,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn job(at: &Path) -> Job {
-        Job { program: at.join("native/tequila.exe"), threads: 9, log: None, card: "card one".into(), cache: at.join("cache") }
+        Job { program: at.join("native/huatweni.exe"), threads: 9, log: None, card: "card one".into(), cache: at.join("cache") }
     }
 
     #[test]
@@ -426,6 +539,10 @@ mod tests {
     #[test]
     fn stands_in_for_the_program_that_compiles() {
         let Ok(how) = std::env::var("TEQUILA_TEST_COMPILES") else { return };
+        if how == "stuck" {
+            std::thread::sleep(Duration::from_secs(8));
+            return;
+        }
         let handle = std::env::var(SHARED).unwrap().split_once(',').unwrap().0.parse::<usize>().unwrap();
         // SAFETY: the handle this process inherited, and a view of all of it.
         let sheet = unsafe { &*MapViewOfFile(handle as HANDLE, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size_of::<Sheet>()).Value.cast::<Sheet>() };
@@ -448,20 +565,72 @@ mod tests {
         assert!(!far(9, 9, 8).all_made() && !far(0, 0, 0).all_made());
     }
 
+    fn other(how: &str) -> Command {
+        let mut other = Command::new(std::env::current_exe().unwrap());
+        other.args(["--exact", "native::prepare::tests::stands_in_for_the_program_that_compiles"]).env("TEQUILA_TEST_COMPILES", how);
+        other.stdout(Stdio::null()).stderr(Stdio::null());
+        other
+    }
+
+    #[test]
+    fn background_setting_and_stale_status() {
+        assert!(!enabled(Some("0")));
+        assert!(enabled(None) && enabled(Some("1")));
+        let at = Scratch::new("status");
+        let status = at.0.join(STATUS);
+        std::fs::write(&status, "v1 1 4 5").unwrap();
+        std::fs::write(at.0.join(STOP), "").unwrap();
+        std::fs::write(at.0.join(LOCK), "").unwrap();
+        stop_later(&at.0);
+        assert!(!status.exists() && !at.0.join(STOP).exists());
+        assert!(Background::begin(&at.0, Some("0")).is_none());
+        let bg = Background::begin(&at.0, None).unwrap();
+        assert!(Background::begin(&at.0, None).is_none());
+        bg.report(Far { done: 17, work: 50, ..Far::default() });
+        bg.report(Far::default());
+        assert_eq!(std::fs::read_to_string(&status).unwrap(), format!("v1 {} 17 50\n", std::process::id()));
+        std::fs::write(at.0.join(STOP), "").unwrap();
+        drop(bg);
+        assert!(!status.exists() && !at.0.join(STOP).exists());
+        assert!(held(&at.0.join(LOCK)).is_some());
+    }
+
+    #[test]
+    fn background_stops_with_launcher_or_stop_button_even_for_a_stuck_compiler() {
+        for close in [true, false] {
+            let at = Scratch::new("stop-compiler");
+            let gui = RefCell::new(other("stuck").spawn().unwrap());
+            let bg = Background::begin(&at.0, Some(&gui.borrow().id().to_string())).unwrap();
+            let requested = std::cell::Cell::new(None);
+            let result = with_sheet(other(if close { "all" } else { "stuck" }), Some(&bg), &|far| {
+                if requested.get().is_none() && (!close || far.looked != 0) {
+                    requested.set(Some(Instant::now()));
+                    if close {
+                        gui.borrow_mut().kill().unwrap();
+                    } else {
+                        std::fs::write(at.0.join(STOP), "").unwrap();
+                    }
+                }
+                true
+            });
+            let elapsed = requested.get().map(|start| start.elapsed());
+            let mut gui = gui.into_inner();
+            let _ = gui.kill();
+            gui.wait().unwrap();
+            assert!(!result.unwrap());
+            assert!(elapsed.unwrap() < Duration::from_secs(2), "close={close} took {elapsed:?}");
+            assert!(!bg.wait(Duration::ZERO));
+        }
+    }
+
     #[test]
     fn the_other_process_says_how_far_it_is_and_stops_when_asked() {
-        let other = |how: &str| {
-            let mut other = Command::new(std::env::current_exe().unwrap());
-            other.args(["--exact", "native::prepare::tests::stands_in_for_the_program_that_compiles"]).env("TEQUILA_TEST_COMPILES", how);
-            other.stdout(Stdio::null()).stderr(Stdio::null());
-            other
-        };
         let heard = RefCell::new(Vec::new());
-        assert!(with_sheet(other("all"), &|far| (heard.borrow_mut().push(far), true).1).unwrap());
+        assert!(with_sheet(other("all"), None, &|far| (heard.borrow_mut().push(far), true).1).unwrap());
         assert_eq!(heard.borrow().last(), Some(&Far { looked: 100, missing: 4, made: 4, work: 40, done: 40, early: 20, first: 0 }));
         assert!(heard.borrow().iter().any(|far| far.made == 2));
-        assert!(!with_sheet(other("all"), &|far| far.made < 1).unwrap());
-        assert!(with_sheet(other("fails"), &|_| true).is_err());
+        assert!(!with_sheet(other("all"), None, &|far| far.made < 1).unwrap());
+        assert!(with_sheet(other("fails"), None, &|_| true).is_err());
     }
 
     /// The two processes are two programs, each with its own idea of the page. (Tequila 0.7.1 has five numbers here and seven there: nobody heard that it

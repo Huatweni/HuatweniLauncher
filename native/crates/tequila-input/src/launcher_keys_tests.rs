@@ -312,15 +312,19 @@ fn a_menus_stick_is_on_its_keys() {
 }
 
 #[test]
-fn left_and_right_on_the_phone_are_the_pads_own_buttons() {
+fn the_ways_in_the_games_menus_are_the_pads_own_buttons() {
     let map = Map::read(FILE);
     want(&map);
     for side in SIDES {
         assert_eq!(native_actions::slot_for_hash(side), None);
     }
-    assert!(native_actions::slot_for_hash(id("GAME_MENU_UP")).is_some());
+    assert!(native_actions::slot_for_hash(id("GAME_MENU_ACCEPT")).is_some());
     // (On that button the player also talks, with another key.)
     let phone = Active::of(&[("GAME_MENU_LEFT", 1 << 3, 0), ("GAME_MENU_RIGHT", S_RIGHT, 0), ("CONTEXT", S_RIGHT, 0)]);
     assert_eq!(press(&[0x27], Place::Foot, &phone, &[]).0.buttons & (LEFT | RIGHT), RIGHT);
     assert_eq!(press(&[0x25], Place::Foot, &phone, &[]).0.buttons & (LEFT | RIGHT), LEFT);
+    // A tuning shop's list, in the car.
+    let shop = Active::of(&[("GAME_MENU_UP", 1 << 0, 0), ("GAME_MENU_DOWN", S_DOWN, 0)]);
+    let (up, down) = (press(&[0x26], Place::Car, &shop, &[]).0.buttons, press(&[0x28], Place::Car, &shop, &[]).0.buttons);
+    assert_eq!((up & (UP | DOWN), down & (UP | DOWN)), (UP, DOWN));
 }

@@ -28,6 +28,9 @@
 //! one read, with these callers on the stack, is answered.
 //!
 //! From larp v1.4.0 (`crates/larp-loader/src/entry_type.rs`), GPL-3.0-or-later.
+//! The second read, of the size flag, is from ka1qux's Clancy via Suspect
+//! (438d71cd, 73446a07). Use the same exception path here, without replacing
+//! any calls or changing how packs are registered.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -64,6 +67,16 @@ const READ_BYTES: [u8; 13] = [0x8a, 0x40, 0x0e, 0x0f, 0xb6, 0xc0, 0x48, 0x83, 0x
 const FIELD: usize = 0xe;
 /// The title's own "no type".
 const NO_TYPE: u64 = 0xff;
+
+// The third table returned null. A missing size flag follows the existing
+// zero-size path: xor eax, eax / add rsp, 28h / pop rdi / pop rsi / ret.
+const SIZE_CALL: usize = 0x28c_deb8;
+const SIZE_READ: usize = SIZE_CALL + 5;
+const ZERO_SIZE: usize = SIZE_READ + 6;
+const SIZE_CODE: [u8; 20] = [
+    0xe8, 0x63, 0xf3, 0xff, 0xff, 0x80, 0x78, 0x0f, 0x00, 0x75, 0x09,
+    0x31, 0xc0, 0x48, 0x83, 0xc4, 0x28, 0x5f, 0x5e, 0xc3,
+];
 
 /// Where the getter's return address lies above `rsp` at the read: its frame
 /// (0x28) and two registers.
@@ -117,6 +130,9 @@ pub(crate) fn answer(record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> bool {
     if base == 0 || !answer_in(base, record, context) {
         return false;
     }
+    if context.Rip as usize == base + ZERO_SIZE {
+        return true;
+    }
     if !SAID.swap(true, Ordering::Relaxed) {
         say(context.Rsi as u16);
     }
@@ -125,13 +141,22 @@ pub(crate) fn answer(record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> bool {
 
 /// [`answer`] in the image at `base`.
 fn answer_in(base: usize, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> bool {
-    let null_field_read = record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
-        && record.NumberParameters >= 2
-        && record.ExceptionInformation[..2] == [0, FIELD]
-        && record.ExceptionAddress as usize == base + READ
-        && context.Rip as usize == base + READ
-        && context.Rax == 0;
-    if !null_field_read || !reader_takes_no_type(base, context.Rsp as usize) {
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION
+        || record.NumberParameters < 2
+        || record.ExceptionInformation[0] != 0
+        || record.ExceptionAddress as usize != context.Rip as usize
+        || context.Rax != 0
+    {
+        return false;
+    }
+    if context.Rip as usize == base + SIZE_READ && record.ExceptionInformation[1] == 0xf {
+        if diagnostic_bytes(base + SIZE_CALL) != Some(SIZE_CODE) {
+            return false;
+        }
+        context.Rip = (base + ZERO_SIZE) as u64;
+        return true;
+    }
+    if context.Rip as usize != base + READ || record.ExceptionInformation[1] != FIELD || !reader_takes_no_type(base, context.Rsp as usize) {
         return false;
     }
     context.Rax = NO_TYPE;
@@ -256,6 +281,25 @@ mod tests {
         assert!(!answer_in(IMAGE, &fault(), &mut context));
     }
 
+    #[test]
+    fn missing_size_only_resumes_at_the_verified_empty_result() {
+        let mut code = SIZE_CODE;
+        let base = code.as_ptr() as usize - SIZE_CALL;
+        let mut record = fault();
+        record.ExceptionAddress = (base + SIZE_READ) as *mut _;
+        let stack = stack(0, 0);
+        let mut context = at_the_read(&stack);
+        context.Rip = (base + SIZE_READ) as u64;
+        assert!(!answer_in(base, &record, &mut context));
+        record.ExceptionInformation[1] = 0xf;
+        code[11] ^= 1;
+        assert!(!answer_in(base, &record, &mut context));
+        code[11] ^= 1;
+        std::hint::black_box(&code);
+        assert!(answer_in(base, &record, &mut context));
+        assert_eq!(context.Rip, (base + ZERO_SIZE) as u64);
+    }
+
     /// The frames of the title's getter and of its registration, run: the
     /// return addresses lie where the handler looks for them, and the thread
     /// goes on with 0xff.
@@ -319,6 +363,8 @@ mod tests {
         place(READ, &READ_BYTES);
         // xor eax, eax; ret
         place(0x28c_d220, &[0x31, 0xc0, 0xc3]);
+        place(SIZE_CALL - 6, &[0x56, 0x57, 0x48, 0x83, 0xec, 0x28]);
+        place(SIZE_CALL, &SIZE_CODE);
 
         TEST_BASE.store(base, Ordering::Release);
         // SAFETY: the handler answers this image's read and passes the rest on.
@@ -328,13 +374,17 @@ mod tests {
         // the registers it must.
         let walk: extern "system" fn() -> u32 = unsafe { std::mem::transmute(base + 0x1de_f3ca) };
         let got = walk();
+        // SAFETY: the same stack frame, this time for the size reader.
+        let size: extern "system" fn() -> u32 = unsafe { std::mem::transmute(base + SIZE_CALL - 6) };
+        let bytes = size();
         // SAFETY: the handler added above; the code no longer runs.
         unsafe {
             RemoveVectoredExceptionHandler(added);
             VirtualFree(base as *mut _, 0, MEM_RELEASE);
         }
         assert_eq!(got, 0xff);
-        assert_eq!(ANSWERS.load(Ordering::Relaxed), 1);
+        assert_eq!(bytes, 0);
+        assert_eq!(ANSWERS.load(Ordering::Relaxed), 2);
     }
 
     #[test]

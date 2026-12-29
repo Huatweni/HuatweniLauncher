@@ -72,13 +72,14 @@ pub(crate) const GRANULE: u64 = 64 << 10;
 const PER: u64 = STEP / GRANULE;
 /// The size of a heap whose granules are dealt out one by one. Small: one granule in use keeps all of it. And it costs no more: memory of the
 /// card that the processor sees takes 0.35 ms to make for each MiB and 0.25 ms to give back, in heaps of whatever size.
-const HEAP: u64 = 4 << 20;
+/// 1 MiB heaps (vodka-continued 0c36716, GPL-3.0-or-later) cut internal waste on 8-12 GiB cards without losing frame rate.
+const HEAP: u64 = 1 << 20;
 /// Frames such a heap stays with nothing in it.
 const KEPT: u64 = 300;
 /// With fewer free granules than this, heaps are made ahead of need ...
 const LOW: usize = (32 << 20) / GRANULE as usize;
-/// ... and so many empty heaps stay available at normal pressure.
-const SPARE: usize = 12;
+/// ... and so many empty heaps stay available at normal pressure (no less than [`LOW`]).
+const SPARE: usize = (48 << 20) / HEAP as usize;
 
 /// The worker's refill threshold must not undo the trim on the next round.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,8 +95,8 @@ impl Reserve {
         // SPARE_TUNE=0 still requests prompt trimming, always respecting the burst reserve.
         let immediate = enabled && trim_empty && prompt && !tune;
         match (enabled, pressure) {
-            (true, Pressure::Tight) => Self { spare: 4, low: 2 * tiles, immediate: true },
-            (true, Pressure::Small) => Self { spare: 6, low: 4 * tiles, immediate },
+            (true, Pressure::Tight) => Self { spare: (16 << 20) / HEAP as usize, low: 8 * tiles, immediate: true },
+            (true, Pressure::Small) => Self { spare: (24 << 20) / HEAP as usize, low: 16 * tiles, immediate },
             _ => Self { spare: SPARE, low: LOW, immediate },
         }
     }
@@ -217,6 +218,32 @@ const SPILL: D3D12_HEAP_PROPERTIES = cvv::BESIDE;
 /// Ordinary memory in the frame arena must also allow fast CPU reads.
 const WRITE_BACK: D3D12_HEAP_PROPERTIES = D3D12_HEAP_PROPERTIES { CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, ..SPILL };
 
+/// CPU-only part of the frame arena. The GPU already reads a separate
+/// cached copy. Adapted from Darner 2026.12.27, GPL-3.0-or-later.
+struct ArenaTail(usize);
+
+impl ArenaTail {
+    fn at(address: usize, bytes: usize) -> Option<Self> {
+        if address == 0 || !address.is_multiple_of(GRANULE as usize) {
+            return None;
+        }
+        // SAFETY: reserve only a free range. A different mapping is released by Drop.
+        let ptr = unsafe { VirtualAlloc(Some(address as *const _), bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        if ptr.is_null() {
+            return None;
+        }
+        let tail = Self(ptr as usize);
+        (tail.0 == address).then_some(tail)
+    }
+}
+
+impl Drop for ArenaTail {
+    fn drop(&mut self) {
+        // SAFETY: this allocation belongs to the arena's first heap and is released once with it.
+        let _ = unsafe { VirtualFree(self.0 as *mut _, 0, MEM_RELEASE) };
+    }
+}
+
 struct Heap {
     heap: ID3D12Heap,
     /// Kept: its mapping is where the processor writes.
@@ -229,6 +256,7 @@ struct Heap {
     local: bool,
     /// Explicit spill only. NvAPI can describe local memory as CUSTOM, too.
     spill: bool,
+    tail: Option<ArenaTail>,
 }
 
 impl Heap {
@@ -1609,7 +1637,7 @@ impl Space {
             && !self.placement.guard(limit::pressure())
         {
             // Check the player's limit as well as the current budget every 64 MiB. Leave small or busy cards to the ordinary worker.
-            if ahead % 16 == 0 && !card::memory_used().is_some_and(|[used, room]| room.saturating_sub(used) >= 6 << 30) {
+            if ahead % ((64 << 20) / HEAP) == 0 && !card::memory_used().is_some_and(|[used, room]| room.saturating_sub(used) >= 6 << 30) {
                 break;
             }
             let heap = match self.heap_to_deal(UPLOAD) {
@@ -2143,7 +2171,13 @@ impl Space {
                 Err(why) => tracing::warn!("PC renderer: no contiguous shared frame arena ({why}), trying adjacent heaps"),
             }
         }
-        self.adjacent_or_shared(card, own, shared, limit::tuned(capacity()), crate::panels::f1::base::rig::on_wine(), make)
+        self.adjacent_or_shared(card, own, shared, limit::tuned(capacity()), crate::panels::f1::base::rig::on_wine(), |bytes, properties| {
+            let mut heap = make(bytes, properties)?;
+            if properties == UPLOAD && heap.local {
+                heap.tail = heap.cpu.checked_add(bytes as usize).and_then(|at| ArenaTail::at(at, own as usize));
+            }
+            Ok(heap)
+        })
     }
 
     fn adjacent_or_shared(
@@ -2169,6 +2203,9 @@ impl Space {
                     unused.push((own, make(own, WRITE_BACK)?));
                 }
                 let a = make(card, UPLOAD)?;
+                if a.tail.is_some() {
+                    return Ok(Some(vec![(card, a)]));
+                }
                 let refused = tuned && !a.local;
                 unused.push((card, a));
                 if refused {
@@ -2181,8 +2218,17 @@ impl Space {
                     unused.push((own, make(own, WRITE_BACK)?));
                 }
                 let n = unused.len();
-                if unused[n - 1].1.cpu == unused[n - 2].1.cpu + card as usize {
+                // Darner: either half can fit a mapping from an earlier attempt,
+                // especially when the driver hands out descending addresses.
+                // After the swap, even entries are always the GPU mappings.
+                let fits = |a: usize, b: usize| unused[a].1.cpu.checked_add(card as usize) == Some(unused[b].1.cpu);
+                let pair = (0..n).step_by(2).rev().find_map(|i| {
+                    if fits(i, n - 1) { Some((i, n - 1)) } else if fits(n - 2, i + 1) { Some((n - 2, i + 1)) } else { None }
+                });
+                if let Some((a, b)) = pair {
                     tracing::info!("PC renderer: {} MiB of card and {} MiB of ordinary memory in a row, try {}", card >> 20, own >> 20, attempt + 1);
+                    unused.swap(a, n - 2);
+                    unused.swap(b, n - 1);
                     return Ok(Some(unused.split_off(n - 2)));
                 }
             }
@@ -2254,7 +2300,7 @@ impl Space {
             }
             // cvv::heap can substitute a write-combined L0 heap. Only a confirmed GPU_UPLOAD mapping is eligible.
             let gpu_upload = local && heap.GetDesc().Properties.Type == D3D12_HEAP_TYPE_GPU_UPLOAD;
-            Ok(Heap { heap, whole, cpu: cpu as usize, on_card: None, gpu_upload, local, spill })
+            Ok(Heap { heap, whole, cpu: cpu as usize, on_card: None, gpu_upload, local, spill, tail: None })
         }
     }
 
@@ -3048,16 +3094,16 @@ mod tests {
 
     #[test]
     fn normal_pressure_keeps_the_stock_burst_reserve() {
-        assert_eq!((SPARE, LOW), (12, 512));
+        assert_eq!((SPARE, LOW), (48, 512));
         assert_eq!(LOW as u64 * GRANULE, 32 << 20);
-        assert_eq!(Reserve::for_budget(Pressure::Normal, true, true, true, true), Reserve { spare: 12, low: 512, immediate: false });
+        assert_eq!(Reserve::for_budget(Pressure::Normal, true, true, true, true), Reserve { spare: 48, low: 512, immediate: false });
     }
 
     #[test]
     fn spare_and_refill_respect_the_floors_with_every_trim_setting() {
         let original = Reserve { spare: SPARE, low: LOW, immediate: false };
         let tiles = (HEAP / GRANULE) as usize;
-        for (pressure, spare, low) in [(Pressure::Normal, 12, 8), (Pressure::Small, 6, 4), (Pressure::Tight, 4, 2)] {
+        for (pressure, spare, low) in [(Pressure::Normal, 48, 32), (Pressure::Small, 24, 16), (Pressure::Tight, 16, 8)] {
             for trim in [false, true] {
                 for prompt in [false, true] {
                     for tune in [false, true] {
@@ -3312,7 +3358,10 @@ mod tests {
     fn pressure_can_return_untouched_worker_heaps_but_not_a_live_tile() {
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::new(&gpu.device).unwrap();
-        for _ in 0..14 {
+        let normal_spare = Reserve::for_budget(Pressure::Normal, true, true, true, true).spare;
+        let small_spare = Reserve::for_budget(Pressure::Small, true, true, true, true).spare;
+        let tight_spare = Reserve::for_budget(Pressure::Tight, true, true, true, true).spare;
+        for _ in 0..(normal_spare + 2) {
             assert!(space.stock(space.heap(HEAP).unwrap()));
         }
         let at = 3 << 30;
@@ -3324,13 +3373,13 @@ mod tests {
             let mut b = space.lock();
             let before = b.heaps.len();
             assert_eq!(b.empty.len(), before);
-            // One live heap and thirteen idle. Each delayed trim restarts the wait for the spares, but Tight need not wait.
+            // One live heap and normal_spare + 1 idle. Each delayed trim restarts the wait for the spares, but Tight need not wait.
             for (pressure, now, idle) in [
-                (Pressure::Normal, KEPT - 1, 13),
-                (Pressure::Normal, KEPT, 12),
-                (Pressure::Small, 2 * KEPT - 1, 12),
-                (Pressure::Small, 2 * KEPT, 6),
-                (Pressure::Tight, 2 * KEPT, 4),
+                (Pressure::Normal, KEPT - 1, normal_spare + 1),
+                (Pressure::Normal, KEPT, normal_spare),
+                (Pressure::Small, 2 * KEPT - 1, normal_spare),
+                (Pressure::Small, 2 * KEPT, small_spare),
+                (Pressure::Tight, 2 * KEPT, tight_spare),
             ] {
                 let reserve = Reserve::for_budget(pressure, true, true, true, true);
                 space.heaps_go(&mut b, now, reserve);
@@ -3338,11 +3387,11 @@ mod tests {
                 assert_eq!(b.free.len(), (idle + 1) * (HEAP / GRANULE) as usize - 1);
                 assert!(space.refill(&b, reserve).is_none());
             }
-            assert_eq!(b.empty.len(), 4);
+            assert_eq!(b.empty.len(), tight_spare);
         }
         gpu.run(|_| {});
         space.frame();
-        assert_eq!(space.counts.heaps.load(Relaxed), 5 * HEAP);
+        assert_eq!(space.counts.heaps.load(Relaxed), (tight_spare as u64 + 1) * HEAP);
         let (window, offset) = space.place(at).unwrap();
         assert_eq!(gpu.read_buffer(window, offset, 64), bytes);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
@@ -3432,6 +3481,47 @@ mod tests {
         assert_eq!(reserve_into(&early, || None), None);
         let own = take_or(&early, second).expect("low addresses");
         assert!(own.from >= 256 << 20 && own.from + u64::from(own.granules) * GRANULE <= SHORT);
+    }
+
+    #[test]
+    fn frame_arena_tail_uses_only_free_aligned_pages() {
+        let bytes = GRANULE as usize;
+        // SAFETY: ask Windows for a fresh reservation and return it before testing the exact address.
+        let address = unsafe { VirtualAlloc(None, bytes, MEM_RESERVE, PAGE_NOACCESS) };
+        assert!(!address.is_null());
+        assert!(ArenaTail::at(address as usize, bytes).is_none());
+        // SAFETY: our reservation is still untouched.
+        unsafe { VirtualFree(address, 0, MEM_RELEASE) }.unwrap();
+        assert!(ArenaTail::at(address as usize + 1, bytes).is_none());
+        // A concurrent allocator may have claimed this address in the meantime.
+        if let Some(tail) = ArenaTail::at(address as usize, bytes) {
+            assert_eq!(tail.0, address as usize);
+            // SAFETY: the tail has a whole committed granule, for this test alone.
+            unsafe {
+                let last = (tail.0 as *mut u8).add(bytes - 1);
+                assert_eq!(last.read(), 0);
+                last.write(1);
+            }
+        }
+    }
+
+    #[test]
+    fn frame_arena_can_pair_mappings_from_different_attempts() {
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Space::new(&gpu.device).unwrap();
+        for addresses in [[1, 7, 5, 11], [5, 11, 1, 7]] {
+            let mut next = addresses.into_iter();
+            let pair = space.adjacent_or_shared(2 * GRANULE, GRANULE, false, false, false, |bytes, properties| {
+                let mut heap = space.heap_of(bytes, properties, D3D12_HEAP_FLAG_NONE)?;
+                heap.cpu = next.next().expect("missed a contiguous pair") * GRANULE as usize;
+                Ok(heap)
+            }).unwrap();
+            assert_eq!(pair[0].1.cpu, 5 * GRANULE as usize);
+            assert_eq!(pair[1].1.cpu, 7 * GRANULE as usize);
+            assert_eq!(space.counts.heaps.load(Relaxed), 3 * GRANULE);
+            space.unaccount_arena(&pair);
+            assert_eq!((space.counts.heaps.load(Relaxed), space.bytes_on_card()), (0, 0));
+        }
     }
 
     #[test]

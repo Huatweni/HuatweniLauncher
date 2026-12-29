@@ -425,7 +425,7 @@ fn completed_builds_lend_empty_storage_without_changing_deferred_descriptors() {
     descriptors.resize_with(2, Default::default);
     let first = descriptors.as_ptr();
     let mut queued = vec![vec![Build {
-        to: 0, of: Inputs::of_nothing(), again: false, instances: 0, geometries: descriptors, notes: 0, size: None,
+        to: 0, of: Inputs::of_nothing(rays::BOTTOM), again: false, instances: 0, geometries: descriptors, notes: 0, size: None,
     }]];
     let other = spare.descriptions(1);
     assert_ne!(first, other.as_ptr());
@@ -439,7 +439,7 @@ fn completed_builds_lend_empty_storage_without_changing_deferred_descriptors() {
 
 #[test]
 fn descriptions_are_kept_by_size_and_never_beyond_the_bound() {
-    let build = |geometries| Build { to: 0, of: Inputs::of_nothing(), again: false, instances: 0, geometries, notes: 0, size: None };
+    let build = |geometries| Build { to: 0, of: Inputs::of_nothing(rays::BOTTOM), again: false, instances: 0, geometries, notes: 0, size: None };
     for opt2 in [true, false] {
         let mut spare = Spare { opt2: Opt2(opt2), ..Default::default() };
         // As many as they need, in an order that made short lists grow: the second time nothing is allocated.
@@ -587,7 +587,7 @@ impl Recorder {
                 };
                 if source.flags & ALLOW_COMPACTION == 0 || source.small {
                     r.why("a structure to be made smaller that was not built for it");
-                    self.structures(&[Job { of: Inputs::of_nothing(), to, again: false, size_to: 0, of_file: false }]);
+                    self.structures(&[Job { of: Inputs::of_nothing(rays::BOTTOM), to, again: false, size_to: 0, of_file: false }]);
                     continue;
                 }
                 debug_assert!(room != 0);
@@ -663,7 +663,7 @@ impl Recorder {
                         && room >= r.rays.least
                         && job.of.count != 0
                     {
-                        let _ = self.prepare(&mut batch, &Job { of: Inputs::of_nothing(), to: job.to, again: false, size_to: 0, of_file: false });
+                        let _ = self.prepare(&mut batch, &Job { of: Inputs::of_nothing(job.of.kind), to: job.to, again: false, size_to: 0, of_file: false });
                     }
                 }
             }

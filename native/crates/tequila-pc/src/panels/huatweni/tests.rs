@@ -2,7 +2,7 @@ use super::*;
 use std::path::PathBuf;
 
 /// (The settings and the panels are there once in a program.)
-static ONE: Mutex<()> = Mutex::new(());
+pub(super) static ONE: Mutex<()> = Mutex::new(());
 
 const GB: u64 = 1 << 30;
 
@@ -133,6 +133,30 @@ fn what_is_chosen_is_kept_in_the_settings() {
     // Every row is told apart, and none is lost for want of room.
     let extras = rig.own.host.extras();
     assert!(extras.rows().len() > 100 && extras.rows().len() < larp_ingame_ui::extra::MAX_EXTRAS, "{}", extras.rows().len());
+}
+
+#[test]
+fn hidden_counter_sends_without_painting_and_limits_updates() {
+    use live_wire::{View, game, read};
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+
+    let _one = lock(&ONE);
+    let mut rig = Rig::new([1920, 1080]);
+    assert_eq!(rig.own.shell.hud_mode(), HudMode::Off);
+    let pid = std::process::id();
+    rig.own.live = Some(live_block::Publisher::for_parent(pid).unwrap());
+    let reader = View::map(game(pid), false).unwrap();
+    let revision = rig.own.revision;
+    rig.run(0.3);
+    let sample = read(reader.words(), pid, unsafe { GetTickCount64() } as u32).unwrap();
+    assert_eq!(sample.output, rig.size);
+    let seq = reader.words()[0].load(Ordering::Acquire);
+    rig.run(0.08);
+    assert_eq!(reader.words()[0].load(Ordering::Acquire), seq);
+    rig.run(0.28);
+    assert_ne!(reader.words()[0].load(Ordering::Acquire), seq);
+    assert_eq!(rig.own.revision, revision);
 }
 
 #[test]

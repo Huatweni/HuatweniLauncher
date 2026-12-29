@@ -154,12 +154,12 @@ impl<'a> Wall<'a> {
     /// `group`: rows of a group of the program.
     fn new(gpu: &'a Gpu, code: &[u8], group: u32, step: f32) -> Wall<'a> {
         // (A point `step` pixels further right in the frame before, whatever its depth.)
-        Self::seen_from(gpu, code, group, SIZE, REACH, [2.0 * step / SIZE[0] as f32, 0.0], step)
+        Self::seen_from(gpu, code, group, SIZE, REACH, [2.0 * step / SIZE[0] as f32, 0.0], step, None)
     }
 
     /// `before`: how much further right a point was in the frame before, of the picture's half: whatever its depth, and over its depth. `step`: how
-    /// many pixels that is for the wall.
-    fn seen_from(gpu: &'a Gpu, code: &[u8], group: u32, size: [u32; 2], reach: [f32; 2], turned: [f32; 2], step: f32) -> Wall<'a> {
+    /// many pixels that is for the wall. `open`: how much of the sky it sees, if the title's rule is to ask for that.
+    fn seen_from(gpu: &'a Gpu, code: &[u8], group: u32, size: [u32; 2], reach: [f32; 2], turned: [f32; 2], step: f32, open: Option<f32>) -> Wall<'a> {
         let [w, h] = size.map(|v| v as f32);
         let pixels = (size[0] * size[1]) as usize;
         let one = 1.0f32;
@@ -171,6 +171,11 @@ impl<'a> Wall<'a> {
         main[16] = [0.0, 0.0, 10.0, 0.0];
         [main[21], main[22], main[23]] = [[reach[0], 0.0, 0.0, 0.0], [0.0, reach[1], 0.0, 0.0], [0.0, 0.0, one, 0.0]];
         main[30][2] = 1.0;
+        if open.is_some() {
+            main[11] = [0.0, 0.0, -1.0, -2.0];
+            main[13][3] = 1.0;
+            main[32] = [w, h, 0.0, 0.0];
+        }
         let mut before = [[0f32; 4]; 30];
         [before[26], before[27], before[28]] = [[1.0 / reach[0], 0.0, 0.0, 0.0], [0.0, 1.0 / reach[1], 0.0, 0.0], [turned[0], 0.0, 0.0, one]];
         before[29][0] = turned[1];
@@ -195,6 +200,7 @@ impl<'a> Wall<'a> {
                 // Somewhat smooth: the title keeps two frames of such a surface.
                 3 => [0x02; 4],
                 6 => f([step / w, 0.0, 0.0, 0.0]),
+                11 => f([open.unwrap_or(0.0), FAR, 0.0, 0.0]),
                 12 => [12; 4],
                 13 => f([one; 4]),
                 _ => [0; 4],
@@ -396,7 +402,7 @@ const AFTER: [u32; 5] = [1, 4, 8, 16, 32];
 /// A vehicle drives over a road, `speed` pixels a frame, and the road beside it is `times` as bright. `step`: as in [`Wall::new`], for the road; nearer
 /// things pass faster. What the frames of [`AFTER`] have left of that, as a share, in each of the three lights: from a drive with it and one without, in
 /// the same grain.
-fn left_behind(gpu: &Gpu, code: &[u8], group: u32, speed: f32, step: f32, times: &[f32]) -> Vec<[[f32; AFTER.len()]; 3]> {
+fn left_behind(gpu: &Gpu, code: &[u8], group: u32, speed: f32, step: f32, times: &[f32], open: Option<f32>) -> Vec<[[f32; AFTER.len()]; 3]> {
     const CALM: u32 = 36;
     // The road that is looked at, by its place in the first frame: on the screen all the time.
     const LOOKED: f32 = 200.0;
@@ -405,7 +411,7 @@ fn left_behind(gpu: &Gpu, code: &[u8], group: u32, speed: f32, step: f32, times:
     let from = step * frames as f32 + 2.0;
     assert!(from + LOOKED < ROAD[0] as f32);
     let drive = |times: f32| {
-        let mut wall = Wall::seen_from(gpu, code, group, ROAD, ROAD_REACH, [0.0, 2.0 * step * FAR / ROAD[0] as f32], step);
+        let mut wall = Wall::seen_from(gpu, code, group, ROAD, ROAD_REACH, [0.0, 2.0 * step * FAR / ROAD[0] as f32], step, open);
         (0..frames)
             .map(|n| {
                 // Where what it does to the light ends, on the road and on the screen.
@@ -459,12 +465,24 @@ fn left_behind(gpu: &Gpu, code: &[u8], group: u32, speed: f32, step: f32, times:
 fn a_vehicle_leaves_no_trail_of_shade_or_light() {
     let Some(gpu) = card() else { return };
     for step in [0.0, 2.0] {
-        for (times, left) in [0.6, 3.0].iter().zip(left_behind(&gpu, ours(), 4, 32.0, step, &[0.6, 3.0])) {
+        for (times, left) in [0.6, 3.0].iter().zip(left_behind(&gpu, ours(), 4, 32.0, step, &[0.6, 3.0], None)) {
             println!("view {step}, light x{times}: {left:.3?}");
             for light in left {
                 assert!(light[1] < 0.07 && light[2] < 0.015 && light[3] < 0.008, "view {step}, light x{times}: {left:?}");
             }
         }
+    }
+}
+
+/// Under and close behind a car the road sees little of the sky, and there the title keeps next to nothing. Half of the last frame, kept there all the
+/// same, drew copies of the car's shade on the road, one for every frame.
+#[test]
+fn a_vehicle_leaves_no_steps_of_shade_where_the_road_is_covered() {
+    let Some(gpu) = card() else { return };
+    for step in [0.0, 2.0] {
+        let left = left_behind(&gpu, ours(), 4, 32.0, step, &[0.4], Some(0.5));
+        println!("view {step}: {left:.3?}");
+        assert!(left[0].iter().all(|light| light[0] < 0.1 && light[1] < 0.02), "view {step}: {left:?}");
     }
 }
 
@@ -486,7 +504,7 @@ fn what_a_vehicle_leaves_beside_the_packs_own() {
     {
         for (name, code, group) in &all {
             let times = [0.6, 0.25, 3.0];
-            for (times, left) in times.iter().zip(left_behind(&gpu, code, *group, speed, step, &times)) {
+            for (times, left) in times.iter().zip(left_behind(&gpu, code, *group, speed, step, &times, None)) {
                 println!("{speed} a frame, view {step}, light x{times}, {name}: {left:.3?}");
             }
         }

@@ -12,6 +12,14 @@ const GAIN_NAME: usize = 0x5ad_0dd4;
 const XBOX_GAIN: [u8; 5] = [0xba, 0x1b, 0x18, 0x13, 0xf6];
 const PS5_GAIN: [u8; 5] = [0xba, 0x79, 0xf1, 0x2a, 0xe4];
 
+// Darner (trustno1-coder), via Suspect Native 3.0.1. The Xbox grip meter
+// also sees PadHaptics. Compensate for +20 dB by loading 0.5 instead of 5
+// in its vbroadcastss, leaving the DualSense audio signal alone.
+const METER: usize = 0x526_74f2;
+const METER_XBOX: [u8; 9] = [0xc4, 0xe2, 0x79, 0x18, 0x15, 0xc9, 0x2d, 0xef, 0x00];
+const METER_PS5: [u8; 9] = [0xc4, 0xe2, 0x79, 0x18, 0x15, 0xe1, 0xf9, 0xd5, 0x00];
+const HALF: usize = 0x5fc_6edc;
+
 const LOOKUP: usize = 0x83_ca10;
 const LOOKUP_ENTRY: [u8; 7] = [0xff, 0xc9, 0x83, 0xf9, 0x04, 0x77, 0x1b];
 const FIND: usize = 0x83_ca40;
@@ -161,6 +169,31 @@ pub(super) struct Placed {
     pub(super) shake: bool,
 }
 
+/// Apply the extra gain only with its matching grip compensation.
+///
+/// # Safety
+/// The image is mapped and none of its code runs yet.
+pub(super) unsafe fn patch_gain(base: usize, size: usize) -> bool {
+    if size < GAIN_NAME + XBOX_GAIN.len() || size < METER + METER_XBOX.len() || size < HALF + 4 {
+        return false;
+    }
+    // SAFETY: all sites are in the stopped image and patch checks the original bytes.
+    unsafe {
+        if (base.wrapping_add(HALF) as *const f32).read_unaligned() != 0.5
+            || larp_loader::patch(base + METER, &METER_XBOX, &METER_PS5).is_err()
+        {
+            return false;
+        }
+        if larp_loader::patch(base + GAIN_NAME, &XBOX_GAIN, &PS5_GAIN).is_err() {
+            if let Err(error) = larp_loader::patch(base + METER, &METER_PS5, &METER_XBOX) {
+                tracing::warn!(%error, "could not restore the Xbox grip meter");
+            }
+            return false;
+        }
+    }
+    true
+}
+
 /// Places the PS5 feel in the title image of `size` bytes at `base`.
 ///
 /// # Safety
@@ -170,10 +203,8 @@ pub(super) unsafe fn install(base: usize, size: usize) -> Placed {
         (at + len <= size).then(|| unsafe { std::slice::from_raw_parts((base + at) as *const u8, len) })
     };
     BASE.store(base, Ordering::Release);
-    let mut placed = Placed::default();
-    if bytes(GAIN_NAME, XBOX_GAIN.len()) == Some(&XBOX_GAIN[..]) {
-        placed.gain = unsafe { crate::haptics::write_image(base + GAIN_NAME, &PS5_GAIN) };
-    }
+    // SAFETY: the caller keeps the image stopped until installation completes.
+    let mut placed = Placed { gain: unsafe { patch_gain(base, size) }, ..Placed::default() };
     let hooks: [(usize, &[u8], usize); 3] = [
         (LOOKUP, &LOOKUP_ENTRY, engine_lookup as extern "system" fn(u32) -> usize as usize),
         (SHAKE, &SHAKE_ENTRY, shake as extern "system" fn(i32, f32, i32) -> usize as usize),
@@ -224,6 +255,32 @@ pub(super) unsafe fn install(base: usize, size: usize) -> Placed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grip_compensation_requires_both_instructions_and_the_half_constant() {
+        let mut image = vec![0u8; HALF + 4];
+        let base = image.as_mut_ptr() as usize;
+        let meter = METER..METER + METER_XBOX.len();
+        let gain = GAIN_NAME..GAIN_NAME + XBOX_GAIN.len();
+        image[meter.clone()].copy_from_slice(&METER_XBOX);
+        image[HALF..].copy_from_slice(&0.5f32.to_le_bytes());
+        // SAFETY: this test owns the backing memory, which never runs.
+        let apply = || unsafe { patch_gain(base, HALF + 4) };
+        assert!(!apply());
+        assert_eq!(image[meter.clone()], METER_XBOX);
+        image[gain.clone()].copy_from_slice(&XBOX_GAIN);
+        image[HALF] ^= 1;
+        assert!(!apply());
+        image[HALF] ^= 1;
+        image[METER] ^= 1;
+        assert!(!apply());
+        assert_eq!(image[gain.clone()], XBOX_GAIN);
+        image[METER] ^= 1;
+        assert!(apply());
+        assert!(!apply());
+        assert_eq!(image[meter], METER_PS5);
+        assert_eq!(image[gain], PS5_GAIN);
+    }
 
     #[test]
     fn playstation_shake_clamps_and_zero_stops_both_motors() {

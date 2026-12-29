@@ -9,7 +9,8 @@
 //! access that would have ended the title comes this way: with nothing wrong it costs nothing. What follows such an
 //! access is not touched, so a call on no object still ends the title as before.
 //!
-//! Two more of the kind, known from many players' reports:
+//! Three more of the kind, known from players' reports:
+//! - An entry of a missing list ([`LIST_AT`]) returns zero, like an out-of-range entry.
 //! - The interpreter's load through an address ([`THROUGH_AT`], `read 0x2c` or `0x30`), as a mission's console game
 //!   begins: a clean-up function without its data asks whether two handles are 0. Here they are, so it leaves them.
 //! - The search for an entity ([`SEARCH_AT`], `read 0x8`) when the model it looks for is not there. It leaves by its
@@ -31,6 +32,12 @@ const SEEN_CODE: [u8; 5] = [0x0f, 0xb6, 0x4c, 0x11, 0x08];
 /// `mov edx, [rdx]`, then the jump to the next instruction: the load through an address a script made.
 const THROUGH_AT: usize = 0x3de5030;
 const THROUGH_CODE: [u8; 3] = [0x8b, 0x12, 0xe9];
+// Darner e9f9f3601c (trustno1-coder), via Sanjxz and Vodka Continued 1.1.3, GPL-3.0-or-later.
+// Compare the index with the list length, then resume at the interpreter's own stack adjustment.
+const LIST_AT: usize = 0x3de_39f1;
+const LIST_CODE: [u8; 9] = [0x3b, 0x50, 0x08, 0x73, 0x11, 0x0f, 0xaf, 0x50, 0x10];
+const AFTER_LIST: usize = 0x3de_82f7;
+const AFTER_LIST_CODE: [u8; 10] = [0x49, 0x83, 0x45, 0, 0xf8, 0xe9, 0x24, 0x13, 0, 0];
 /// The entity search: `mov rcx, [r14+8]` and the call behind it, before its loop took anything.
 const SEARCH_AT: usize = 0x4aad563;
 const SEARCH_CODE: [u8; 9] = [0x49, 0x8b, 0x4e, 0x08, 0xe8, 0x14, 0x8d, 0x30, 0x00];
@@ -183,6 +190,26 @@ fn recover_for(base: usize, fault: &EXCEPTION_RECORD, ctx: &mut CONTEXT) -> Opti
     {
         return None;
     }
+    if ctx.Rip as usize == base + LIST_AT {
+        // The list slot must already contain the zero result, two words below the script's top.
+        // Leave the stack unchanged and let the interpreter consume its arguments.
+        use crate::crash::diagnostic_bytes;
+        let slot = ctx.Rcx as usize;
+        if fault.ExceptionFlags != 0
+            || fault.NumberParameters != 2
+            || fault.ExceptionInformation[..2] != [0, FIRST_FIELD]
+            || fault.ExceptionAddress as usize != ctx.Rip as usize
+            || ctx.Rax != 0
+            || diagnostic_bytes(ctx.Rip as usize)? != LIST_CODE
+            || diagnostic_bytes(base.checked_add(AFTER_LIST)?)? != AFTER_LIST_CODE
+            || usize::from_le_bytes(diagnostic_bytes(ctx.R13 as usize)?) != slot.checked_add(16)?
+            || usize::from_le_bytes(diagnostic_bytes(slot)?) != 0
+        {
+            return None;
+        }
+        ctx.Rip = (base + AFTER_LIST) as u64;
+        return Some((Access::Load(0), FIRST_FIELD));
+    }
     let code: [u8; 8] = crate::crash::diagnostic_bytes(ctx.Rip as usize)?;
     if ctx.Rip as usize == base + THROUGH_AT && code.starts_with(&THROUGH_CODE) {
         // The whole address is the field's: an object's place, 0, is in it already.
@@ -286,6 +313,41 @@ mod tests {
         fault.NumberParameters = 2;
         fault.ExceptionInformation[1] = address;
         (fault, ctx)
+    }
+
+    #[test]
+    fn only_a_missing_list_with_a_zero_result_slot_can_resume() {
+        let gap = AFTER_LIST - LIST_AT;
+        let mut image = vec![0u8; gap + AFTER_LIST_CODE.len()];
+        image[..LIST_CODE.len()].copy_from_slice(&LIST_CODE);
+        image[gap..].copy_from_slice(&AFTER_LIST_CODE);
+        let base = image.as_ptr() as usize - LIST_AT;
+        let mut stack = [7usize, 0, 3, 9];
+        let (mut fault, mut ctx) = at(8);
+        ctx.Rip = image.as_ptr() as u64;
+        fault.ExceptionAddress = ctx.Rip as *mut _;
+        ctx.Rcx = std::ptr::addr_of!(stack[1]) as u64;
+        let top = std::ptr::addr_of!(stack[3]);
+        ctx.R13 = std::ptr::addr_of!(top) as u64;
+        ctx.Rax = 8;
+        assert_eq!(recover_for(base, &fault, &mut ctx), None);
+        ctx.Rax = 0;
+        fault.ExceptionInformation[0] = 1;
+        assert_eq!(recover_for(base, &fault, &mut ctx), None);
+        fault.ExceptionInformation[0] = 0;
+        ctx.R13 = 0;
+        assert_eq!(recover_for(base, &fault, &mut ctx), None);
+        ctx.R13 = std::ptr::addr_of!(top) as u64;
+        stack[1] = 1;
+        assert_eq!(recover_for(base, &fault, &mut ctx), None);
+        stack[1] = 0;
+        for i in [0, gap] {
+            image[i] ^= 1;
+            assert_eq!(recover_for(base, &fault, &mut ctx), None);
+            image[i] ^= 1;
+        }
+        assert_eq!(recover_for(base, &fault, &mut ctx), Some((Access::Load(0), 8)));
+        assert_eq!((ctx.Rip as usize, stack), (base + AFTER_LIST, [7, 0, 3, 9]));
     }
 
     #[test]

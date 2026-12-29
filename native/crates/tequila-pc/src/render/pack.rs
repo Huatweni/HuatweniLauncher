@@ -10,6 +10,8 @@
 //!
 //! For the usual form, a swap folder wins over verified DXIL embedded in the executable, then the pack supplies form 83 or 0.
 //! `LARP_PC_NATIVE_SHADERS=0` disables only the embedded programs. Explicit requests for the title's own programs still apply.
+//! `LARP_PC_ROAD_NORMALS=0` returns just the concrete road pixel and quad programs to the pack.
+//! `LARP_PC_MESH_2EE0=1` opts back into the embedded `2ee026ab4e20bbd5` mesh override (off by default).
 //!
 //! Of the forms two are of use here. [`USUAL`] is the program as it is. [`JOINED`] is one half of a pair of a mesh and a pixel program
 //! whose values between them would not fit a mesh program's output if the mesh program handed on all it can: there the usual mesh program
@@ -193,6 +195,7 @@ const BUILTIN_NATIVE: &[BuiltinNative] = &[
     BuiltinNative { hash: 0x9c4c_292a_e0e2_57c9, stage: Stage::Pixel, expected_binds: "5d0047155bd35ac8", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/9c4c292ae0e257c9.pixel.dxil") },
     BuiltinNative { hash: 0x9c4c_292a_e0e2_57c9, stage: Stage::Quad, expected_binds: "06a36192e6f188fe", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/9c4c292ae0e257c9.quad-mask-pixel.dxil") },
     BuiltinNative { hash: 0x1171_43a2_78e9_a631, stage: Stage::Compute, expected_binds: "d71e40b2de2bb58e", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/117143a278e9a631.compute.dxil") },
+    BuiltinNative { hash: 0xa3d1_a26a_d0c8_c2cd, stage: Stage::Compute, expected_binds: "25f52bc05b2cda15", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/a3d1a26ad0c8c2cd.compute.dxil") },
     BuiltinNative { hash: 0x982f_3ccc_d5c0_4294, stage: Stage::Compute, expected_binds: "f7d06c11442b0b9f", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/982f3cccd5c04294.compute.dxil") },
     BuiltinNative { hash: 0xdf11_dcd0_12cd_7382, stage: Stage::Compute, expected_binds: "9772f888c069e84f", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/df11dcd012cd7382.compute.dxil") },
     BuiltinNative { hash: 0x8bbc_bda6_008e_aa37, stage: Stage::Compute, expected_binds: "830e17076b798c16", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/8bbcbda6008eaa37.compute.dxil") },
@@ -286,22 +289,36 @@ struct BuiltinNative {
     dxil: &'static [u8],
 }
 
+const ROAD: u64 = 0xd4f7_cbbb_f181_e452;
+const MESH_2EE0: u64 = 0x2ee0_26ab_4e20_bbd5;
+
 struct Builtins {
     enabled: bool,
     shaders: &'static [BuiltinNative],
     nvidia: bool,
+    road_normals: bool,
+    mesh_2ee0: bool,
     /// Tied to this shader configuration and its pack. Only the preparation
     /// process allocates cells, and never for live swap folders.
     usual: Option<OnceLock<Box<[OnceLock<Code>]>>>,
 }
 
+fn opt_in(setting: Option<&str>) -> bool {
+    setting.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
 impl Builtins {
     fn new(shaders: &'static [BuiltinNative], setting: Option<&str>, nvidia: bool) -> Self {
         let off = setting.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
-        Self { enabled: !off, shaders: if off { &[] } else { shaders }, nvidia, usual: super::prepare::fast().then(OnceLock::new) }
+        let road_normals = !std::env::var("LARP_PC_ROAD_NORMALS").is_ok_and(|v| v.trim() == "0");
+        let mesh_2ee0 = opt_in(std::env::var("LARP_PC_MESH_2EE0").ok().as_deref());
+        Self { enabled: !off, shaders: if off { &[] } else { shaders }, nvidia, road_normals, mesh_2ee0, usual: super::prepare::fast().then(OnceLock::new) }
     }
 
     fn builtin_native(&self, hash: u64, stage: Stage, bindings_bytes: &[u8]) -> Option<Code> {
+        if (hash == ROAD && !self.road_normals) || (hash == MESH_2EE0 && !self.mesh_2ee0) {
+            return None;
+        }
         let shader = self.shaders.iter().find(|s| s.hash == hash && s.stage == stage && (!s.nvidia_only || self.nvidia))?;
         // A title may itself be form 0. Respect the per-hash exclusions and the separate mesh switch in that case too.
         if theirs::wanted(hash) || (stage == Stage::Mesh && !theirs::instead(hash)) {
@@ -317,15 +334,18 @@ impl Builtins {
 pub(super) fn ours() -> super::compiled::Name {
     let off = std::env::var("LARP_PC_NATIVE_SHADERS").ok();
     let builtins = Builtins::new(BUILTIN_NATIVE, off.as_deref(), super::is_nvidia());
-    named_by(builtins.shaders)
+    named_by(builtins.shaders, builtins.road_normals, builtins.mesh_2ee0)
 }
 
-fn named_by(shaders: &[BuiltinNative]) -> super::compiled::Name {
+fn named_by(shaders: &[BuiltinNative], road_normals: bool, mesh_2ee0: bool) -> super::compiled::Name {
     use super::compiled::{NAMELESS, name};
-    shaders.iter().fold(name(NAMELESS, super::meshtrim::version()), |of, s| {
-        let of = name(name(of, &s.hash.to_le_bytes()), &[s.stage as u8, u8::from(s.nvidia_only)]);
-        name(name(of, s.expected_binds.as_bytes()), blake3::hash(s.dxil).as_bytes())
-    })
+    shaders
+        .iter()
+        .filter(|s| (road_normals || s.hash != ROAD) && (mesh_2ee0 || s.hash != MESH_2EE0))
+        .fold(name(NAMELESS, super::meshtrim::version()), |of, s| {
+            let of = name(name(of, &s.hash.to_le_bytes()), &[s.stage as u8, u8::from(s.nvidia_only)]);
+            name(name(of, s.expected_binds.as_bytes()), blake3::hash(s.dxil).as_bytes())
+        })
 }
 
 /// A finished program.
@@ -749,13 +769,40 @@ pub(crate) mod tests {
     /// A preparation counts for the programs it was made with ([`super::super::prepare`]).
     #[test]
     fn other_programs_of_ours_have_another_name() {
-        let all = named_by(BUILTIN_NATIVE);
-        assert_eq!((all, ours()), (named_by(BUILTIN_NATIVE), all));
-        assert_ne!(all, named_by(&BUILTIN_NATIVE[1..]));
-        assert_ne!(all, named_by(&[]));
+        let all = named_by(BUILTIN_NATIVE, true, true);
+        let default = Builtins::new(BUILTIN_NATIVE, None, false);
+        assert_eq!(ours(), named_by(BUILTIN_NATIVE, default.road_normals, default.mesh_2ee0));
+        assert_ne!(all, named_by(BUILTIN_NATIVE, false, true));
+        assert_ne!(all, named_by(BUILTIN_NATIVE, true, false));
+        assert_ne!(all, named_by(&BUILTIN_NATIVE[1..], true, true));
+        assert_ne!(all, named_by(&[], true, true));
         let one = |dxil: &'static [u8], hash| [BuiltinNative { hash, stage: Stage::Compute, expected_binds: "0", nvidia_only: false, dxil }];
-        assert_ne!(named_by(&one(b"a", 1)), named_by(&one(b"b", 1)));
-        assert_ne!(named_by(&one(b"a", 1)), named_by(&one(b"a", 2)));
+        assert_ne!(named_by(&one(b"a", 1), true, false), named_by(&one(b"b", 1), true, false));
+        assert_ne!(named_by(&one(b"a", 1), true, false), named_by(&one(b"a", 2), true, false));
+    }
+
+    #[test]
+    fn mesh_2ee0_override_is_disabled_by_default_and_opt_in() {
+        const SYNTH: [BuiltinNative; 1] = [BuiltinNative {
+            hash: MESH_2EE0,
+            stage: Stage::Mesh,
+            expected_binds: "af1349b9f5f9a1a6", // blake3::hash(b"")
+            nvidia_only: false,
+            dxil: include_bytes!("../../shaders/native_overrides/2ee026ab4e20bbd5.mesh.dxil"),
+        }];
+        let mut builtins = Builtins::new(&SYNTH, None, false);
+        assert!(!builtins.mesh_2ee0);
+        assert!(builtins.builtin_native(MESH_2EE0, Stage::Mesh, b"").is_none());
+        builtins.mesh_2ee0 = true;
+        let code = builtins.builtin_native(MESH_2EE0, Stage::Mesh, b"").expect("2ee0 override should load when opted in");
+        assert_eq!(&*code, SYNTH[0].dxil);
+        assert_ne!(named_by(BUILTIN_NATIVE, true, false), named_by(BUILTIN_NATIVE, true, true));
+        for yes in ["1", "on", "true", "yes", " TRUE "] {
+            assert!(opt_in(Some(yes)), "{yes}");
+        }
+        for no in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
+            assert!(!opt_in(no), "{no:?}");
+        }
     }
 
     #[test]

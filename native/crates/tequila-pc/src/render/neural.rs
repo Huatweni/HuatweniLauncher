@@ -535,7 +535,7 @@ impl Feature {
 /// The file Darner's releases come with, where Darner looks for it. It has the library's name but another size than NVIDIA's own, and Darner calls
 /// it past NGX.
 fn beside(program: &Path) -> Option<PathBuf> {
-    // (`dlss-nr-compat` is where the launcher puts it, beside `tequila.exe`: the native program lies one folder further down.)
+    // The launcher puts dlss-nr-compat one level above native/huatweni.exe.
     let places = [Some(program), program.parent()];
     let folders = ["", "dlss-nr-compat", "dlss5-compat"];
     places.into_iter().flatten().flat_map(|at| folders.map(|folder| at.join(folder).join(LIBRARY))).find(|p| darner_s(p))

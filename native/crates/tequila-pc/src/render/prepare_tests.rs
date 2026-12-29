@@ -23,6 +23,7 @@ fn a_preparation_goes_by_our_own_programs_and_lists() {
     assert!(of.starts_with(b"a card") && has(OFTEN) && has(created::MET) && has(b"0123:7"));
     assert!(has(&super::super::pack::ours().to_le_bytes()), "a version with other programs of its own prepares again");
     assert!(has(&super::super::renewed::named().to_le_bytes()), "and one with newer programs, or another choice of them");
+    assert_eq!(has(b"static aniso 16"), super::super::samplers::programs_finer(), "other samplers in programs are other pipelines");
 }
 
 #[test]
@@ -45,6 +46,14 @@ fn nothing_is_missing_only_for_what_was_looked_at() {
     // Windows keeps its half for one path, however that is written.
     assert_eq!(from(r"d:\games\vi\LARP.exe", b"a card").check(), WithoutWindowsCache);
     assert_eq!(from(r"D:\Games\Other\larp.exe", b"a card").check(), Missing);
+    let old = from(r"D:\Games\VI\tequila.exe", b"a card");
+    old.say(None).unwrap();
+    let renamed = |path: &str, head: &[u8]| from(path, head).after_rename(Path::new(path));
+    assert_eq!(renamed(r"D:\Games\VI\HUATWENI.exe", b"a card"), WithoutWindowsCache);
+    assert_eq!(renamed(r"D:\Games\VI\huatweni.exe", b"another driver"), Missing);
+    assert_eq!(renamed(r"D:\Games\Other\huatweni.exe", b"a card"), Missing);
+    assert_eq!(renamed(r"D:\Games\VI\other.exe", b"a card"), Missing);
+    old.no_longer();
     // More is kept than then: that is as good. Less: somebody deleted it.
     file(compiled::LIST, 64 + 2 * 48);
     assert_eq!(ready(b"a card").check(), WithoutWindowsCache);

@@ -462,9 +462,21 @@ fn halton(mut index: i32, base: i32) -> f32 {
     sum
 }
 
-/// How many such places there are for a width drawn and a width shown.
-fn phases(render: u32, output: u32) -> i32 {
-    (8 * u128::from(output).pow(2)).div_ceil(u128::from(render.max(1)).pow(2)).min(i32::MAX as u128) as i32
+/// DLSS SR needs at least 16 positions, Ray Reconstruction 32. The override pins
+/// the DLSS minimum only (Logan, finn and sanjxz54, Vodka Continued #48).
+fn phase_floor(who: Who, rays: bool, force_32: Option<bool>) -> i32 {
+    match who {
+        Who::Dlss if force_32.unwrap_or(rays) => 32,
+        Who::Dlss => 16,
+        _ => 0,
+    }
+}
+
+fn phases(render: u32, output: u32, floor: i32) -> i32 {
+    if render == 0 && floor > 0 {
+        return floor;
+    }
+    (8 * u128::from(output).pow(2)).div_ceil(u128::from(render.max(1)).pow(2)).clamp(floor as u128, i32::MAX as u128) as i32
 }
 
 extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
@@ -490,7 +502,15 @@ extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
                 if out.is_null() {
                     return WRONG;
                 }
-                out.write(phases(field(desc, 0x10), field(desc, 0x14)));
+                static FORCE_32: OnceLock<Option<bool>> = OnceLock::new();
+                let force = FORCE_32.get_or_init(|| match std::env::var("LARP_DLSS_JITTER_32").ok()?.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                });
+                let who = upscaler::who();
+                let floor = phase_floor(who, who == Who::Dlss && rr::on(), *force);
+                out.write(phases(field(desc, 0x10), field(desc, 0x14), floor));
             }
             0x1_0005 => {
                 let (index, count) = (field::<i32>(desc, 0x10), field::<i32>(desc, 0x14));
@@ -1582,8 +1602,19 @@ mod tests {
 
     #[test]
     fn places_within_a_pixel_are_as_many_as_the_guide_says() {
-        assert_eq!([phases(2560, 2560), phases(1280, 2560), phases(1707, 2560)], [8, 32, 18]);
-        let all: Vec<[f32; 2]> = (1..=8).map(|i| [halton(i, 2) - 0.5, halton(i, 3) - 0.5]).collect();
+        let floors = [false, true].map(|rays| phase_floor(Who::Dlss, rays, None));
+        for (render, output, counts) in [
+            (2560, 2560, [16, 32]), (1707, 2560, [18, 32]), (1280, 2560, [32, 32]), (848, 2560, [73, 73]),
+            (0, 2560, [16, 32]), (2560, 0, [16, 32]), (1, u32::MAX, [i32::MAX; 2]),
+        ] {
+            assert_eq!(floors.map(|floor| phases(render, output, floor)), counts);
+        }
+        assert_eq!(phase_floor(Who::Dlss, true, Some(false)), 16);
+        assert_eq!(phase_floor(Who::Dlss, false, Some(true)), 32);
+        for who in [Who::Own, Who::Fsr, Who::Xess] {
+            assert_eq!(phases(2560, 2560, phase_floor(who, true, Some(true))), 8);
+        }
+        let all: Vec<[f32; 2]> = (1..=32).map(|i| [halton(i, 2) - 0.5, halton(i, 3) - 0.5]).collect();
         assert!(all.iter().flatten().all(|v| (-0.5..0.5).contains(v)));
         assert_eq!(all[0][0], 0.0);
     }

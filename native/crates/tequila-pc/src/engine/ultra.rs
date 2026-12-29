@@ -380,6 +380,46 @@ unsafe fn filters_off(base: usize) -> bool {
     base == BASE.load(Relaxed) && FILTERS.iter().any(|&(rva, own)| unsafe { read::<u8>(base, rva) } != own)
 }
 
+// SR_RESET divides both dimensions by 1 << shift for solid, water and glass. The title halves both below Ultra, and paint, glass and wheels that move
+// get too few samples then: what they mirror breaks into flecks and fog, with Ray Reconstruction as well. From Medium up they are traced at the size
+// that is drawn (`LARP_RT_FULL_REFLECTIONS=0`: as the title does). Low stays the cheap one, and so do cards with little memory.
+// Keep the three grids together for the lifetime of their shared tile lists.
+// Unlike raw_title, keep the title's history, spatial filter and screen traces.
+const GRID: usize = 0x20;
+const HALF_GRIDS: [[u32; 3]; 4] = [[1; 3], [1; 3], [1; 3], [0; 3]];
+static FULL_REFLECTIONS: AtomicBool = AtomicBool::new(false);
+
+/// The least memory a card has for them: cards of 8 GB say a little less than that. (Measured at 1440p with DLSS Balanced: about 100 MiB more.)
+const FULL_LEAST_MEMORY: u64 = 7 << 30;
+
+/// `card`: bytes of the card's memory, 0 where it is not known. `LARP_RT_FULL_REFLECTIONS=1` asks for them whatever the card has.
+fn full_requested(value: Option<&str>, card: u64) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false") => false,
+        Some("1" | "on" | "true") => true,
+        _ => card >= FULL_LEAST_MEMORY,
+    }
+}
+
+/// Whether the reflections of quality `tier` are made larger after they are traced.
+fn upscales(tier: i32, full: bool) -> bool {
+    tier != 3 && !(full && (1..3).contains(&tier))
+}
+
+// Safety: writable title rows, before any reset. Validate every layer before writing.
+unsafe fn full_grids(base: usize) -> bool {
+    let offsets = std::array::from_fn::<_, 4, _>(|i| GI_ROWS + i * GI_ROW + GRID);
+    unsafe {
+        if offsets.map(|offset| read::<[u32; 3]>(base, offset)) != HALF_GRIDS {
+            return false;
+        }
+        for &offset in &offsets[1..] {
+            write(base, offset, [0u32; 3]);
+        }
+    }
+    true
+}
+
 unsafe fn sync_upscale(base: usize) {
     // SAFETY: by contract.
     if unsafe { filters_off(base) } {
@@ -388,7 +428,7 @@ unsafe fn sync_upscale(base: usize) {
     if UPSCALE_OK.load(Relaxed) {
         unsafe {
             let tier: i32 = read(base, GI_TIER);
-            write(base, SR_UPSCALE, u8::from(tier != 3));
+            write(base, SR_UPSCALE, u8::from(upscales(tier, FULL_REFLECTIONS.load(Relaxed))));
         }
     }
 }
@@ -440,14 +480,63 @@ unsafe fn write_q3_row(base: usize) {
     }
 }
 
-unsafe extern "C" fn on_sr_reset(_regs: *mut larp_loader::callhook::Regs) {
+// man4red's VODKA reflection tile fix via Darner Native, GPL-3.0-or-later.
+// Full resolution borrows the first list's buffers and views (B). Restore
+// the second list's own objects (A) before rebuilding at a lower quality.
+static RESET: AtomicUsize = AtomicUsize::new(0);
+type Slots = [AtomicUsize; 3];
+static SAVED: [Slots; 2] = [const { [const { AtomicUsize::new(0) }; 3] }; 2];
+
+fn reset_tiles(lists: [(&Slots, &Slots, &Slots); 2], setup: impl FnOnce()) {
+    let before = lists.map(|(first, second, saved)| {
+        std::array::from_fn::<_, 3, _>(|k| {
+            let old = second[k].load(Relaxed);
+            if old != 0 && old == first[k].load(Relaxed) {
+                let own = saved[k].swap(0, Relaxed);
+                second[k].store(own, Relaxed);
+                own
+            } else {
+                old
+            }
+        })
+    });
+    setup();
+    for ((first, second, saved), prior) in lists.into_iter().zip(before) {
+        for k in 0..3 {
+            let now = second[k].load(Relaxed);
+            if now != 0 && now == first[k].load(Relaxed) && prior[k] != now {
+                saved[k].store(prior[k], Relaxed);
+            }
+        }
+    }
+}
+
+extern "system" fn on_sr_reset(reset: usize) {
     let base = BASE.load(Relaxed);
+    // SAFETY: the verified reset function takes one pointer. The two sets
+    // of three aligned slots are only changed by the engine on this thread.
     unsafe {
         guard_q3(base);
         if Q3_READY.load(Relaxed) {
             write_q3_row(base);
         }
         sync_upscale(base);
+        let setup: extern "system" fn(usize) = std::mem::transmute(RESET.load(std::sync::atomic::Ordering::Acquire));
+        let slots = |rva| &*((base + rva) as *const Slots);
+        let buffers = (slots(TILE_BUF_B), slots(TILE_BUF_A), &SAVED[0]);
+        let views = (slots(TILE_VIEW_B), slots(TILE_VIEW_A), &SAVED[1]);
+        reset_tiles([buffers, views], || setup(reset));
+        if FULL_REFLECTIONS.load(Relaxed) {
+            let tier: u32 = read(base, GI_TIER);
+            if tier < 4 {
+                let shifts: [u32; 3] = read(base, GI_ROWS + tier as usize * GI_ROW + GRID);
+                tracing::info!(
+                    tier, ?shifts, upscale = read::<u8>(base, SR_UPSCALE),
+                    spatial = read::<i32>(base, SR_SPATIAL), cap1 = read::<i32>(base, SR_CAP1),
+                    cap2 = read::<i32>(base, SR_CAP2), "RT Ultra: reflection reset"
+                );
+            }
+        }
     }
 }
 
@@ -455,11 +544,13 @@ unsafe extern "C" fn on_sr_destroy(_regs: *mut larp_loader::callhook::Regs) {
     let base = BASE.load(Relaxed);
     let mut cleared = 0;
     unsafe {
-        for (a, b) in [(TILE_BUF_A, TILE_BUF_B), (TILE_VIEW_A, TILE_VIEW_B)] {
+        for ((a, b), saved) in [(TILE_BUF_A, TILE_BUF_B), (TILE_VIEW_A, TILE_VIEW_B)].into_iter().zip(&SAVED) {
             for k in 0..3 {
+                let own = saved[k].swap(0, Relaxed);
                 let x: u64 = read(base, a + k * 8);
                 if x != 0 && x == read::<u64>(base, b + k * 8) {
-                    at::<u64>(base, a + k * 8).write_volatile(0);
+                    // Release an independent object once, never the borrowed object twice.
+                    at::<u64>(base, a + k * 8).write_volatile(if own as u64 == x { 0 } else { own as u64 });
                     cleared += 1;
                 }
             }
@@ -482,13 +573,28 @@ pub(super) fn install(base: usize) {
     if upscale != 1 {
         tracing::warn!(upscale, "RT Ultra: SR_UPSCALE is not retail 1; leaving upscale switch alone");
     }
-    let reset = unsafe { larp_loader::callhook::hook_entry(base + SR_RESET, &SR_RESET_ENTRY, on_sr_reset) };
+    // SAFETY: the same reset entry as the original Q3 guard. One hook runs both guards.
+    let reset = unsafe { larp_loader::detour(base + SR_RESET, &SR_RESET_ENTRY, &[], on_sr_reset as *const () as usize, &RESET) };
     let destroy = unsafe { larp_loader::callhook::hook_entry(base + SR_DESTROY, &SR_DESTROY_ENTRY, on_sr_destroy) };
     if let Err(e) = &reset {
         tracing::warn!("RT Ultra: SR_RESET hook not placed ({e}); guards apply per-frame only");
     }
     if let Err(e) = &destroy {
         tracing::warn!("RT Ultra: SR_DESTROY hook not placed ({e}); GI Ultra stays held at High");
+    }
+    let card = crate::render::card_memory();
+    if !full_requested(std::env::var("LARP_RT_FULL_REFLECTIONS").ok().as_deref(), card) {
+        tracing::info!(card_mib = card >> 20, "RT Ultra: reflections at the title's own sizes");
+    } else if unsafe { filters_off(base) } {
+        tracing::info!("RT Ultra: the title's reflection filters are off; the sizes of its reflections are left alone");
+    } else {
+        // Both hooks are needed when the second tile list borrows the first.
+        if reset.is_ok() && destroy.is_ok() && upscale == 1 && unsafe { full_grids(base) } {
+            FULL_REFLECTIONS.store(true, Relaxed);
+            tracing::info!(card_mib = card >> 20, "RT Ultra: reflections from Medium up at the size that is drawn");
+        } else {
+            tracing::warn!("RT Ultra: full reflection grids refused, check hooks and quality rows");
+        }
     }
     let m = mode();
     if std::env::var("LARP_RR_DENOISER").is_ok_and(|v| !v.trim().is_empty()) {
@@ -673,6 +779,72 @@ fn preset_log_name(which: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_reflections_go_by_the_card_unless_the_switch_says_otherwise() {
+        for v in [None, Some(""), Some("auto")] {
+            assert!(!full_requested(v, 0), "a card that is not known");
+            assert!(!full_requested(v, 6144 << 20));
+            assert!(full_requested(v, 8018 << 20), "a card of 8 GB");
+            assert!(full_requested(v, 10051 << 20));
+        }
+        assert!([" 0 ", "off", "FALSE"].iter().all(|v| !full_requested(Some(v), 24 << 30)));
+        assert!([" 1 ", "on"].iter().all(|v| full_requested(Some(v), 0)));
+    }
+
+    #[test]
+    fn the_enlarging_goes_with_the_size_of_every_quality() {
+        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, false)), [true, true, true, false]);
+        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, true)), [true, false, false, false], "Low stays halved");
+    }
+
+    #[test]
+    fn full_reflections_validate_all_layers_and_preserve_filters() {
+        let mut image = vec![0x55555555u32; SR_SPATIAL / 4 + 1];
+        let base = image.as_mut_ptr() as usize;
+        let offset = |i| (GI_ROWS + GI_ROW * i + GRID) / 4;
+        for (i, row) in HALF_GRIDS.iter().enumerate() {
+            image[offset(i)..][..3].copy_from_slice(row);
+        }
+        image[SR_UPSCALE / 4] = 1;
+        image[offset(3) + 2] = 1;
+        // SAFETY: aligned image covers the rows and all globals used below.
+        unsafe {
+            assert!(!full_grids(base));
+            assert_eq!(image[offset(0)], 1);
+            assert_eq!(image[SR_UPSCALE / 4], 1);
+            image[offset(3) + 2] = 0;
+            assert!(full_grids(base));
+            assert_eq!(image[SR_UPSCALE / 4], 1, "left to sync_upscale, which goes by the quality");
+            for i in 0..4 {
+                assert_eq!(&image[offset(i)..][..3], &[u32::from(i == 0); 3]);
+                assert_eq!(&image[offset(i) + 3..][..6], &[0x55555555; 6]);
+            }
+        }
+    }
+
+    #[test]
+    fn reflection_lists_keep_their_own_buffers_and_views_across_quality_changes() {
+        let slots = |n| std::array::from_fn(|i| AtomicUsize::new(n + i));
+        let (a, b, views_a, views_b) = (slots(10), slots(20), slots(30), slots(40));
+        let saved: [Slots; 2] = [const { [const { AtomicUsize::new(0) }; 3] }; 2];
+        let lists = [(&b, &a, &saved[0]), (&views_b, &views_a, &saved[1])];
+        for full in [true, true, false, true, false] {
+            reset_tiles(lists, || {
+                for (first, second, _) in lists {
+                    for k in 0..3 {
+                        assert_eq!(second[k].load(Relaxed) + 10, first[k].load(Relaxed));
+                        if full {
+                            second[k].store(first[k].load(Relaxed), Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+        // Starting at full resolution: no previous second list exists.
+        a[0].store(b[0].load(Relaxed), Relaxed);
+        reset_tiles(lists, || assert_eq!(a[0].load(Relaxed), 0));
+    }
 
     #[test]
     fn preset_log_name_covers_all_parsed_modes() {

@@ -83,6 +83,10 @@ impl tracing::Subscriber for Print {
 
 /// Places whose changes only warn if they do not fit: each must be another than the program's own.
 const CHANGED: &[(usize, &str)] = &[
+    (0x01EC_8C2F, "a request emptied while waiting for its lock"),
+    (0x053F_EB7B, "the last upload queue"),
+    (0x0328_F9A1, "a shader still in use during settings changes"),
+    (0x05BB_10E0, "room for the world's objects"),
     (0x055D_43A0, "a wait event, taking"),
     (0x0503_0CD0, "a wait event, giving"),
     (0x00AD_5DB0, "a table's lock, taking"),
@@ -164,6 +168,7 @@ fn every_change_of_the_engine_fits_the_program_and_the_others() {
             ("LARP_AUDIO_RING_8", &[0x5CC_ABB0, 0x3A_80B0, 0x3E_1500, 0x4DC_BC10, 0x43A_6B40, 0x43A_F57B][..]),
             ("LARP_PHONE_EXPOSURE", &[0x3C2_3680, 0x3C3_5F40]),
             ("LARP_BUFFER_DEADLINE", &[0x142_0E90, 0x259_67D0]),
+            ("LARP_VEHICLE_LOD_GUARD", &[0x314_BC94]),
         ] {
             let enabled = if option == "LARP_AUDIO_RING_8" { super::audio_cmd_ring::is_wanted() } else { super::enabled(option) };
             for &rva in sites {

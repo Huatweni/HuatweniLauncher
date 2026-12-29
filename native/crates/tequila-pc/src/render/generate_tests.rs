@@ -186,7 +186,7 @@ fn inputs_reach_the_present_after_their_list_and_keep_a_reset() {
     let one = || texture(&gpu.device, &plain([64, 32], DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE)).unwrap();
     let copies = Arc::new(Copies { depth: one(), vectors: one(), of: [(64, 32, 34); 2] });
     let inputs = |x: f32, reset| Inputs { copies: copies.clone(), moves: true, said: Said { reset, jitter: [x, 0.0], ..SAID }, view: None, consumed: Default::default() };
-    let mut way = Way { pending: Vec::new(), ran: None, dropped: false };
+    let mut way = Way { pending: Vec::new(), previous: None, ran: None, dropped: false };
     let x = |i: &Option<Inputs>| i.as_ref().map(|i| (i.said.jitter[0], i.said.reset));
     way.recorded(10, inputs(1.0, true));
     way.recorded(11, inputs(2.0, false));
@@ -208,6 +208,17 @@ fn inputs_reach_the_present_after_their_list_and_keep_a_reset() {
         }
     }
     assert!(!way.take().1);
+    way.recorded(15, inputs(1.0, true));
+    way.recorded(15, inputs(2.0, false));
+    way.ran(15);
+    assert_eq!(x(&way.take().0), Some((2.0, true)), "last copy wins, reset survives");
+    assert!(way.pending.is_empty());
+    for (frame, position, reset) in [(1, 0.0, true), (2, 0.5, false), (3, 80.0, true), (5, 80.5, true)] {
+        let next = Inputs { view: Some(view_at(position)), ..inputs(0.0, true) };
+        way.pending.push((16, frame, next));
+        way.ran(16);
+        assert_eq!(x(&way.take().0), Some((0.0, reset)));
+    }
     (0..50).for_each(|n| way.recorded(n, inputs(0.0, false)));
     assert_eq!(way.pending.len(), 8);
 }
@@ -225,6 +236,22 @@ pub(in super::super) const SAID_LARGE: Said = Said { render: [1280, 720], vector
 
 pub(in super::super) fn view_at(x: f32) -> View {
     View::of(&camera_at([x, 0.0, 0.0], 0.0), [900.0, 0.2], 60f32.to_radians(), true).unwrap()
+}
+
+#[test]
+fn frame_generation_history_requires_consecutive_matching_views() {
+    let first = Pose::of(10, &SAID, &view_at(0.0));
+    let follows = |frame, said, view| Pose::of(frame, &said, &view).follows(&first);
+    let near = view_at(0.5);
+    assert!(follows(11, SAID, near));
+    assert!(!follows(12, SAID, near));
+    assert!(!follows(9, SAID, near));
+    assert!(!follows(11, SAID, view_at(26.0)));
+    assert!(!follows(11, SAID, View { fov: 1.3 * near.fov, ..near }));
+    let turned = View::of(&camera_at([0.0; 3], 1.0), SAID.planes, near.fov, true).unwrap();
+    assert!(!follows(11, SAID, turned));
+    assert!(!follows(11, Said { render: [32, 32], ..SAID }, near));
+    assert!(!follows(11, Said { vectors_size: [32, 32], ..SAID }, near));
 }
 
 #[test]

@@ -606,6 +606,7 @@ impl Renderer {
         self.textures.frame();
         self.views.frame();
         self.rays.frame();
+        self.views.structures(&self.rays);
     }
 
     pub(crate) fn line(&self) -> String {
@@ -2169,9 +2170,14 @@ impl Recorder {
             if clock::running().is_some() || crash::on() {
                 self.mark_dispatch(object);
             }
-            let mut parts = parts::of(&made.plan, self.hashes()[0], indirect.is_none().then_some(groups[0]));
+            let hash = self.hashes()[0];
+            // This effect does not split. For GPU-supplied counts run our existing cutter
+            // even for one part, so the very same limit also applies to ExecuteIndirect.
+            let sprite = hash == Some(parts::VIEWPORT_SPRITE);
+            let groups = if sprite && indirect.is_none() { parts::sprite_groups(groups) } else { groups };
+            let mut parts = parts::of(&made.plan, hash, indirect.is_none().then_some(groups[0]));
             let (mut cut, mut pairs) = (None, 0);
-            if (parts > 1 || made.paired)
+            if (sprite || parts > 1 || made.paired)
                 && let Some(address) = indirect
             {
                 // (What wrote the numbers is over before they are read here: a wait for the numbers is one for shaders too, [`Wait::of`].)
@@ -2179,6 +2185,10 @@ impl Recorder {
                 self.tracker.emit_said(cmd);
                 cut = self.cut(list, address, made.paired);
                 if cut.is_none() {
+                    if sprite {
+                        r.counts.left_out.fetch_add(1, Relaxed);
+                        return self.write_down(pipe, "LEFT OUT (invalid particle counts address)", None, None, None);
+                    }
                     parts = 1;
                 } else if made.paired {
                     (parts, pairs) = (parts.div_ceil(2), parts::PAIRED);

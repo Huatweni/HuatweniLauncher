@@ -78,7 +78,7 @@ const UNKEPT: u32 = NOWHERE - 1;
 
 /// Kinds of structures, as the API numbers them: one of instances, one of geometry.
 pub(super) const TOP: u32 = 0;
-const BOTTOM: u32 = 1;
+pub(super) const BOTTOM: u32 = 1;
 pub(super) const ALLOW_UPDATE: u32 = 1;
 pub(super) const ALLOW_COMPACTION: u32 = 2;
 const FAST_TRACE: u32 = 4;
@@ -126,9 +126,9 @@ fn as_asked() -> bool {
 }
 
 impl Inputs {
-    /// A structure rays go through without hitting anything.
-    pub(super) fn of_nothing() -> Inputs {
-        Inputs { kind: BOTTOM, flags: FAST_TRACE, count: 0, layout: 0, at: 0 }
+    /// A structure of this kind rays go through without hitting anything. (Rays that begin in one of geometry can take the card down.)
+    pub(super) fn of_nothing(kind: u32) -> Inputs {
+        Inputs { kind, flags: FAST_TRACE, count: 0, layout: 0, at: 0 }
     }
 
     #[cfg(test)]
@@ -396,18 +396,22 @@ pub(crate) struct Counts {
     pub(super) early: AtomicU64,
 }
 
+// Darner 2026.12.28.01 also releases unmapped heaps away from the frame thread.
+// Share the existing bounded queue and its synchronous fallback.
+type Retired = (Vec<ID3D12Resource>, Vec<ID3D12Heap>, Vec<ID3D12Heap>);
+
 /// Batches that wait behind the one being freed, at the most.
 const DROPS_WAITING: usize = 4;
 
 /// Frees what no list uses any more on a thread of its own: Windows can take long to take a big buffer's memory back.
 struct Drops<T> {
-    send: SyncSender<Vec<T>>,
+    send: SyncSender<T>,
     worker: std::thread::JoinHandle<()>,
 }
 
 impl<T: Send + 'static> Drops<T> {
     fn new() -> Option<Self> {
-        let (send, receive) = sync_channel::<Vec<T>>(DROPS_WAITING);
+        let (send, receive) = sync_channel::<T>(DROPS_WAITING);
         match std::thread::Builder::new().name("pc-rays-drop".into()).spawn(move || receive.into_iter().for_each(drop)) {
             Ok(worker) => Some(Self { send, worker }),
             Err(why) => {
@@ -418,7 +422,7 @@ impl<T: Send + 'static> Drops<T> {
     }
 
     /// Never waits, and never keeps more than the queue has room for: what does not fit is freed here.
-    fn release(&self, batch: Vec<T>) {
+    fn release(&self, batch: T) {
         match self.send.try_send(batch) {
             Ok(()) => {}
             Err(TrySendError::Full(batch)) => drop(batch),
@@ -471,7 +475,7 @@ pub(crate) struct Rays {
     /// Buffers given up, and in which frame: lists in flight may still use them.
     old: Mutex<Vec<(u64, ID3D12Resource)>>,
     /// `None`: they are freed where the frame ends (`LARP_PC_RAYS_ASYNC_DROP=0`).
-    drops: Option<Drops<ID3D12Resource>>,
+    drops: Option<Drops<Retired>>,
     /// What became of each structure, if somebody looks at them ([`super::listing::follows_rays`]): when, what, its address, and a number.
     past: Mutex<Vec<(u64, &'static str, u64, u64)>>,
     pub(super) counts: Counts,
@@ -1018,13 +1022,14 @@ impl Rays {
         let now = self.frame.fetch_add(1, Relaxed) + 1;
         // Windows is asked at most once a frame, and only if one of them has memory to give back.
         let tight = LazyCell::new(super::field::pressure_trim);
-        self.structures.collect(now, || *tight);
-        self.pool.collect(now, || *tight);
+        let structures = self.structures.collect(now, || *tight);
+        let pool = self.pool.collect(now, || *tight);
         // (The lock goes at the end of the statement. Recorders that give a buffer up do not wait until others are freed.)
         let done: Vec<_> = self.old.lock().unwrap_or_else(|e| e.into_inner()).extract_if(.., |(since, _)| *since + super::field::FRAMES <= now).map(|(_, buffer)| buffer).collect();
-        if done.is_empty() {
+        if done.is_empty() && structures.is_empty() && pool.is_empty() {
             return;
         }
+        let done = (done, structures, pool);
         match &self.drops {
             Some(drops) => drops.release(done),
             None => drop(done),

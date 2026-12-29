@@ -565,38 +565,81 @@ pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &T
     Some(Inputs { copies, moves, said, view, consumed })
 }
 
+/// The title can ask its upscaler for a reset almost every frame. For generated
+/// pictures alone, keep history across small camera changes (ERROR890,
+/// Vodka Continued #54, GPL-3.0-or-later). Compare submitted lists only.
+struct Pose {
+    frame: u64,
+    sizes: [[u32; 2]; 2],
+    position: [f64; 3],
+    back: [f64; 3],
+    fov: f32,
+}
+
+impl Pose {
+    fn of(frame: u64, said: &Said, view: &View) -> Self {
+        let axis = |i: usize| [0, 1, 2].map(|j| view.to_world[i][j]);
+        Self { frame, sizes: [said.render, said.vectors_size], position: axis(3), back: axis(2), fov: view.fov }
+    }
+
+    fn follows(&self, before: &Self) -> bool {
+        self.frame.checked_sub(before.frame) == Some(1)
+            && self.sizes == before.sizes
+            && (self.fov - before.fov).abs() <= 0.25 * before.fov
+            && (0..3).map(|i| (self.position[i] - before.position[i]).powi(2)).sum::<f64>() <= 25.0 * 25.0
+            && (0..3).map(|i| self.back[i] * before.back[i]).sum::<f64>() >= 0.707
+    }
+}
+
 /// What was gathered, on its way to a present.
 struct Way {
-    /// By the number of the list it was recorded in.
-    pending: Vec<(u64, Inputs)>,
+    /// List number, engine frame at recording, and its inputs.
+    pending: Vec<(u64, u64, Inputs)>,
+    previous: Option<Pose>,
     /// Its list went to the card, and no present took it yet.
     ran: Option<Inputs>,
     /// Another submitted frame was replaced before the window could present it.
     dropped: bool,
 }
 
-static WAY: Mutex<Way> = Mutex::new(Way { pending: Vec::new(), ran: None, dropped: false });
+static WAY: Mutex<Way> = Mutex::new(Way { pending: Vec::new(), previous: None, ran: None, dropped: false });
 static ANY: AtomicBool = AtomicBool::new(false);
 
 impl Way {
-    fn recorded(&mut self, list: u64, inputs: Inputs) {
+    fn recorded(&mut self, list: u64, mut inputs: Inputs) {
+        // A second upscale on the same list replaces the first. A reset on
+        // either still counts: the previous camera cannot rule out a cut here.
+        if let Some((_, frame, earlier)) = self.pending.iter_mut().find(|(of, ..)| *of == list) {
+            inputs.said.reset |= earlier.said.reset;
+            *earlier = inputs;
+            *frame = 0;
+            return;
+        }
         // (Lists that never go to the card leave theirs here.)
         if self.pending.len() >= 8 {
             self.pending.remove(0);
         }
-        self.pending.push((list, inputs));
+        self.pending.push((list, super::frames::now(), inputs));
     }
 
     fn ran(&mut self, list: u64) {
-        let Some(i) = self.pending.iter().position(|&(of, _)| of == list) else { return };
-        let mut inputs = self.pending.remove(i).1;
+        let Some(i) = self.pending.iter().position(|&(of, ..)| of == list) else { return };
+        let (_, frame, mut inputs) = self.pending.remove(i);
         self.dropped = self.ran.is_some();
+        let now = inputs.view.as_ref().filter(|_| inputs.moves && frame != 0).map(|view| Pose::of(frame, &inputs.said, view));
+        if inputs.said.reset && !self.dropped && now.as_ref().zip(self.previous.as_ref()).is_some_and(|(b, a)| b.follows(a)) {
+            inputs.said.reset = false;
+        }
+        self.previous = now;
         // (Nobody showed the one before: that the picture has nothing before it still counts.)
         inputs.said.reset |= self.ran.as_ref().is_some_and(|before| before.said.reset);
         self.ran = Some(inputs);
     }
 
     fn take(&mut self) -> (Option<Inputs>, bool) {
+        if self.ran.is_none() {
+            self.previous = None;
+        }
         (self.ran.take(), std::mem::take(&mut self.dropped))
     }
 }
@@ -637,6 +680,7 @@ pub(super) fn let_go() {
     let mut way = held(&WAY);
     way.pending.clear();
     way.take();
+    way.previous = None;
     drop(way);
     copies_go();
 }

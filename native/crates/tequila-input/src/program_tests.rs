@@ -35,7 +35,7 @@ const REPLACED: [(usize, usize); 10] = [
 ];
 
 /// What the rest of this crate changes in the program, and how many bytes at most.
-const CHANGED_TOO: [(usize, usize, &str); 24] = [
+const CHANGED_TOO: [(usize, usize, &str); 25] = [
     (0x7C_5EE1, 5, "the camera's turn back to the middle in a vehicle"),
     (0xD1_AB6A, 5, "the notch in a PlayStation pad's trigger in vehicles"),
     (0xE4_E3D0, 8, "the camera by the mouse"),
@@ -57,6 +57,7 @@ const CHANGED_TOO: [(usize, usize, &str); 24] = [
     (0xB9_A3BD, 9, "the police radio's way"),
     (0xB9_9F80, 5, "the police radio, begun again on another way"),
     (0x5AD_0DD4, 5, "the PS5's gain of the haptics"),
+    (0x526_74F2, 9, "the Xbox grip meter with the PS5 gain"),
     (0x83_CA10, 7, "the PS5's haptics of the engines"),
     (0x112_D920, 12, "the PS5's shaking of a pad"),
     (0x223_4860, 12, "a pad's shaking of tracked vehicles"),
@@ -267,6 +268,37 @@ fn everything_finds_its_place_in_the_program() {
     // A second time nothing is as expected, so nothing is changed.
     // SAFETY: as above.
     assert!(unsafe { engine::install(base) }.unwrap_err().contains("other code"));
+}
+
+/// Darner's two-channel test via Suspect Native. Only the meter runs.
+#[test]
+#[ignore = "needs the game's program"]
+fn xbox_grips_keep_their_range_with_ps5_gain() {
+    let program = Program::read();
+    let (base, size) = map(&program);
+    let meter = |amplitude: f32| {
+        let mut object = [0u64; 64];
+        let mut group = [0u64; haptics::GROUP_SIZE / 8];
+        let samples: Vec<f32> = (0..haptics::FRAME).map(|i| (i as f32 * 0.05).sin() * amplitude).collect();
+        let half: Vec<f32> = samples.iter().map(|x| x / 2.0).collect();
+        group[haptics::GROUP_CHANNELS / 8] = 2;
+        group[haptics::GROUP_BUFFERS / 8] = samples.as_ptr() as u64;
+        group[haptics::GROUP_BUFFERS / 8 + 1] = half.as_ptr() as u64;
+        // SAFETY: the stock meter with two live channels and no output buffers.
+        let step = unsafe { std::mem::transmute::<usize, extern "system" fn(*mut u64, *const u64)>(base + 0x526_7460) };
+        for _ in 0..20 {
+            step(object.as_mut_ptr(), group.as_ptr());
+        }
+        [f32::from_bits(object[0] as u32), f32::from_bits((object[0] >> 32) as u32)]
+    };
+    let (soft, hard) = (meter(0.05), meter(0.5));
+    assert!(soft[0] > 0.05 && soft[0] < 0.2 && soft[1] < soft[0], "{soft:?}");
+    assert_eq!(hard[0], 1.0);
+    // SAFETY: the meter has returned and no game threads are running.
+    assert!(unsafe { feel::patch_gain(base, size) });
+    for (was, now) in [(soft, meter(0.5)), (hard, meter(5.0))] {
+        assert!(was.iter().zip(now).all(|(a, b)| (a - b).abs() < 1e-4), "{was:?} {now:?}");
+    }
 }
 
 /// The calls and code of the program that TrueKeys compares before it changes them (its `hooks.rs`, `glyphs.rs` and `camera.rs`), bytes each.

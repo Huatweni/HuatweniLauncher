@@ -32,7 +32,7 @@ const WORDS: &[(&str, &str, &str)] = &[
     ("upscaler_sharpener", "Sharpening method", "RCAS avoids bright edges, CAS brings out small details. Only with DLSS."),
     ("ray_reconstruction", "Ray Reconstruction", "Cleaner reflections and shadows from ray tracing. Needs an RTX card and DLSS. Force on also keeps it when the card's memory is short, which can stutter."),
     ("rr_preset", "Ray Reconstruction model", "Which of NVIDIA's models is used. Auto picks the right one for the upscaler quality."),
-    ("beer_rr", "Sharper reflections", "Sharper ray-traced reflections on water, wet roads, glass and cars. Needs an RTX card, DLSS and Ray Reconstruction."),
+    ("beer_rr", "Sharper reflections", "Sharper ray-traced reflections on water, wet roads, glass and cars. Needs DLSS, Ray Reconstruction and an RTX card with more than 10 GB."),
     ("dlss_preset", "DLSS model", "Which of NVIDIA's models is used. K suits older RTX cards, M newer ones."),
     ("fsr4_int8", "FSR 4 for older cards", "Uses your own FSR 4 file from the folder fsr4-int8 beside settings.ini."),
     ("frame_generation", "Frame generation", "Puts extra frames between the drawn ones, which looks smoother. 2\u{d7} is one extra frame each."),

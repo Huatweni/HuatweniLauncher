@@ -288,12 +288,14 @@ impl Field {
     }
 
     /// A frame ended. `pressure`: memory nobody uses goes back at once; it is only asked if there is some.
-    pub(super) fn collect(&self, now: u64, pressure: impl FnOnce() -> bool) {
+    pub(super) fn collect(&self, now: u64, pressure: impl FnOnce() -> bool) -> Vec<ID3D12Heap> {
         let most = if super::rays::cpu_opt2() && !card::short() { TRIMMED } else { usize::MAX };
-        self.sweep(now, most, pressure);
+        let heaps = self.sweep(now, most, pressure);
+        // Only bounded batches may wait on the ray worker. Under pressure reclaim memory immediately.
+        if most == TRIMMED { heaps } else { Vec::new() }
     }
 
-    fn sweep(&self, now: u64, most: usize, pressure: impl FnOnce() -> bool) {
+    fn sweep(&self, now: u64, most: usize, pressure: impl FnOnce() -> bool) -> Vec<ID3D12Heap> {
         let mut b = self.lock();
         while let Some((_, at, bytes, of)) = b.leaving.pop_front_if(|(since, ..)| *since + FRAMES <= now) {
             if of.memory {
@@ -347,7 +349,7 @@ impl Field {
             }
         }
         drop(b);
-        drop(freed);
+        freed
     }
 
     /// Bytes dealt out, and bytes of memory.
@@ -394,11 +396,11 @@ mod tests {
         assert_eq!(f.bytes(), (2 * BLOCK, 2 * BLOCK));
         f.collect(FRAMES, || false);
         assert_eq!(f.bytes(), (0, 2 * BLOCK));
-        f.collect(FRAMES + 1, || true);
+        assert!(f.sweep(FRAMES + 1, TRIMMED, || true).is_empty(), "still mapped");
         assert_eq!(f.bytes(), (0, BLOCK), "the second block still has a user");
         assert_eq!(f.lock().gone.len(), 1);
         mapper.settle();
-        f.collect(FRAMES + 2, || true);
+        assert_eq!(f.sweep(FRAMES + 2, TRIMMED, || true).len(), 1, "only the unmapped heap can leave");
         assert!(f.lock().gone.is_empty());
         f.leave_memory(at + BLOCK, ALIGN, FRAMES + 2);
         f.collect(2 * FRAMES + 2, || true);

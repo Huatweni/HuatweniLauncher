@@ -2,6 +2,8 @@
 //! made. They are the very ones of its other way to run the game ([`larp_ingame_ui`]); here they are painted to pixels ([`larp_ui::layer`]) and lie
 //! over the picture as every panel does.
 mod keys;
+mod live_wire;
+mod live_block;
 mod kept;
 mod rows;
 
@@ -390,6 +392,7 @@ pub(super) struct Ours {
     /// When the counter gets new figures, and the bar at the start.
     next: Option<Instant>,
     load: Load,
+    live: Option<live_block::Publisher>,
     panes: Vec<Arc<Pane>>,
     failed: bool,
 }
@@ -417,6 +420,7 @@ impl Default for Ours {
             size: [0; 2],
             next: None,
             load: Load::default(),
+            live: live_block::Publisher::open(),
             panes: Vec::new(),
             failed: false,
         }
@@ -425,7 +429,7 @@ impl Default for Ours {
 
 impl Ours {
     /// How often the counter has new figures.
-    const EVERY: Duration = Duration::from_millis(200);
+    const EVERY: Duration = Duration::from_millis(250);
     /// While something moves there is a picture of it this often.
     const MOVES: Duration = Duration::from_millis(8);
 
@@ -608,9 +612,13 @@ impl Ours {
             self.next = Some(now + Self::EVERY);
             let report = begins.map_or(PrewarmReport::IDLE, |(made, of)| PrewarmReport::active(made, of, false, PrewarmLook::Banner));
             self.shell.set_prewarm(report, t);
-            if self.shell.hud_mode() != HudMode::Off {
+            let visible = self.shell.hud_mode() != HudMode::Off;
+            if visible || self.live.is_some() {
                 self.count(stands, now);
-                new = true;
+                if let Some(live) = &self.live {
+                    live.send(self.shell.telemetry(), self.shell.perf_status(), t as u32);
+                }
+                new |= visible;
             }
         }
         // (Once more after the last movement, so that it ends where it should.)
@@ -624,7 +632,7 @@ impl Ours {
         let mut figures = Figures::of_frames(&times);
         figures.shown = render::frames::with_generated();
         self.load.fill(&mut figures, now);
-        let rays = settings::shown().iter().find(|o| o.def.key == "ray_tracing").is_some_and(|o| {
+        let rays = self.shell.hud_mode() != HudMode::Off && settings::shown().iter().find(|o| o.def.key == "ray_tracing").is_some_and(|o| {
             let is = o.running.map_or(o.usual.as_str(), |n| o.def.choices[n].text);
             is != "off"
         });

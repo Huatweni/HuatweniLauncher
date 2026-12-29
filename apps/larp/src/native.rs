@@ -9,7 +9,7 @@
 //! - `render.pack` is made there once from the game's files ([`making`]);
 //! - `render.pipelines`, the list of the engine's pipelines, is no part of the game's files: only the game having run says it. It is made of what
 //!   Tequila saw the engine create here, and of a list `tequila.exe` may carry ([`list`]);
-//! - `tequila.exe`, the game's program, is made by `tequila-native.exe` at every start that finds another version of it;
+//! - `huatweni.exe`, the game's program, is made by `tequila-native.exe` at every start that finds another version of it;
 //! - what this card's driver makes of the pipelines goes into the cache folder before the first play ([`prepare`]).
 //!
 //! `LARP_ENGINE` (`native`, `classic` or `auto`) chooses; with `auto`, or without it, `engine` in the native menu's file (`menu_style.ini` beside
@@ -224,7 +224,8 @@ const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f7165042
 /// Its file.
 const GAME: &str = "game_scarlett_master.exe";
 /// The program made: NVIDIA's profile, which `tequila nvprofile` sets, goes by this name.
-const PROGRAM: &str = "tequila.exe";
+const PROGRAM: &str = "huatweni.exe";
+const OLD_PROGRAM: &str = "tequila.exe";
 /// What the program's log says once all of ours is in place, and how long a start may take to get there.
 const BEGINS: &str = "everything is in place; the game begins";
 const START: Duration = Duration::from_secs(90);
@@ -477,6 +478,9 @@ impl Native<'_> {
         let job = prepare::Job { program: program.clone(), threads: self.threads, log, card, cache: config.cache_dir.clone() };
         let mut steps = 0;
         let game_running = || -> Result<bool> {
+            if runs(&folder.join(OLD_PROGRAM)) {
+                bail!("close the previous native game before starting this version");
+            }
             let running = runs(&program);
             if standalone && running {
                 bail!("the native game is running, close it before preparing shaders");
@@ -510,6 +514,7 @@ impl Native<'_> {
                 }
             }
             self.make_program(&program)?;
+            retire_old_program(folder);
         }
         // What is not compiled before play: whether it is made behind the game.
         let mut later = None;
@@ -633,12 +638,12 @@ impl Native<'_> {
             println!("{CHOSEN}");
             return Ok(Start::Classic);
         }
-        if later == Some(true) {
+        if later == Some(true) && prepare::background_enabled() {
             let mut other = job.command("native-later")?;
             self.around(&mut other, luid);
             follow::keep_our_output();
             match prepare::alone(&mut other) {
-                Ok(_) => println!("native         pipelines go on being made now that the game is closed"),
+                Ok(helper) => println!("native         background pipeline preparation started (pid {})", helper.id()),
                 Err(e) => println!("native         the pipelines are left to the next start: {e}"),
             }
         }
@@ -785,6 +790,25 @@ fn read_by(said: &str) -> Option<String> {
 /// Why the work the window showed last is not done.
 fn failed(ended: std::io::Result<std::process::ExitStatus>) -> String {
     window::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string()))
+}
+
+/// Retire only a generated copy for this game build, after its replacement is
+/// ready. The prepared files and driver-independent pipeline list stay in place.
+fn retire_old_program(folder: &Path) {
+    let old = folder.join(OLD_PROGRAM);
+    if !old.is_file() || !folder.join(PROGRAM).is_file() || runs(&old) {
+        return;
+    }
+    let Ok(data) = std::fs::read(&old) else { return };
+    let Ok(info) = larp_pe::ImageInfo::parse(&data) else { return };
+    let Some(section) = info.sections.iter().find(|s| s.name == ".pcdata") else { return };
+    let at = section.file_offset as usize;
+    let Ok(hash) = blake3::Hash::from_hex(BUILD) else { return };
+    if data.get(at..at + 8) == Some(b"HUSTLER2") && data.get(at + 8..at + 40) == Some(hash.as_bytes()) {
+        if let Err(e) = std::fs::remove_file(&old) {
+            tracing::warn!("old native program kept: {e}");
+        }
+    }
 }
 
 /// Whether the program is running: Windows lets nobody write a file that is.
@@ -1021,6 +1045,16 @@ mod tests {
     fn a_classic_start_asked_for_in_the_game_is_a_run() {
         let own = ["tequila.exe", "-skipToIIS"].map(OsString::from).to_vec();
         assert_eq!(classic_arguments(own, "g.exe".into()), ["tequila.exe", "run", "g.exe", "--execute", "--", "-skipToIIS"].map(OsString::from));
+    }
+
+    #[test]
+    fn a_different_program_with_the_old_name_is_kept() {
+        let at = Scratch::new("rename");
+        assert_eq!(PROGRAM, "huatweni.exe");
+        std::fs::write(at.0.join(OLD_PROGRAM), b"another program").unwrap();
+        std::fs::write(at.0.join(PROGRAM), b"new").unwrap();
+        retire_old_program(&at.0);
+        assert_eq!(std::fs::read(at.0.join(OLD_PROGRAM)).unwrap(), b"another program");
     }
 
     #[test]

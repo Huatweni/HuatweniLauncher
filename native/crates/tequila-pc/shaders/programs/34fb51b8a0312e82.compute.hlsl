@@ -400,7 +400,7 @@ bool steady_search(Texture2D<float4> zTex, Texture2D<float4> nTex, Texture2D<flo
 // - the glossy and the translucent light are held against their own histories in the same way (by HOLD_RATIO_LIGHTS): a dark metal has next to no matte light, so the matte light alone never said that a lamp had
 //   gone, and its glare stayed for seconds. A pixel without a like neighbour (a lone leaf) had no guard at all: it
 //   gives a light up that is HOLD_LONE times the brightest new one around it, whatever is there;
-// - beside something that moves by itself no more than HOLD_BESIDE frames are kept if it is fast (a car) and no more than
+// - beside something that moves by itself no more than HOLD_BESIDE frames, and no more than the title's rule keeps, are kept if it is fast (a car) and no more than
 //   HOLD_SLOWLY if it is not (a person, the player's own too), and beside a fast one the glossy and the translucent light keep the
 //   title's own rule, which is next to nothing: the soft shadow
 //   under a car dims the road by less than HOLD_RATIO, so the long blend drew it out behind the car as a smear. Looked
@@ -1212,7 +1212,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 int grown = select(fades, holdTop - 1, hold_grow(holdTop, frac(hold_dice(uint2(pix), curDiff, linearZ) + 0.5f)));
                 holdStored = select(opened, left, select(whole, hold_store(run), grown));
                 effHistCount = select(holdStored >= 6, HOLD_COUNT, select(holdStored == 5, HOLD_FIVE, clamp(holdStored, 1, 2)));
-                int besideFrames = select(besideFast, min(effHistCount, HOLD_BESIDE),
+                // (Beside a fast one no more than the title's own rule either: it cuts the history by the occlusion under and behind a car.
+                // Two frames there drew the car's shade out over the road, one step fainter for every frame.)
+                int besideFrames = select(besideFast, min(effHistCount, min(titleHist, HOLD_BESIDE)),
                                           select(holdStored >= HOLD_SLOWLY, HOLD_SLOWLY, effHistCount));
                 effHistCount = select(beside, besideFrames, effHistCount);
                 // (only where the view moves: a history the nearest like pixel gave, a pixel or two off)

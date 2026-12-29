@@ -145,15 +145,33 @@ impl Ready {
     /// [`driver::without_its_own`].)
     const TAG: &[u8; 8] = b"HPCDONE4";
 
+    fn marker(folder: &Path, program: &Path) -> PathBuf {
+        let program = compiled::name(NAMELESS, program.to_string_lossy().to_lowercase().as_bytes());
+        folder.join(format!("ready-{:016x}.bin", program as u64))
+    }
+
     /// `head`: names the card and what belongs to it ([`compiled::card`]). `files`: a file that is another one has another length or time.
     fn new(folder: &Path, program: &Path, head: &[u8], files: &[PathBuf]) -> Ready {
-        let program = compiled::name(NAMELESS, program.to_string_lossy().to_lowercase().as_bytes());
         let of = files.iter().fold(compiled::name(NAMELESS, head), |of, file| {
             let is = std::fs::metadata(file).ok();
             let time = is.as_ref().and_then(|m| m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
             compiled::name(compiled::name(of, &is.map_or(u64::MAX, |m| m.len()).to_le_bytes()), &time.to_le_bytes())
         });
-        Ready { folder: folder.to_owned(), file: folder.join(format!("ready-{:016x}.bin", program as u64)), of }
+        Ready { folder: folder.to_owned(), file: Self::marker(folder, program), of }
+    }
+
+    /// The native compiler's files survive the executable rename. Windows' own
+    /// cache is path-specific, so never claim that part for the new name.
+    fn after_rename(&self, program: &Path) -> ReadyState {
+        if !program.file_name().is_some_and(|s| s.eq_ignore_ascii_case("huatweni.exe")) || self.file.exists() {
+            return self.check();
+        }
+        let file = Self::marker(&self.folder, &program.with_file_name("tequila.exe"));
+        let old = Ready { folder: self.folder.clone(), file, of: self.of };
+        match old.check() {
+            ReadyState::Missing => ReadyState::Missing,
+            _ => ReadyState::WithoutWindowsCache,
+        }
     }
 
     /// How long the list of what is kept is now.
@@ -408,7 +426,7 @@ pub(super) fn before_play(device: &ID3D12Device, places: &Places) -> (Came, bool
     let Ok(program) = std::env::current_exe() else { return (Came::Unknown, false) };
     let seconds = seconds();
     let ready = Ready::new(&folder, &program, &goes_by(&head, &seconds), &depends(places));
-    let state = ready.check();
+    let state = ready.after_rename(&program);
     if std::env::var(LOOKS).is_ok_and(|v| v.trim() == "0") {
         return (Came::Unknown, state == ReadyState::WithWindowsCache);
     }
@@ -624,7 +642,8 @@ fn named_in(seconds: &str) -> impl Iterator<Item = Wanted> {
 /// its own and other lists: without those here it would take the last one's preparation for whole, and compile them in the middle of play.
 fn goes_by(head: &[u8], seconds: &str) -> Vec<u8> {
     let (ours, renewed) = (super::pack::ours().to_le_bytes(), super::renewed::named().to_le_bytes());
-    [head, OFTEN, created::MET, &ours, &renewed, seconds.as_bytes(), theirs::named().as_bytes()].concat()
+    let aniso: &[u8] = if super::samplers::programs_finer() { b"static aniso 16" } else { b"" };
+    [head, OFTEN, created::MET, &ours, &renewed, seconds.as_bytes(), theirs::named().as_bytes(), aniso].concat()
 }
 
 /// What was met on other drives ([`created::met`]) and this pack has the programs of.

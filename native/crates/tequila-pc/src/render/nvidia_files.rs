@@ -59,7 +59,7 @@ fn below(folder: &Path, deep: u32) -> Option<PathBuf> {
 
 fn there(named: Option<PathBuf>, streamline: Option<PathBuf>, program: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
     let has = |folder: &PathBuf, file: &str| folder.join(file).is_file();
-    // The launcher keeps the models beside native/, one level above native/tequila.exe.
+    // The launcher keeps the models beside native/, one level above native/huatweni.exe.
     let near = [program.as_deref(), program.as_deref().and_then(Path::parent)];
     let [dlss, above] = near.map(|p| p.map(|p| p.join("dlss")));
     let [beside, parent] = near.map(|p| p.map(|p| p.join("streamline")));

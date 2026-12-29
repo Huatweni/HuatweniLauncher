@@ -8,6 +8,9 @@
 //! `lock cmpxchg`: nothing is taken, changed or skipped here. After
 //! [`WAIT_MOST`] the crash is reported as before.
 //!
+//! The same handler also waits for a frame heap whose initial state the
+//! startup thread has yet to publish (see [`wait_for_heap`]).
+//!
 //! The interrupted thread can hold any lock, the allocator's and the log's
 //! too, so the handler only sleeps and reads the pool through the kernel. How
 //! often it waited is for others to say ([`frame_batch_waits`]).
@@ -50,6 +53,13 @@ const EMPTY_RSI: u64 = 0xffff_ffff_0000_0000;
 /// A pool that stays empty this long is stuck, and the crash is reported.
 const WAIT_MOST: Duration = Duration::from_secs(5);
 
+// Darner 94172d25ee (trustno1-coder), via Sanjxz and Vodka Continued 1.1.3, GPL-3.0-or-later.
+const HEAP_BREAK: usize = 0x3_1f50;
+const HEAP_READ: usize = 0x3_1ee0;
+const HEAP_READ_CODE: [u8; 11] = [0x48, 0x8d, 0x05, 0x59, 0xc4, 0x77, 0x07, 0x4e, 0x8b, 0x34, 0xe0];
+const HEAP_STATES: usize = 0x77a_e340;
+const HEAP_RESUME: usize = 0x3_1ef4;
+
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 static EMPTY_TAKES: AtomicU64 = AtomicU64::new(0);
 static WAITED_US: AtomicU64 = AtomicU64::new(0);
@@ -89,11 +99,59 @@ fn free(base: usize) -> Option<bool> {
 
 pub(crate) fn recover(fault: &EXCEPTION_RECORD, ctx: &mut CONTEXT) -> bool {
     let base = TITLE_BASE.load(Ordering::Relaxed);
-    base != 0
-        && recover_within(base, fault, ctx, WAIT_MOST, || {
-            // SAFETY: a time in milliseconds, no pointers.
-            unsafe { Sleep(1) };
-        })
+    if base == 0 {
+        return false;
+    }
+    // SAFETY: a time in milliseconds, no pointers.
+    let pause = || unsafe { Sleep(1) };
+    if fault.ExceptionAddress as usize == base + HEAP_BREAK {
+        return wait_for_heap(base, fault, ctx, Duration::from_secs(10), pause);
+    }
+    recover_within(base, fault, ctx, WAIT_MOST, pause)
+}
+
+/// Only a zero state means the heap was not ready. An exhausted heap
+/// reports the same breakpoint with a nonzero state and stays a failure.
+fn wait_for_heap(
+    base: usize,
+    fault: &EXCEPTION_RECORD,
+    ctx: &mut CONTEXT,
+    most: Duration,
+    mut pause: impl FnMut(),
+) -> bool {
+    let at = base + HEAP_BREAK;
+    if fault.ExceptionCode != EXCEPTION_BREAKPOINT
+        || fault.ExceptionFlags != 0
+        || fault.ExceptionAddress as usize != at
+        || !(at..=at + 1).contains(&(ctx.Rip as usize))
+        || ctx.R12 >= 6
+        || ctx.R14 != 0
+    {
+        return false;
+    }
+    // SAFETY: preserve the interrupted thread's last error over kernel calls.
+    let last = unsafe { GetLastError() };
+    let ready = diagnostic_bytes(at) == Some([0xcc, 0x48, 0x89, 0xe9, 0xe8])
+        && diagnostic_bytes(base + HEAP_READ) == Some(HEAP_READ_CODE)
+        && {
+            let word = base + HEAP_STATES + ctx.R12 as usize * 8;
+            let start = Instant::now();
+            loop {
+                match diagnostic_bytes(word).map(u64::from_le_bytes) {
+                    Some(0) if start.elapsed() < most => pause(),
+                    Some(0) | None => break false,
+                    Some(state) => {
+                        // Continue behind the load and flag test, as if the load saw the new state.
+                        ctx.R14 = state;
+                        ctx.Rip = (base + HEAP_RESUME) as u64;
+                        break true;
+                    }
+                }
+            }
+        };
+    // SAFETY: as above.
+    unsafe { SetLastError(last) };
+    ready
 }
 
 fn recover_within(
@@ -169,6 +227,41 @@ mod tests {
         );
     }
 
+    fn check_heap_startup(image: &mut [u8]) {
+        let base = image.as_ptr() as usize;
+        image[HEAP_READ..HEAP_READ + HEAP_READ_CODE.len()].copy_from_slice(&HEAP_READ_CODE);
+        image[HEAP_BREAK..HEAP_BREAK + 5].copy_from_slice(&[0xcc, 0x48, 0x89, 0xe9, 0xe8]);
+        // SAFETY: the Windows records contain only integers, pointers and byte arrays.
+        let (mut ctx, mut fault): (CONTEXT, EXCEPTION_RECORD) = unsafe { std::mem::zeroed() };
+        ctx.Rip = (base + HEAP_BREAK) as u64;
+        fault.ExceptionAddress = ctx.Rip as *mut _;
+        fault.ExceptionCode = EXCEPTION_BREAKPOINT;
+        let no_wait = || panic!("unexpected wait");
+        ctx.R12 = 6;
+        assert!(!wait_for_heap(base, &fault, &mut ctx, WAIT_MOST, no_wait));
+        ctx.R12 = 4;
+        ctx.R14 = 1;
+        assert!(!wait_for_heap(base, &fault, &mut ctx, WAIT_MOST, no_wait));
+        ctx.R14 = 0;
+        for i in [HEAP_READ, HEAP_BREAK] {
+            image[i] ^= 1;
+            assert!(!wait_for_heap(base, &fault, &mut ctx, WAIT_MOST, no_wait));
+            image[i] ^= 1;
+        }
+        assert!(!wait_for_heap(base, &fault, &mut ctx, Duration::ZERO, no_wait));
+        assert_eq!((ctx.Rip as usize, ctx.R14), (base + HEAP_BREAK, 0));
+        let state = 0x1000_0000_0000_u64;
+        let word = HEAP_STATES + 4 * 8;
+        assert!(wait_for_heap(base, &fault, &mut ctx, WAIT_MOST, || {
+            image[word..word + 8].copy_from_slice(&state.to_le_bytes());
+        }));
+        assert_eq!((ctx.Rip as usize, ctx.R14), (base + HEAP_RESUME, state));
+        ctx.Rip = (base + HEAP_BREAK + 1) as u64;
+        ctx.R14 = 0;
+        assert!(recover(&fault, &mut ctx));
+        assert_eq!((ctx.Rip as usize, ctx.R14), (base + HEAP_RESUME, state));
+    }
+
     #[test]
     fn only_the_take_from_the_empty_pool_goes_on() {
         let _one = one();
@@ -183,6 +276,9 @@ mod tests {
         assert!(!enable_frame_batch_take("another build", base));
         assert!(!enable_frame_batch_take(TITLE_HASH, usize::MAX));
         assert!(enable_frame_batch_take(TITLE_HASH, base));
+
+        // The frame allocator uses a different breakpoint in this same image.
+        check_heap_startup(&mut image);
 
         // SAFETY: the Windows records contain only integers, pointers and byte arrays.
         let (mut ctx, mut fault): (CONTEXT, EXCEPTION_RECORD) = unsafe { std::mem::zeroed() };

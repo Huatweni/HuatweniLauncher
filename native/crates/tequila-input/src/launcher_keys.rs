@@ -34,10 +34,13 @@ fn path() -> Option<PathBuf> {
     std::env::var_os("LARP_GAME_DIR").map(|dir| PathBuf::from(dir).join("truekeys.ini"))
 }
 
-/// Left and right in the game's own menus, the phone's too. With a source of ours beside the pad's button the phone takes only a long press of
-/// either (up and down do not mind), and that of the pad as well. These stay as they are and go by the pad's button.
-const SIDES: [u32; 4] =
-    [joaat("INPUT_GAME_MENU_LEFT"), joaat("INPUT_GAME_MENU_RIGHT"), joaat("INPUT_GAME_MENU_LEFT_ALT"), joaat("INPUT_GAME_MENU_RIGHT_ALT")];
+/// The four ways in the game's own menus: the phone's, a tuning shop's. With a source of ours beside the pad's button such a menu can take only a
+/// long press of either (left and right on the phone, up and down in a tuning shop), and that of the pad as well. These stay as they are and go
+/// by the pad's button.
+const SIDES: [u32; 8] = [
+    joaat("INPUT_GAME_MENU_LEFT"), joaat("INPUT_GAME_MENU_RIGHT"), joaat("INPUT_GAME_MENU_LEFT_ALT"), joaat("INPUT_GAME_MENU_RIGHT_ALT"),
+    joaat("INPUT_GAME_MENU_UP"), joaat("INPUT_GAME_MENU_DOWN"), joaat("INPUT_GAME_MENU_UP_ALT"), joaat("INPUT_GAME_MENU_DOWN_ALT"),
+];
 
 /// Asks for a source of its own for every action of the file that can have one.
 fn want(map: &Map) {

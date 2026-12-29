@@ -19,6 +19,16 @@ use crate::d3d::err;
 
 /// The most groups in a row.
 pub(super) const PART: u32 = 65_535;
+/// ptfx_CS_PreRenderViewportSprite. Explosions can supply invalid counts even
+/// to a direct dispatch (samblian, Vodka Continued #25, GPL-3.0-or-later).
+pub(super) const VIEWPORT_SPRITE: u64 = 0x186d_e577_8eb5_55c8;
+
+/// Match the first record of parts.hlsl. After limiting each dimension
+/// to 16 bits, the product fits even for corrupt inputs.
+pub(super) fn sprite_groups(groups: [u32; 3]) -> [u32; 3] {
+    let groups = groups.map(|n| n.min(PART));
+    if groups.into_iter().map(u64::from).product::<u64>() > 1 << 20 { [0; 3] } else { groups }
+}
 /// The most parts: enough for a ray from every pixel of 5120x2160.
 pub(super) const MOST: u32 = 6;
 /// The bytes of one part's numbers, and of all of them.
@@ -207,6 +217,17 @@ impl Parts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explosion_sprites_use_one_bounded_dispatch() {
+        assert_eq!(needed(VIEWPORT_SPRITE, None), 1);
+        assert!(!may_pair(Some(VIEWPORT_SPRITE)));
+        assert_eq!(sprite_groups([32, 1, 1]), [32, 1, 1]);
+        assert_eq!(sprite_groups([u32::MAX, 1, 1]), [PART, 1, 1]);
+        assert_eq!(sprite_groups([512, 512, 4]), [512, 512, 4]);
+        assert_eq!(sprite_groups([512, 512, 5]), [0; 3]);
+        assert_eq!(sprite_groups([u32::MAX; 3]), [0; 3]);
+    }
 
     #[test]
     fn only_complete_gather_tiles_can_pair() {

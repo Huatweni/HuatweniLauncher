@@ -127,7 +127,7 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
             let _ = done.send(());
         };
         if std::thread::Builder::new().name("pc-aside".into()).spawn(told).is_ok() && ready.recv_timeout(ASIDE).is_err() {
-            tracing::info!("the engine did not put itself aside in time");
+            tracing::info!("the engine's suspend callbacks exceeded {ASIDE:?}, continuing shutdown and finishing pending saves");
         }
         crate::render::streamline::ended_in_good_order();
         last_things();
@@ -250,7 +250,7 @@ pub(crate) fn ends_with_its_start() {
     let waits = move || {
         // SAFETY: a handle this process inherited to wait for; if it is none, the call says so.
         if unsafe { WaitForSingleObject(process as HANDLE, INFINITE) } == WAIT_OBJECT_0 {
-            end("the tequila.exe that started it was ended");
+            end("the native supervisor was closed");
         }
     };
     if let Err(e) = std::thread::Builder::new().name("pc-starter".into()).spawn(waits) {

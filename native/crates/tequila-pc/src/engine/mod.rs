@@ -10,6 +10,7 @@ use larp_game::hooks::{Function, Hooks};
 mod audio_cmd_ring;
 mod beside;
 pub mod budget;
+mod cutscene_question;
 mod card_room;
 mod buffer_deadline;
 mod bvh_pool;
@@ -40,6 +41,7 @@ mod node_wait;
 pub(crate) mod jobs;
 mod live;
 mod lone_objects;
+mod object_room;
 pub(crate) mod order;
 mod patch_pair;
 mod phone_exposure;
@@ -59,7 +61,9 @@ mod record32;
 mod record_guard;
 mod record_room;
 mod repairguard;
+mod requests;
 pub mod shapes;
+mod shared_shader;
 mod small;
 mod spins;
 mod split;
@@ -70,9 +74,12 @@ mod texture_room;
 mod textures;
 pub mod threads;
 mod tree_keys;
+mod tree_fade;
 mod tree_quality;
 pub(crate) mod ultra;
+mod uploads;
 mod vehfree;
+mod vehicle_lod;
 mod vehlock;
 pub mod view_angle;
 mod view_guard;
@@ -118,6 +125,21 @@ unsafe fn before(base: usize, f: &Function, ours: usize, original: &AtomicUsize,
 unsafe fn change(base: usize, rva: usize, old: &[u8], new: &[u8], what: &str) -> Result<(), String> {
     // SAFETY: by contract; the bytes are compared.
     unsafe { larp_loader::patch(base + rva, old, new) }.map_err(|e| format!("the engine: {what} at +{rva:#x}: {e}"))
+}
+
+/// Like `change`, but leave an optional guard out if another component owns the code.
+///
+/// # Safety
+/// The verified image is idle and the site is within it.
+unsafe fn mend(base: usize, rva: usize, old: &[u8], new: &[u8], what: &str) -> Result<(), String> {
+    // SAFETY: by contract. The loader verifies all bytes before writing.
+    match unsafe { larp_loader::patch(base + rva, old, new) } {
+        Err(larp_loader::DetourError::OtherCode(_)) => {
+            tracing::warn!("the engine: {what} at +{rva:#x} already changed, leaving it alone");
+            Ok(())
+        }
+        result => result.map_err(|e| format!("the engine: {what} at +{rva:#x}: {e}")),
+    }
 }
 
 /// The calling thread's block of the program's thread-local data (nought: it has none).
@@ -196,10 +218,14 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
         rain_range::install(base, hooks)?;
         weathers::install(base)?;
     }
+    // SAFETY: the title is mapped and has not started yet.
+    unsafe { cutscene_question::install(base) };
     cutscene_bars::install(base);
     csm_tuning::install(crate::title::BUILD, base);
     ultra::install(base);
     hair::install(base, image::BYTES);
+    // SAFETY: the title image is mapped and its threads have not started yet.
+    unsafe { tree_fade::install(crate::title::BUILD, base) };
     // (Without `HUATWENI_EXTRAS=1` distances and the sun's shadows are Tequila 0.7.1's.)
     if extra(&["LARP_CSM_"]) {
         sun_shadows::install(crate::title::BUILD, base);
@@ -224,6 +250,10 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     // SAFETY: by contract.
     unsafe {
         record32::install(base)?;
+        requests::install(base)?;
+        uploads::install(base)?;
+        shared_shader::install(base)?;
+        object_room::install(base)?;
         crashguard::install(crate::title::BUILD, base);
         repairguard::install(crate::title::BUILD, base);
     }
@@ -241,6 +271,10 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     jobpool::install(crate::title::BUILD, base);
     poolfull::install(crate::title::BUILD, base);
     vehfree::install(crate::title::BUILD, base, image::BYTES);
+    if enabled("LARP_VEHICLE_LOD_GUARD") {
+        // SAFETY: the verified image is idle until all engine changes are installed.
+        unsafe { vehicle_lod::install(base) };
+    }
     vehlock::install();
     node_lock::install(crate::title::BUILD, base);
     node_wait::install(crate::title::BUILD, base);
