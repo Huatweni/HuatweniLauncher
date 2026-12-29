@@ -7,6 +7,17 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.3",
+        "29 Dec 2026",
+        &[
+            "The left and right mouse buttons no longer make a car drive forward or backward. W and S drive, the mouse aims and shoots.",
+            "Metallic and chrome car paint shows clear reflections instead of a foggy film.",
+            "New textures are loaded in small portions while you play, for fewer short stops.",
+            "On PCs without Resizable BAR, the game no longer keeps a second copy of part of each frame's data in memory.",
+            "DLSS Frame Generation stays on when the camera cuts.",
+        ],
+    ),
+    (
         "3.2.2",
         "29 Dec 2026",
         &[

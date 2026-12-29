@@ -29,6 +29,10 @@ Version 2.2.1 adds the switches for the dark edges while aiming, the lens flare 
 
 The light of far street lamps in the standard engines is PandaChanMan's fix (#1221), which VODKA, Darner and our Beer RR engine carry too.
 
+## Tequila in version 3.2.3
+
+Version 3.2.3 adapts from [Tequila](https://github.com/recompdev/tequila) 0.8.3-rc2 by recompdev, Xmarc and its contributors (GPL-3.0-or-later): the shared end of the frame memory on PCs without Resizable BAR, the pacing of first texture uploads during play, and DLSS Frame Generation that stays on over camera cuts (with jorjanion, #18).
+
 ## Tequila, Vodka Continued, Suspect and Darner in version 3.2.0
 
 Thanks to these GPL-3.0-or-later projects and their contributors. Version 3.2.0 adapts for the native renderer:
@@ -57,7 +61,7 @@ Version 2.1.9 adapts from v2.PINA.42 and v2.PINA.43: table copies told apart by 
 
 ### The native PC renderer
 
-The native PC renderer **is Tequila's**, and since version 3.1.0 it is our only one. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.8.0](https://github.com/recompdev/tequila/releases/tag/v0.8.0); the complete source is on our branch [native-3.2.0](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.0), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
+The native PC renderer **is Tequila's**, and since version 3.1.0 it is our only one. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.8.0](https://github.com/recompdev/tequila/releases/tag/v0.8.0); the complete source is on our branch [native-3.2.3](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.3), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
 
 It grew from these projects, all GPL-3.0-or-later, as Tequila names them:
 

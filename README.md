@@ -2,7 +2,7 @@
 
 Huatweni Launcher is a native port launcher that combines the top popular Windows ports in one: **Tequila**, **Darner**, **Hustler**, **LarpSandwich Native**, **LarpCity**, **larp-more-better** and **VODKA**. Pick a quality preset, check your system and launch from one window. The installer includes the launcher and runtime support files, plus Huatweni's Menu. Bring your own legally obtained Xbox Series GDK game files.
 
-[Download the Windows installer](https://github.com/Huatweni/HuatweniLauncher/releases/tag/v3.2.2) | [Release history](https://github.com/Huatweni/HuatweniLauncher/releases) | [Credits](CREDITS.md)
+[Download the Windows installer](https://github.com/Huatweni/HuatweniLauncher/releases/tag/v3.2.3) | [Release history](https://github.com/Huatweni/HuatweniLauncher/releases) | [Credits](CREDITS.md)
 
 ## Updating from 3.1.1 or older
 
@@ -10,16 +10,16 @@ Close the game, open the version menu at the bottom left and choose **Check for 
 
 Settings, saves, logs and shader caches now live together in **%APPDATA%\HuatweniLauncher**. When you update from 2.2.1 or older, the launcher copies your files on first start and leaves the originals in place. To keep everything beside the launcher instead, put an empty file called **portable.txt** next to it.
 
-Version 3.2.2 repairs starting the game, which 3.2.1 refused. Version 3.2.1 repaired adding money and the car parts page in the F4 menu. Version 3.2.0 brought live statistics in the launcher, visible shader work after the game closes, clearer reflections on moving cars, sharper surfaces and more stability fixes. The game now runs as `huatweni.exe`. Since version 3.1.0 there is one renderer: the native one. Classic and Beer RR are gone, and their settings and presets move over by themselves. Coming from 3.0.1 or older, the first start prepares the shaders again. Older versions stay on the release page.
+Version 3.2.3 brings clear reflections on metallic and chrome car paint, and the mouse buttons no longer drive the car. Version 3.2.2 repaired starting the game, which 3.2.1 refused. Version 3.2.1 repaired adding money and the car parts page in the F4 menu. Version 3.2.0 brought live statistics in the launcher, visible shader work after the game closes, clearer reflections on moving cars, sharper surfaces and more stability fixes. The game now runs as `huatweni.exe`. Since version 3.1.0 there is one renderer: the native one. Classic and Beer RR are gone, and their settings and presets move over by themselves. Coming from 3.0.1 or older, the first start prepares the shaders again. Older versions stay on the release page.
 
 ## Install and play
 
-1. On 64-bit Windows with an NVIDIA RTX card, download **Huatweni-Launcher-Setup-3.2.2.exe** and **SHA256SUMS**. Run the command below in PowerShell in your download folder. Check that the hash matches the installer entry before opening it.
+1. On 64-bit Windows with an NVIDIA RTX card, download **Huatweni-Launcher-Setup-3.2.3.exe** and **SHA256SUMS**. Run the command below in PowerShell in your download folder. Check that the hash matches the installer entry before opening it.
 2. Run setup. Choose a writable folder separate from your game files. If setup misses your game, browse to the folder containing `MicrosoftGame.config`.
 3. Open **Huatweni Launcher** and click **Play**. The launcher downloads and checks the renderer when it is missing. The first start takes several minutes while your PC prepares the shaders from your own game files; two cats walk along the bar. To do that without starting the game, use the arrow beside Play.
 
 ~~~powershell
-Get-FileHash .\Huatweni-Launcher-Setup-3.2.2.exe -Algorithm SHA256
+Get-FileHash .\Huatweni-Launcher-Setup-3.2.3.exe -Algorithm SHA256
 ~~~
 
 For an upgrade, close the game and launcher, back up your installation and select the existing launcher folder in setup. Setup keeps your configuration and creates a backup under **settings-backup**. Click the version at the bottom left for updates, release notes and older versions. Keep your backup if you plan to downgrade.

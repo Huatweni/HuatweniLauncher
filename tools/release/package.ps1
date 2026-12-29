@@ -255,8 +255,16 @@ if ($hasPlugin) {
     "$channel."
     ""
     # Short public notes of this version. Older ones are on the release page and in the history of this file.
-    if ($Version -eq '3.2.2') {
-        "## Changes since 3.2.1"
+    if ($Version -eq '3.2.3') {
+        "## Changes since 3.2.2"
+        ""
+        "- The left and right mouse buttons no longer make a car drive forward or backward. W and S drive, the mouse aims and shoots."
+        "- Metallic and chrome car paint shows clear reflections instead of a foggy film."
+        "- New textures are loaded in small portions while you play, for fewer short stops."
+        "- On PCs without Resizable BAR, the game no longer keeps a second copy of part of each frame's data in memory."
+        "- DLSS Frame Generation stays on when the camera cuts."
+        ""
+        "## Also new since 3.2.1"
         ""
         "- The game starts again. Version 3.2.1 stopped at Play with the message: Native manifest mismatch. Update needed."
         ""
@@ -267,7 +275,7 @@ if ($hasPlugin) {
         ""
         "The file huatweni-native.exe below is the renderer. The launcher downloads and checks it for you."
         ""
-        "[Launcher source](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.0)"
+        "[Launcher source](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.3)"
         ""
         "## Installation"
         ""
