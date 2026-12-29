@@ -6,11 +6,13 @@ use larp_launcher::{
 use std::{fs, path::Path, time::Instant};
 
 pub(crate) trait GameProcess {
+    fn id(&self) -> u32 { 0 }
     fn try_wait(&mut self) -> Result<Option<i32>>;
     fn kill(&mut self) -> Result<()>;
 }
 
 impl GameProcess for std::process::Child {
+    fn id(&self) -> u32 { std::process::Child::id(self) }
     fn try_wait(&mut self) -> Result<Option<i32>> {
         Ok(std::process::Child::try_wait(self)?.map(|s| s.code().unwrap_or(1)))
     }
@@ -24,7 +26,8 @@ pub(crate) struct Launch {
     pub started: i64,
     pub progress: Option<PrewarmProgress>,
     pub next_read: Instant,
-    pub hidden: bool,
+    pub running: bool,
+    pub live: super::live_stats::Reader,
     pub canceled: bool,
 }
 
@@ -35,7 +38,8 @@ impl Launch {
             started,
             progress: None,
             next_read: Instant::now(),
-            hidden: false,
+            running: false,
+            live: Default::default(),
             canceled: false,
         }
     }

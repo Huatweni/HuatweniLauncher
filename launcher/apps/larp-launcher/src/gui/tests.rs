@@ -132,6 +132,7 @@ fn poll_now(a: &mut AppState) -> Result<Action> {
     if let Some(l) = &mut a.launch {
         l.next_read = Instant::now();
     }
+    a.refresh_launch();
     a.poll()
 }
 
@@ -1095,7 +1096,7 @@ fn frame_warp_conflict_offers_both_fixes() -> Result<()> {
 }
 
 #[test]
-fn launching_hides_on_window_ready_and_restores_on_exit() -> Result<()> {
+fn launching_shows_live_on_window_ready_and_restores_on_exit() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
     let (code, _) = launch(&mut a);
@@ -1110,7 +1111,12 @@ fn launching_hides_on_window_ready_and_restores_on_exit() -> Result<()> {
     assert_eq!(l.phase(), "Getting ready");
     frame(&mut a)?;
     write_logs(d.path(), "prewarm-progress.json", r#"{"phase":"window_ready","done":10,"total":10}"#)?;
-    assert_eq!(poll_now(&mut a)?, Action::Hide);
+    assert_eq!(poll_now(&mut a)?, Action::None);
+    assert!(a.launch.as_ref().unwrap().running);
+    frame(&mut a)?;
+    assert!(parts(&a, CANCEL).is_empty());
+    assert_eq!(a.activate(CANCEL, 1, None)?, Action::None);
+    assert!(!a.launch.as_ref().unwrap().canceled);
     assert_eq!(poll_now(&mut a)?, Action::None);
     let mut c = store::load_lmb(d.path())?;
     c.graphics.heatwave = !a.cfg.graphics.heatwave;
@@ -2103,6 +2109,86 @@ fn centred_button_ink() -> Result<()> {
             let dx = ((l + right) as f32 - r.x - r.right()) / 2.;
             let dy = ((t + b) as f32 - r.y - r.bottom()) / 2.;
             assert!(dx.abs() <= 1. && dy.abs() <= 1., "{r:?} offset {dx}, {dy}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn background_worker_controls_in_the_launcher() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    for action in ["stop", "close", "disable"] {
+        let d = tempfile::tempdir()?;
+        let mut a = app(d.path())?;
+        let (code, _) = launch(&mut a);
+        let dir = d.path().join("data/native");
+        fs::create_dir_all(&dir)?;
+        let _lock = fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .share_mode(0).open(dir.join("preparing.lock"))?;
+        fs::write(dir.join("preparing.status"), "v1 411 4 20")?;
+        *code.lock().unwrap() = Some(0);
+        assert_eq!(poll_now(&mut a)?, Action::Restore);
+        assert!(a.shader_tip().unwrap().contains("20%"));
+        frame(&mut a)?;
+        match action {
+            "stop" => { click(&mut a, BACKGROUND_STOP)?; }
+            "close" => a.prepare_close(),
+            _ => {
+                a.goto(Page::Overlay);
+                let i = key("background_prepare");
+                assert!(a.visible(i) && a.enabled(i));
+                a.set_row(i, "off")?;
+                a.flush()?;
+                assert!(!saved(&a)?.ui.background_prepare);
+            }
+        }
+        assert!(dir.join("preparing.stop").exists());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "off-screen live statistics preview"]
+fn preview_live_statistics() -> Result<()> {
+    use live_stats::wire::Sample;
+    let d = tempfile::tempdir()?;
+    let mut a = app(d.path())?;
+    let _keep = launch(&mut a);
+    a.launch.as_mut().unwrap().running = true;
+    let mut s: Sample = unsafe { std::mem::zeroed() };
+    s.seconds = 4413;
+    s.count = 60;
+    s.fps = 98.;
+    s.base = 49.;
+    s.ms = 10.2;
+    s.low = 75.;
+    s.gpu = 97.;
+    s.cpu = 28.;
+    s.vram = 8.6;
+    s.total = 10.7;
+    s.ram = 13.1;
+    s.render = [1707, 960];
+    s.output = [2560, 1440];
+    s.graph = std::array::from_fn(|i| 10. + (i as f32 * 0.8).sin() + if i == 23 { 7. } else { 0. });
+    s.upscaler[..4].copy_from_slice(b"DLSS");
+    s.quality[..7].copy_from_slice(b"Quality");
+    s.generation[..8].copy_from_slice("DLSS 2×".as_bytes());
+    s.card[..16].copy_from_slice(b"GeForce RTX 3080");
+    for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
+        let spec = OutputSpec::new(width, height, 1);
+        let out = smoke::preview_folder(spec)?;
+        #[cfg(windows)]
+        let mut surface = crate::window::Surface::new(true)?;
+        for theme in ["graphite", "light"] {
+            a.cfg.ui.ui_theme = theme.into();
+            a.launch.as_mut().unwrap().live.sample = Some(s);
+            a.paint(spec)?;
+            #[cfg(windows)]
+            let img = surface.draw(&mut a, true)?.context("missing live frame")?;
+            #[cfg(not(windows))]
+            let img = a.software();
+            larp_ui::soft::write_png(&img, &out.join(format!("live-{theme}.png")))?;
         }
     }
     Ok(())

@@ -7,6 +7,23 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.0",
+        "29 Dec 2026",
+        &[
+            "While you play, the launcher shows live statistics: frame rate, frame times, load, memory and picture settings.",
+            "Work on shaders after the game closes is now visible, with progress and a Stop button. It ends when you close the launcher, and Settings, Interface can turn it off.",
+            "The game now runs as huatweni.exe.",
+            "More guards against crashes: an early stop at the start, missing entries in missions, very long pauses, crowded scenes and heavy explosions.",
+            "DLSS samples more positions for a calmer picture, and generated frames keep their history unless the camera really cuts.",
+            "Reflections stay complete after a change of quality, and Xbox controllers no longer vibrate at full strength in a car.",
+            "Moving cars no longer leave a trail of dark steps on the road behind them.",
+            "Reflections on moving cars, glass and wheels are clearer and less foggy, on cards with 8 GB or more.",
+            "A short press of Up or Down is enough in the game's own menus, such as the tuning shop.",
+            "Roads and other surfaces are sharper at a flat angle, lamps cast their shadows more reliably, and trees and fog change more smoothly.",
+            "More guards against short stops while driving, and mods can set their own camera blur.",
+        ],
+    ),
+    (
         "3.1.1",
         "28 Dec 2026",
         &[

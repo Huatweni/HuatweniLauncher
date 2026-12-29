@@ -339,6 +339,7 @@ pub struct UiConfig {
     pub panel_scale: u32,
     pub ui_theme: String,
     pub skip_splash: bool,
+    pub background_prepare: bool,
     /// `music`, `sfx` or `off`. Before 2.2.0 this was a bool.
     pub intro_sound: String,
     pub test_builds: bool,
@@ -361,6 +362,7 @@ impl Default for UiConfig {
             panel_scale: 100,
             ui_theme: "graphite".into(),
             skip_splash: false,
+            background_prepare: true,
             intro_sound: "music".into(),
             test_builds: false,
             update_feed: "github:Huatweni/HuatwenisLauncher".into(),
@@ -683,6 +685,7 @@ impl LmbConfig {
         write_u32(&mut out, "panel_scale", copy.ui.panel_scale);
         write_str(&mut out, "ui_theme", &copy.ui.ui_theme);
         write_bool(&mut out, "skip_splash", copy.ui.skip_splash);
+        write_bool(&mut out, "background_prepare", copy.ui.background_prepare);
         write_str(&mut out, "intro_sound", &copy.ui.intro_sound);
         write_bool(&mut out, "test_builds", copy.ui.test_builds);
         write_str(&mut out, "update_feed", &copy.ui.update_feed);
@@ -1636,6 +1639,7 @@ impl LmbConfig {
                     }
                 }
                 "ui_theme" => self.ui.ui_theme = as_string(&val),
+                "background_prepare" => if let Some(b) = as_bool(&val) { self.ui.background_prepare = b; },
                 "skip_splash" => if let Some(b) = as_bool(&val) { self.ui.skip_splash = b; },
                 "native_renderer" => {},
                 "intro_sound" => {

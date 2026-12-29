@@ -55,6 +55,15 @@ fn same_installation(root: &Path, image: Option<&Path>) -> Result<bool> {
     Ok(path.starts_with(root.canonicalize()?))
 }
 #[test]
+fn background_preparation_is_optional_and_survives_reload() {
+    let mut cfg = LmbConfig::parse("[ui]\nskip_splash = true\n").unwrap();
+    assert_eq!(native_options(Path::new("."), &cfg, None)["HUATWENI_BACKGROUND_PREPARE"], "1");
+    cfg.ui.background_prepare = false;
+    let saved = LmbConfig::parse(&cfg.serialize()).unwrap();
+    assert_eq!(native_options(Path::new("."), &saved, None)["HUATWENI_BACKGROUND_PREPARE"], "0");
+}
+
+#[test]
 fn positive_match_only() {
     let d = tempfile::tempdir().unwrap();
     let r = d.path();
@@ -72,7 +81,7 @@ pub fn ensure_idle(root: &Path) -> Result<()> {
     let candidates: Vec<_> = sys
         .processes()
         .values()
-        .filter(|p| p.name().eq_ignore_ascii_case("larp.exe"))
+        .filter(|p| p.name().eq_ignore_ascii_case("larp.exe") || p.name().eq_ignore_ascii_case("huatweni-native.exe"))
         .map(|p| p.pid())
         .collect();
     if !candidates.is_empty() {
@@ -82,8 +91,26 @@ pub fn ensure_idle(root: &Path) -> Result<()> {
             sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
         );
     }
+    // The after-game helper and its direct compiler child do not use saves
+    // or launcher settings. Play and updates stop them before replacing files.
+    let later = |p: &::sysinfo::Process| {
+        p.name().eq_ignore_ascii_case("huatweni-native.exe")
+            && p.cmd().get(1).is_some_and(|arg| arg == "native-later")
+    };
     for p in sys.processes().values() {
         let n = p.name().to_string_lossy().to_ascii_lowercase();
+        if later(p) || (matches!(n.as_str(), "huatweni.exe" | "tequila.exe")
+            && p.parent().and_then(|id| sys.process(id)).is_some_and(later)) {
+            continue;
+        }
+        // The generated game lives under the data home, which may be outside
+        // this install. An unrelated port using the old name is not ours.
+        if matches!(n.as_str(), "huatweni.exe" | "tequila.exe" | "tequila-native.exe") {
+            let native = crate::saves::home::home(root).join("data/native");
+            if native.is_dir() {
+                ensure!(!same_installation(&native, p.exe())?, "game already running at this installation since {}", p.start_time());
+            }
+        }
         if matches!(
             n.as_str(),
             "larp.exe" | "larp-znver5.exe" | "larp-alderlake.exe" | "larp-beer-rr.exe" | "larp" | "huatweni-native.exe" | "tequila-native.exe"
@@ -859,6 +886,7 @@ pub fn play_with_options(
 fn native_options(root: &Path, cfg: &LmbConfig, screen: Option<&str>) -> Map<String> {
     let g = &cfg.graphics;
     let mut out = Map::new();
+    out.insert("HUATWENI_BACKGROUND_PREPARE".into(), if cfg.ui.background_prepare { "1" } else { "0" }.into());
     out.insert("LARP_SKIP_INTRO".into(), if g.movies == "intro" { "1" } else { "0" }.into());
     if let Some(size) = frontier::display_resolution(&cfg.display.resolution, screen, false) {
         out.insert("LARP_RESOLUTION".into(), size);
@@ -1222,6 +1250,17 @@ fn try_native(root: &Path, args: &[String], vars: &Map<String>, overrides: &Map<
         .cloned().unwrap_or_else(|| home.join("data").to_string_lossy().into_owned());
     values.insert("LARP_DATA_DIR".into(), data);
     values.insert("LARP_ENGINE".into(), "native".into());
+    // The GUI knows this supervisor's PID. The game advertises its own PID in shared memory.
+    if std::env::var_os("LMB_LAUNCHER_PARENT").is_some()
+        && let Ok(pid) = std::env::var("HUATWENI_LAUNCHER_PID")
+        && pid.parse::<u32>().is_ok_and(|id| id > 0)
+    {
+        values.insert("HUATWENI_LIVE_PARENT".into(), std::process::id().to_string());
+        values.insert("HUATWENI_LAUNCHER_PID".into(), pid);
+    } else {
+        // Direct --play has no window or tray controls once the game exits.
+        values.insert("HUATWENI_BACKGROUND_PREPARE".into(), "0".into());
+    }
     values.insert("HUATWENI_NATIVE_DIR".into(), dir.to_string_lossy().into_owned());
     values.insert("LARP_CACHE_DIR".into(), dir.join("cache").to_string_lossy().into_owned());
     values.insert("LARP_LOG_FILE".into(), home.join("logs/native.log").to_string_lossy().into_owned());

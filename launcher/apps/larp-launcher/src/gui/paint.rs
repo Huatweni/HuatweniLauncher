@@ -230,7 +230,9 @@ impl AppState {
         if self.splash.is_none() {
             // Pages come in from below, out of the dark, while the one before is already gone.
             let slide = self.spring(900, 34., 0., SPRING_SHEET);
-            if let Page::Setup(n) = self.page {
+            if let Some(l) = self.launch.as_ref().filter(|l| l.running) {
+                super::live::paint(&mut p, fw, fh, l.live.sample.as_ref());
+            } else if let Page::Setup(n) = self.page {
                 let sx = (fw - 1280.) / 2.;
                 let sy = (fh - 800.) / 2.;
                 self.setup(&mut p, sx, sy + slide, n)
@@ -1300,7 +1302,7 @@ impl AppState {
         let line = clip_text(p, line, r.w - 100., tok(Size::Small));
         p.text_mid(&line, cx, r.y + 225., tok(Size::Small), SUB);
         p.text_mid(
-            "The launcher steps aside when the game window opens and comes back when you quit.",
+            "Live statistics appear here when the game starts. You can move this window to another screen.",
             cx,
             r.y + 279.,
             tok(Size::Small),

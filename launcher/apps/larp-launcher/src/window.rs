@@ -278,6 +278,7 @@ enum Event {
     Activated,
     Settings,
     Dirty,
+    Show,
     Close,
 }
 thread_local! {
@@ -371,6 +372,12 @@ fn pressed_name(msg: u32, w: usize, l: isize) -> Option<&'static str> {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            SHADER_TRAY => {
+                if l.0 as u32 == WM_LBUTTONUP {
+                    send(Event::Show);
+                }
+                LRESULT(0)
+            }
             WM_QUERYENDSESSION | WM_ENDSESSION => {
                 if let Some(v) = VIEW.with_borrow(Weak::upgrade)
                     && let Ok(mut v) = v.try_borrow_mut()
@@ -1079,6 +1086,7 @@ impl View {
                 return None;
             }
             Event::Dirty => return None,
+            Event::Show => Ok(Action::Restore),
             Event::Close => Ok(Action::Quit),
         };
         self.finish(effect)
@@ -1101,6 +1109,9 @@ impl View {
                 if IsIconic(hwnd).as_bool() || r.right <= 0 || r.bottom <= 0 {
                     return Ok(false);
                 }
+                if self.app.supervising() && !launch_visible(hwnd, r) {
+                    return Ok(false);
+                }
                 if let Some(c) = &mut self.surface.chain
                     && c.occluded
                     && let Destination::Window(swap) = &c.swap
@@ -1113,6 +1124,7 @@ impl View {
                     }
                 }
             }
+            self.app.refresh_launch();
             let size = (r.right as u32, r.bottom as u32);
             if size != (self.spec.width, self.spec.height) {
                 self.spec = self.spec.resized(size.0, size.1);
@@ -1152,6 +1164,24 @@ impl View {
         self.last_error = Some(reason);
     }
 }
+// Flip-model chains may keep accepting presents behind another window. Check
+// the centre and edges before touching the mapping or submitting any GPU work.
+fn launch_visible(hwnd: HWND, client: RECT) -> bool {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() { return false; }
+        let mut origin = POINT::default();
+        if !ClientToScreen(hwnd, &mut origin).as_bool() { return false; }
+        for y in [client.bottom / 2, 2, client.bottom - 3] {
+            for x in [client.right / 2, 2, client.right - 3] {
+                if WindowFromPoint(POINT { x: origin.x + x, y: origin.y + y }) == hwnd {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 fn buttons(state: &XINPUT_STATE) -> u16 {
     let pad = &state.Gamepad;
     let (x, y) = (pad.sThumbLX as i32, pad.sThumbLY as i32);
@@ -1166,6 +1196,54 @@ fn buttons(state: &XINPUT_STATE) -> u16 {
             1
         }
 }
+const SHADER_TRAY: u32 = WM_APP + 37;
+
+/// A temporary notification-area icon for the worker. Clicking it brings back
+/// the launcher with its progress bar and Stop button, even when minimized.
+struct ShaderTray {
+    hwnd: HWND,
+    tip: Option<String>,
+}
+
+impl ShaderTray {
+    fn update(&mut self, next: Option<String>) {
+        if next == self.tip { return; }
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            ..Default::default()
+        };
+        // SAFETY: hwnd outlives this guard, the tooltip is nul-terminated,
+        // and LoadIconW returns a shared icon owned by the module.
+        unsafe {
+            if let Some(tip) = &next {
+                data.uFlags = NIF_TIP | NIF_ICON | NIF_MESSAGE;
+                data.uCallbackMessage = SHADER_TRAY;
+                data.hIcon = GetModuleHandleW(None)
+                    .and_then(|module| LoadIconW(Some(module.into()), windows::core::PCWSTR(1 as *const u16)))
+                    .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                    .unwrap_or_default();
+                for (out, ch) in data.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {
+                    *out = ch;
+                }
+                let op = if self.tip.is_some() { NIM_MODIFY } else { NIM_ADD };
+                if !Shell_NotifyIconW(op, &data).as_bool() {
+                    self.tip = None;
+                    return;
+                }
+            } else {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+            }
+        }
+        self.tip = next;
+    }
+}
+
+impl Drop for ShaderTray {
+    fn drop(&mut self) { self.update(None); }
+}
+
 fn interact(root: &Path) -> Result<()> {
     let mut app = AppState::open(root, core::state_dir()?.join("art"), false)?;
     app.os_reduce = motion();
@@ -1183,6 +1261,8 @@ fn interact(root: &Path) -> Result<()> {
     let mut pad = 0u16;
     let mut next_pad = Instant::now();
     let mut repeat = next_pad;
+    let mut next_launch = next_pad;
+    let mut tray = ShaderTray { hwnd, tip: None };
     let mut dirty = true;
     unsafe {
         'events: loop {
@@ -1229,19 +1309,24 @@ fn interact(root: &Path) -> Result<()> {
                 }
                 next_pad = now + Duration::from_millis(if connected { 24 } else { 900 });
             }
-            if v.app.polling() {
+            let supervising = v.app.supervising();
+            if v.app.polling() && (!supervising || now >= next_launch) {
+                if supervising { next_launch = now + Duration::from_millis(250); }
                 let effect = v.app.poll();
                 if !v.closing && v.finish(effect).is_some() {
                     break 'events;
                 }
                 dirty = true;
             }
+            tray.update(v.app.shader_tip());
             if v.closing && !v.app.busy() {
                 break 'events;
             }
-            let visible = v.render(dirty);
+            let visible = if !dirty && supervising { true } else { v.render(dirty) };
             dirty = false;
-            let mut wait = if !visible || v.surface.chain.as_ref().is_some_and(|c| c.occluded) {
+            let mut wait = if v.app.supervising() {
+                next_launch.saturating_duration_since(Instant::now()).as_millis() as u32 + 1
+            } else if !visible || v.surface.chain.as_ref().is_some_and(|c| c.occluded) {
                 dirty = true;
                 250
             } else if v.app.animate {
@@ -1255,8 +1340,10 @@ fn interact(root: &Path) -> Result<()> {
                 } else {
                     16
                 }
-            } else if v.app.polling() {
+            } else if v.app.polling_other_jobs() {
                 60
+            } else if v.app.polling() {
+                500
             } else if v.app.tick() {
                 150
             } else {
@@ -1276,6 +1363,7 @@ fn interact(root: &Path) -> Result<()> {
             }
         }
     }
+    drop(tray);
     VIEW.with_borrow_mut(|v| *v = Weak::new());
     drop(state);
     Ok(())
@@ -1286,6 +1374,7 @@ fn handoff(root: &Path, hw: &discover::Hardware) -> Result<std::process::Child> 
         .args(["--play", "--hardware"])
         .arg(serde_json::to_string(hw)?)
         .env("LMB_LAUNCHER_PARENT", "1")
+        .env("HUATWENI_LAUNCHER_PID", std::process::id().to_string())
         .current_dir(root)
         .spawn()?)
 }

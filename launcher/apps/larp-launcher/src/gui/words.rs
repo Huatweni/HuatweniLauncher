@@ -134,6 +134,7 @@ const WORDS: &[(&str, &str, &str, &str)] = &[
     ("overlay_hint", "", "Shows for a moment which key opens the menu.", ""),
     ("advisor", "Tips at start", "Shows advice about your PC and driver when the game starts.", ""),
     ("language", "", "Language of the game and its menus. Auto follows Windows.", "R"),
+    ("background_prepare", "", "Closing the launcher stops preparation and keeps finished work.", "c"),
     ("skip_splash", "", "Opens the launcher without the start animation.", ""),
     ("ui_theme", "", "Colours of the launcher, the counter and the menu in the game.", "o"),
     ("intro_sound", "Start sound", "What you hear while the launcher starts.", ""),

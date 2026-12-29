@@ -157,7 +157,7 @@ pub(crate) const LAYOUT: &[(Page, Section, &[&str])] = &[
             "language",
         ],
     ),
-    (Page::Overlay, Section::Launcher, &["skip_splash", "ui_theme"]),
+    (Page::Overlay, Section::Launcher, &["skip_splash", "background_prepare", "ui_theme"]),
     (
         Page::Audio,
         Section::Audio,
@@ -1376,6 +1376,14 @@ pub(crate) const ROWS: &[Row] = &[
         kind: Kind::Choice(larp_settings::theme::CHOICES),
         get: |c| c.ui.ui_theme.clone(),
         set: |c, v| c.ui.ui_theme = v.into(),
+    },
+    Row {
+        key: "background_prepare",
+        title: "Prepare shaders after playing",
+        help: "Uses spare processor time after the game closes. Closing the launcher or pressing Stop ends preparation and keeps finished work.",
+        kind: Kind::Toggle,
+        get: |c| flag(c.ui.background_prepare),
+        set: |c, v| c.ui.background_prepare = on(v),
     },
     Row {
         key: "skip_splash",

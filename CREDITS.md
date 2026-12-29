@@ -29,6 +29,18 @@ Version 2.2.1 adds the switches for the dark edges while aiming, the lens flare 
 
 The light of far street lamps in the standard engines is PandaChanMan's fix (#1221), which VODKA, Darner and our Beer RR engine carry too.
 
+## Tequila, Vodka Continued, Suspect and Darner in version 3.2.0
+
+Thanks to these GPL-3.0-or-later projects and their contributors. Version 3.2.0 adapts for the native renderer:
+
+- From [Vodka Continued](https://codefloe.com/ClemEsBot1/vodka-continued) 1.1.3: the limit for heavy particle work by samblian (#25, found by firewaterburn12345), more DLSS sample positions by Logan, finn and sanjxz54 (#48), frame generation history by ERROR890 (#54), and the lock around the first use of a shader on NVIDIA cards (#132, reported by DistaNn).
+- From Darner, carried by Vodka Continued: the wait for the frame memory at the start (`94172d25ee`) and the guard for a missing list in missions (`e9f9f3601c`), by trustno1-coder, brought there by Sanjxz.
+- From [Suspect](https://github.com/DKSus17/Suspect) 3.0.1 by DKSus17: the Xbox vibration fix by trustno1-coder (Darner `adf0e7cc`), the guard for vehicle detail after long pauses by PengVIn (`789ee140`), and the second check for missing pack entries by Clancy and ka1qux.
+- From Darner Native v2026.12.27.01: reflection tiles after a change of quality (man4red, VODKA), the guards for requests, uploads, shared shaders and world objects, and the placement of frame memory.
+- From Darner Native v2026.12.28.01 by TrustNo1 and its contributors: the guard for early cutscene questions while the world loads, the release of ray tracing memory in the background, and the camera blur that mods choose (#1315).
+- From [Suspect](https://github.com/DKSus17/Suspect) 3.1.1 by DKSus17: the ray-traced shadows of lamps (`f4a069e3`, `356524d6`).
+- From [Tequila](https://github.com/recompdev/tequila) 0.8.2 by recompdev, Xmarc and its contributors: finer filtering of surfaces (after VK v0.9.2), road normals, fog columns, the change between far and near trees, bloom without broken values, work on mixed Intel cores, shorter waits for textures and smaller memory blocks (after Vodka Continued `0c36716`), and the quick check of raw buffers by Invis1ble-2 (`24f0cb42`).
+
 ## Pina Colada
 
 Thanks to [Pina Colada](https://github.com/tobias77jo-pixel/pinacolada) and its upstream contributors (GPL-3.0). Version 2.1.5 adapts mesh pipeline work, video memory reservation and streaming priority from v2.PINA.32 (GimzzyLarp #164 and #155, larp-more-better #623).
@@ -45,7 +57,7 @@ Version 2.1.9 adapts from v2.PINA.42 and v2.PINA.43: table copies told apart by 
 
 ### The native PC renderer
 
-The native PC renderer **is Tequila's**, and since version 3.1.0 it is our only one. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.8.0](https://github.com/recompdev/tequila/releases/tag/v0.8.0); the complete source is on our branch [native-3.1.0](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.1.0), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
+The native PC renderer **is Tequila's**, and since version 3.1.0 it is our only one. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.8.0](https://github.com/recompdev/tequila/releases/tag/v0.8.0); the complete source is on our branch [native-3.2.0](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.0), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
 
 It grew from these projects, all GPL-3.0-or-later, as Tequila names them:
 

@@ -26,6 +26,10 @@ mod desktop;
 mod hotkeys;
 pub(crate) use hotkeys::key_name;
 mod launching;
+mod background;
+mod live;
+#[path = "live_stats.rs"]
+mod live_stats;
 mod legacy_cache;
 mod paint;
 mod splash;
@@ -88,6 +92,7 @@ const THEME_CARD: u32 = 1700;
 pub(crate) const DEFAULT_FEED: &str = "github:Huatweni/HuatweniLauncher";
 /// Stops "Preload shaders only".
 const PRELOAD_STOP: u32 = 44;
+const BACKGROUND_STOP: u32 = 45;
 /// The menu beside PLAY: what each entry is called and does.
 const PLAY_MENU: [(&str, &str); 3] = [
     ("Play", "Starts the game now"),
@@ -388,6 +393,7 @@ pub struct AppState {
     perf: performance::PerfView,
     after: Option<u32>,
     launch: Option<Launch>,
+    background: background::Background,
     launch_error: Option<String>,
     crash: Option<preflight::CrashDiagnosis>,
     pub hits: HitMap,
@@ -585,6 +591,7 @@ impl AppState {
             perf: Default::default(),
             after: None,
             launch: None,
+            background: Default::default(),
             launch_error: None,
             crash: None,
             hits: HitMap::default(),
@@ -616,6 +623,7 @@ impl AppState {
         s.load_user_themes();
         s.load_config();
         if !smoke {
+            s.background.watch(&s.root, false);
             music::supply(&s.root);
             match saves::home::settle(&s.root) {
                 Ok(done) => {
@@ -1167,7 +1175,11 @@ impl AppState {
                 c.set_frame_pacing("manual");
             }
             (row.set)(c, v)
-        })
+        })?;
+        if row.key == "background_prepare" && !self.cfg.ui.background_prepare {
+            self.background.stop(&self.root)?;
+        }
+        Ok(())
     }
     fn row_activate(&mut self, i: usize, dir: i32, fraction: Option<f32>) -> Result<()> {
         ensure!(
@@ -1391,6 +1403,10 @@ impl AppState {
         }
     }
     pub fn poll(&mut self) -> Result<Action> {
+        self.background.tick(&self.root);
+        if !self.cfg.ui.background_prepare {
+            self.background.stop(&self.root)?;
+        }
         self.cleanup.poll();
         self.background_jobs();
         let mut redraw = self.presets_tick();
@@ -1498,23 +1514,29 @@ impl AppState {
         }
         Ok(Action::None)
     }
-    fn poll_launch(&mut self) -> Result<Option<Action>> {
-        let home = self.home();
-        let Some(l) = &mut self.launch else {
-            return Ok(None);
-        };
+    pub(crate) fn supervising(&self) -> bool {
+        self.launch.is_some()
+    }
+
+    // Only the visible window calls this. Exit handling stays independent of painting.
+    pub(crate) fn refresh_launch(&mut self) {
+        let Some(l) = &mut self.launch else { return };
         let now = Instant::now();
-        if now >= l.next_read {
-            l.next_read = now + Duration::from_millis(125);
+        if now < l.next_read { return; }
+        l.next_read = now + Duration::from_millis(250);
+        if l.live.refresh(l.process.id()) {
+            l.running = true;
+        } else if !l.running {
+            let home = saves::home::home(&self.root);
             if let Some(p) = launch::read_prewarm_progress(&home).or_else(|| launch::native_progress(&home)) {
-                let ready = p.phase == "window_ready";
+                l.running = p.phase == "window_ready";
                 l.progress = Some(p);
-                if ready && !l.hidden {
-                    l.hidden = true;
-                    return Ok(Some(Action::Hide));
-                }
             }
         }
+    }
+
+    fn poll_launch(&mut self) -> Result<Option<Action>> {
+        let Some(l) = &mut self.launch else { return Ok(None) };
         let Some(code) = l.process.try_wait()? else {
             return Ok(None);
         };
@@ -1526,10 +1548,12 @@ impl AppState {
         self.launch_error = None;
         self.crash = None;
         self.goto(Page::Launching);
+        self.background = Default::default();
         self.launch = Some(Launch::new(process, unix_now()));
     }
     fn finish_launch(&mut self, code: i32, started: i64, canceled: bool) {
         self.reload_cfg();
+        self.background.watch(&self.root, self.cfg.ui.background_prepare && !canceled);
         match launching::outcome(&self.root, code, started, canceled) {
             Outcome::Success => {
                 self.goto(Page::Home);
@@ -1555,6 +1579,9 @@ impl AppState {
         self.toast(format!("Play now · Retry in Tools · {e:#}"), None);
     }
     pub fn closing(&mut self) {
+        if let Err(e) = self.background.stop(&self.root) {
+            self.log(&format!("Stopping shader preparation: {e:#}"));
+        }
         self.cleanup.cancel();
         self.after = None;
     }
@@ -1755,10 +1782,14 @@ impl AppState {
         if id != CONFIRM_CLEAN {
             self.cleanup.disarm();
         }
+        if id == BACKGROUND_STOP {
+            self.background.stop(&self.root)?;
+            return Ok(Action::None);
+        }
         if !(ROW..TITLE).contains(&id) && !self.external {
             self.flush()?;
         }
-        if self.launch.is_some() && id != CANCEL {
+        if self.launch.as_ref().is_some_and(|l| id != CANCEL || l.running) {
             return Ok(Action::None);
         }
         let keep_menu = matches!(id, VERSION_BTN | PLAY_CARET | SEARCH) || id == VMENU + 2;
@@ -2180,6 +2211,10 @@ impl AppState {
         self.task.is_some() || self.system.running() || self.mods.running()
     }
     pub fn polling(&self) -> bool {
+        self.background.watching() || self.polling_other_jobs()
+    }
+
+    pub(crate) fn polling_other_jobs(&self) -> bool {
         self.busy()
             || self.pending.is_some()
             || self.health_job.is_some()

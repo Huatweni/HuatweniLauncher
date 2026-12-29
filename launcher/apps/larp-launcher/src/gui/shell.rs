@@ -428,6 +428,8 @@ impl AppState {
                 None
             };
             Some(fraction.unwrap_or(-1.))
+        } else if self.background.active && preload.is_none() {
+            self.background.progress.map(|(done, total)| done as f32 / total as f32)
         } else {
             preload.map(|f| f.unwrap_or(-1.))
         };
@@ -443,6 +445,9 @@ impl AppState {
         }
 
         let running = self.launch.is_some();
+        if live && self.background.active && preload.is_none() && self.task.is_none() && !self.background.stopping {
+            self.btn(p, BACKGROUND_STOP, Rect::new(play.x - 128., mid - 20., 114., 40.), "Stop", Tone::Danger);
+        }
         if live && preload.is_some() {
             self.btn(p, PRELOAD_STOP, Rect::new(play.x - 128., mid - 20., 114., 40.), "Cancel", Tone::Danger);
         }
@@ -522,6 +527,14 @@ impl AppState {
         }
         if let Some(line) = self.preload_status() {
             return line;
+        }
+        if self.background.active {
+            let detail = if self.background.stopping {
+                "Finished work is kept."
+            } else {
+                "Play or close the launcher to stop. Finished work is kept."
+            };
+            return (self.background.title(), detail.into(), TEXT);
         }
         if let Some(reason) = &self.banner {
             return ("Not ready".into(), reason.clone(), WARN);

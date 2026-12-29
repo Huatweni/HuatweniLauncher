@@ -139,25 +139,43 @@ pub fn remove(root: &Path, converted: bool) -> Result<()> {
     Ok(())
 }
 
+/// Only a sharing violation proves a native worker holds the exclusive lock.
+/// The file itself survives completion. Never acquire its lock while checking it.
 #[cfg(windows)]
-pub fn stop_background(root: &Path) -> Result<()> {
-    use std::{os::windows::fs::OpenOptionsExt, time::{Duration, Instant}};
-    let path = inside(&crate::saves::home::ready(root)?, Path::new("data/native/preparing.lock"))?;
-    let free = || fs::OpenOptions::new().read(true).share_mode(0).open(&path).is_ok();
-    if !path.try_exists()? || free() { return Ok(()); }
-    let stop = inside(&crate::saves::home::ready(root)?, Path::new("data/native/preparing.stop"))?;
-    atomic(&stop, b"")?;
-    let start = Instant::now();
-    while path.try_exists()? && !free() {
-        ensure!(start.elapsed() < Duration::from_secs(15), "Background shader preparation is still stopping. Please retry.");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let _ = fs::remove_file(stop);
-    Ok(())
+pub fn preparing(root: &Path) -> bool {
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    let home = crate::saves::home::home(root);
+    let Ok(dir) = inside(&home, Path::new("data/native")) else { return false };
+    let lock = dir.join("preparing.lock");
+    crate::no_link(&lock).is_ok() && fs::File::open(lock)
+        .is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32))
 }
 
 #[cfg(not(windows))]
-pub fn stop_background(_: &Path) -> Result<()> { Ok(()) }
+pub fn preparing(_: &Path) -> bool { false }
+
+/// Signal without waiting on the UI thread. The worker removes its own signal.
+pub fn request_stop(root: &Path) -> Result<()> {
+    if preparing(root) {
+        let home = crate::saves::home::home(root);
+        atomic(&inside(&home, Path::new("data/native/preparing.stop"))?, b"")?;
+    }
+    Ok(())
+}
+
+pub fn stop_background(root: &Path) -> Result<()> {
+    use std::time::{Duration, Instant};
+    if !preparing(root) { return Ok(()); }
+    request_stop(root)?;
+    let start = Instant::now();
+    while preparing(root) {
+        ensure!(start.elapsed() < Duration::from_secs(15), "Background shader preparation is still stopping. Please retry.");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let home = crate::saves::home::home(root);
+    let _ = fs::remove_file(inside(&home, Path::new("data/native/preparing.stop"))?);
+    Ok(())
+}
 
 #[test]
 fn quarantines_bad_download_and_retries_without_touching_saves() -> Result<()> {
