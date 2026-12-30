@@ -7,6 +7,19 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.5",
+        "30 Dec 2026",
+        &[
+            "The sea and other water mirror the sky again instead of looking black and green.",
+            "The thin bright lines in the shadow under a moving car are gone with DLSS.",
+            "Falling rain is visible again with DLSS, and easier to see with FSR and XeSS.",
+            "The filter menu on the map answers short presses of the arrow keys.",
+            "Keys chosen in the launcher now all work in the game, also those on the number pad.",
+            "Key hints and menus show a small mouse with the left, right or middle button lit.",
+            "The city and car logo mods repair missing files, and the launcher says why a mod could not be set up.",
+        ],
+    ),
+    (
         "3.2.4",
         "30 Dec 2026",
         &[

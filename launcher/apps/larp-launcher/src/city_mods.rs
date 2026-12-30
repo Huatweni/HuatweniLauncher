@@ -67,6 +67,7 @@ const MANAGED: &str = "mods/.managed";
 pub enum State {
     /// Wanted, but the author's ZIP is not here.
     NoZip,
+    WrongSize,
     /// Wanted, the ZIP is here, the patches are not made yet.
     Ready,
     On,
@@ -97,22 +98,30 @@ fn patch_name(name: &str) -> bool {
 }
 
 /// The author's ZIP: in the launcher's `mod-packages`, in a `Mods` folder beside the launcher's, or among the downloads.
-pub fn find_zip(root: &Path, pack: &Pack) -> Option<PathBuf> {
+fn candidates(root: &Path, pack: &Pack) -> impl Iterator<Item = PathBuf> {
     let downloads = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads"));
     [Some(root.join("mod-packages")), root.parent().map(|p| p.join("Mods")), downloads]
         .into_iter()
         .flatten()
         .map(|d| d.join(pack.zip))
-        .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() == pack.size))
+}
+
+pub fn find_zip(root: &Path, pack: &Pack) -> Option<PathBuf> {
+    candidates(root, pack).find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() == pack.size))
 }
 
 pub fn state(root: &Path, pack: &Pack) -> State {
     if !wanted(root, pack) {
         State::Off
-    } else if made(root, pack).is_some() {
+    } else if root.join(DLL).is_file() && made(root, pack).is_some_and(|names| {
+        let dir = root.join(FOLDER);
+        names.iter().all(|n| dir.join(n).is_file())
+    }) {
         State::On
     } else if find_zip(root, pack).is_some() {
         State::Ready
+    } else if candidates(root, pack).any(|p| p.is_file()) {
+        State::WrongSize
     } else {
         State::NoZip
     }
@@ -213,32 +222,87 @@ fn step(line: &str) -> Option<(u32, u32)> {
     (a > 0 && a <= b).then_some((a, b))
 }
 
+fn verified_zip(path: &Path, pack: &Pack, stop: &AtomicBool) -> Result<zip::ZipArchive<fs::File>> {
+    use std::io::Seek;
+    let mut file = fs::File::open(path)?;
+    let mut sum = Sha256::new();
+    copy(&mut file, &mut sum, stop)?;
+    ensure!(format!("{:x}", sum.finalize()) == pack.hash, "{} is not the author's original file", pack.zip);
+    file.rewind()?;
+    Ok(zip::ZipArchive::new(file)?)
+}
+
+fn check_space(pack: &Pack, free: u64) -> Result<()> {
+    let need = (pack.space << 30) + pack.size;
+    ensure!(free >= need, "Free {} GB on the launcher drive and retry", need.div_ceil(1 << 30));
+    Ok(())
+}
+
+// The GUI stores the resolved executable, while the installer takes the directory.
+// Keep accepting a directory from tools that already supply one.
+fn installer_game_dir(selected: &Path) -> Result<&Path> {
+    if selected.is_file() {
+        return selected.parent().context("Select the game folder");
+    }
+    ensure!(selected.is_dir(), "Select the game folder");
+    Ok(selected)
+}
+
 /// Builds a pack with the author's installer. `stop` ends it at once and leaves no half made patches.
 pub fn build(root: &Path, index: usize, game: &Path, stop: &AtomicBool, progress: impl Fn(u32, u32)) -> Result<()> {
     let pack = PACKS.get(index).context("Unknown mod")?;
+    let game = installer_game_dir(game)?;
     let zip = find_zip(root, pack).with_context(|| format!("{} is not here", pack.zip))?;
     launch::ensure_idle(root)?;
     let dir = inside(root, Path::new(FOLDER))?;
     ensure!(!dir.join(pack.record).try_exists()?, "{} was installed by hand. Remove it with its Uninstall.bat first", pack.name);
-    let free = fs2::available_space(root)?;
-    let need = (pack.space << 30) + pack.size;
-    ensure!(free >= need, "{} needs {} GB free", pack.name, need.div_ceil(1 << 30));
+    let previous = made(root, pack);
+    let loader_only = previous.as_ref().is_some_and(|names| names.iter().all(|n| dir.join(n).is_file()));
+    if !loader_only {
+        check_space(pack, fs2::available_space(root)?)?;
+    }
     let managed = root.join(MANAGED);
     fs::create_dir_all(&managed)?;
     let work = tempfile::Builder::new().prefix("build-").tempdir_in(&managed)?;
-    let mut file = fs::File::open(&zip)?;
-    let mut sum = Sha256::new();
-    copy(&mut file, &mut sum, stop)?;
-    ensure!(format!("{:x}", sum.finalize()) == pack.hash, "{} is not the author's original file", pack.zip);
-    let mut archive = zip::ZipArchive::new(fs::File::open(&zip)?)?;
+    let mut archive = verified_zip(&zip, pack, stop)?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let path = entry.enclosed_name().context("Unsafe archive path")?;
         // One flat folder; the batch files are not needed.
         let Some(name) = path.file_name().filter(|_| entry.is_file()) else { continue };
+        if loader_only && !name.eq_ignore_ascii_case("carswap.dll") {
+            continue;
+        }
         if Path::new(name).extension().is_some_and(|e| ["exe", "dll", "pak"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
             copy(&mut entry, &mut fs::File::create_new(work.path().join(name))?, stop)?;
         }
+    }
+    if let Some(names) = previous {
+        // Rebuild separately. A repair must not replace another mod's files,
+        // or prompt the installer to uninstall an existing pack.
+        let dll = inside(root, Path::new(DLL))?;
+        let source = work.path().join("carswap.dll");
+        ensure!(hash(&source)? == DLL_HASH, "Unexpected loader in {}", pack.zip);
+        if !loader_only {
+            let exe = work.path().join(pack.exe);
+            ensure!(hash(&exe)? == pack.exe_hash, "Unexpected installer");
+            let staging = work.path().join("mods");
+            fs::create_dir(&staging)?;
+            run(&exe, game, &staging, stop, &progress)?;
+            let patches = staging.join("carswap");
+            ensure!(names.iter().all(|n| patches.join(n).is_file()), "Missing patches. Check game files and retry");
+            fs::create_dir_all(&dir)?;
+            for name in names {
+                let target = dir.join(&name);
+                if !target.try_exists()? {
+                    fs::rename(patches.join(name), target)?;
+                }
+            }
+        }
+        if !dll.try_exists()? {
+            fs::rename(source, dll)?;
+        }
+        return Ok(());
     }
     let exe = work.path().join(pack.exe);
     ensure!(hash(&exe)? == pack.exe_hash, "The installer in {} differs", pack.zip);
@@ -348,6 +412,8 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         assert!(PACKS.iter().all(|p| wanted(root, p) && state(root, p) != State::Off));
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::write(root.join(DLL), "loader").unwrap();
         fixture(root, 0, &["a_1.carpatch", "b.carpatch"]);
         fixture(root, 1, &["c.carpatch"]);
         fs::write(root.join(FOLDER).join("theirs.carpatch"), "x").unwrap();
@@ -361,6 +427,64 @@ mod tests {
         set(root, 0, true).unwrap();
         assert_eq!(state(root, &PACKS[0]), State::On);
         assert_eq!(fs::read(root.join(FOLDER).join("a_1.carpatch")).unwrap(), b"a_1.carpatch");
+    }
+
+    #[test]
+    fn missing_incomplete_and_wrong_content_are_distinct() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let pack = Pack { zip: "fixture-325.zip", size: 3, ..PACKS[1] };
+        assert_eq!(state(root, &pack), State::NoZip);
+        let dir = root.join("mod-packages");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(pack.zip), b"ab").unwrap();
+        assert_eq!(state(root, &pack), State::WrongSize);
+        fs::write(dir.join(pack.zip), b"abc").unwrap();
+        assert_eq!(state(root, &pack), State::Ready);
+        let file = find_zip(root, &pack).unwrap();
+        assert!(verified_zip(&file, &pack, &AtomicBool::new(false)).unwrap_err().to_string().contains("original file"));
+    }
+
+    #[test]
+    fn launcher_executable_and_selected_directory_give_installer_same_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("another drive with spaces");
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join("game.exe");
+        assert!(installer_game_dir(&exe).is_err());
+        fs::write(&exe, "fixture").unwrap();
+        assert_eq!(installer_game_dir(&exe).unwrap(), dir);
+        assert_eq!(installer_game_dir(&dir).unwrap(), dir);
+    }
+
+    #[test]
+    fn cars_need_room_to_unpack_and_build() {
+        assert!(check_space(&PACKS[1], 3 << 30).is_err());
+        assert!(check_space(&PACKS[1], 4 << 30).is_ok());
+    }
+
+    #[test]
+    fn update_restores_parked_loader_with_car_mod_alone() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        fixture(root, 1, &["car.carpatch"]);
+        fs::write(root.join(MANAGED).join("carswap.dll"), "loader").unwrap();
+        reconcile(root).unwrap();
+        assert_eq!(state(root, &PACKS[1]), State::On);
+        assert_eq!(fs::read(root.join(DLL)).unwrap(), b"loader");
+    }
+
+    #[test]
+    fn lost_loader_or_patch_is_not_on_after_update() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let pack = &PACKS[1];
+        fixture(root, 1, &["car.carpatch"]);
+        assert_ne!(state(root, pack), State::On);
+        fs::write(root.join(DLL), "loader").unwrap();
+        assert_eq!(state(root, pack), State::On);
+        fs::remove_file(root.join(FOLDER).join("car.carpatch")).unwrap();
+        assert_ne!(state(root, pack), State::On);
     }
 
     #[test]

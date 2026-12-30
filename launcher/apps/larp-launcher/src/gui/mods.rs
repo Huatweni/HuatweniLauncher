@@ -27,7 +27,9 @@ struct Build {
 pub(crate) struct ModsState {
     build: Option<Build>,
     /// Did not work: not tried again by itself until it is switched on again.
-    failed: Vec<usize>,
+    failed: std::collections::BTreeMap<usize, String>,
+    waiting: Option<usize>,
+    checked: Option<(Instant, Vec<city_mods::State>)>,
     looked: Option<Instant>,
     worker: Option<std::thread::JoinHandle<Result<String>>>,
     progress: Arc<AtomicU8>,
@@ -251,8 +253,12 @@ impl AppState {
         let mut row = |s: &mut Self, p: &mut Painter, id: u32, name: &str, detail: &str, on: bool, (note, ink): (String, Ink), done: Option<f32>| {
             s.card(p, Rect::new(x, y, area.w, 106.0), done.is_some());
             p.text_left_mid(name, x + 24.0, y + 35., kit::tok(Size::H), kit::ink(Ink::Main), false);
-            p.text_left_mid(detail, x + 24.0, y + 71., kit::tok(Size::Body), kit::ink(Ink::Dim), false);
-            p.text_right_mid(&note, right - 104., if done.is_some() { y + 43. } else { y + 53. }, kit::tok(Size::Body), kit::ink(ink), false);
+            if done.is_none() && note.len() > 25 {
+                p.text_left_mid(&note, x + 24., y + 71., kit::tok(Size::Body), kit::ink(ink), false);
+            } else {
+                p.text_left_mid(detail, x + 24.0, y + 71., kit::tok(Size::Body), kit::ink(Ink::Dim), false);
+                p.text_right_mid(&note, right - 104., if done.is_some() { y + 43. } else { y + 53. }, kit::tok(Size::Body), kit::ink(ink), false);
+            }
             if let Some(t) = done {
                 s.progress(p, Rect::new(right - 304.0, y + 64.0, 200.0, 5.0), t);
             }
@@ -263,8 +269,12 @@ impl AppState {
             let note = if self.mods.clash { ("VISE menu is also on. Turn one off".to_owned(), Ink::Accent) } else { (String::new(), Ink::Mute) };
             row(self, p, OURS, "Huatweni's Menu", "The mod menu in the game  (F4)", self.mods.menu == Menu::On, note, None);
         }
+        // Checking all 123 patch paths every frame is costly on a slow drive.
+        if self.mods.checked.as_ref().is_none_or(|(t, _)| t.elapsed().as_secs() >= 2) {
+            self.mods.checked = Some((Instant::now(), PACKS.iter().map(|p| city_mods::state(&self.root, p)).collect()));
+        }
         for (i, pack) in PACKS.iter().enumerate() {
-            let state = city_mods::state(&self.root, pack);
+            let state = self.mods.checked.as_ref().unwrap().1[i];
             let building = self.mods.build.as_ref().filter(|b| b.index == i).map(|b| b.at.load(Ordering::Relaxed));
             let (note, done) = match (building, state) {
                 (Some(0), _) => (("Checking the file".to_owned(), Ink::Accent), Some(-1.0)),
@@ -272,8 +282,12 @@ impl AppState {
                     let (n, of) = (at >> 32, at & 0xFFFF_FFFF);
                     ((format!("Preparing {n} of {of}"), Ink::Accent), Some((n - 1) as f32 / of as f32))
                 }
+                (_, city_mods::State::WrongSize) => ((format!("Replace incomplete {} in mod-packages", pack.zip), Ink::Accent), None),
                 (_, city_mods::State::NoZip) => ((format!("Put {} into the mod-packages folder", pack.zip), Ink::Mute), None),
-                (_, city_mods::State::Ready) if self.mods.failed.contains(&i) => (("Could not be prepared. Switch off and on to retry".to_owned(), Ink::Accent), None),
+                (_, city_mods::State::Ready) if self.mods.failed.contains_key(&i) => ((self.mods.failed[&i].clone(), Ink::Accent), None),
+                (_, city_mods::State::Ready) if self.mods.waiting == Some(i) => (("Close other launchers. Retrying in a minute".into(), Ink::Accent), None),
+                (_, city_mods::State::Ready) if self.game.is_none() => (("Select the game folder first".into(), Ink::Accent), None),
+                (_, city_mods::State::On) => (("Installed".into(), Ink::Dim), None),
                 (_, city_mods::State::Ready) => (("Waiting to be prepared".to_owned(), Ink::Mute), None),
                 _ => ((String::new(), Ink::Mute), None),
             };
@@ -289,7 +303,7 @@ impl AppState {
         }
         self.mods.looked = Some(Instant::now());
         let Some(game) = self.game.clone() else { return };
-        let Some(index) = (0..PACKS.len()).find(|i| !self.mods.failed.contains(i) && city_mods::state(&self.root, &PACKS[*i]) == city_mods::State::Ready) else { return };
+        let Some(index) = (0..PACKS.len()).find(|i| !self.mods.failed.contains_key(i) && city_mods::state(&self.root, &PACKS[*i]) == city_mods::State::Ready) else { return };
         if larp_launcher::launch::ensure_idle(&self.root).is_err() {
             return;
         }
@@ -331,8 +345,13 @@ impl AppState {
                 let on = !city_mods::wanted(&self.root, &PACKS[i]);
                 // (The switch moves files the preparation of either may be using.)
                 self.mods.stop_build();
-                self.mods.failed.retain(|&f| f != i);
+                self.mods.failed.remove(&i);
+                self.mods.waiting = None;
+                self.mods.checked = None;
                 let message = match city_mods::set(&self.root, i, on) {
+                    Ok(()) if on && city_mods::state(&self.root, &PACKS[i]) != city_mods::State::On => {
+                        format!("{} needs preparation", PACKS[i].name)
+                    }
                     Ok(()) => format!("{} {}", PACKS[i].name, if on { "enabled" } else { "disabled" }),
                     Err(e) => format!("{e:#}"),
                 };
@@ -390,18 +409,35 @@ impl AppState {
     pub(crate) fn mods_tick(&mut self) -> bool {
         if self.mods.build.as_ref().is_some_and(|b| b.worker.is_finished()) {
             let b = self.mods.build.take().unwrap();
+            self.mods.checked = None;
+            self.mods.waiting = None;
             let name = PACKS[b.index].name;
             let result = b.worker.join().unwrap_or_else(|_| Err(anyhow::anyhow!("interrupted")));
             let message = match result {
                 Ok(()) => format!("{name} is ready"),
-                // Another port or its launcher is open: once more in a minute, without a word.
+                // Another port or its launcher is open: retry in a minute and explain the wait on the Mods page.
                 Err(e) if format!("{e:#}").contains(", then try again (") => {
                     self.log(&format!("{name}: {e:#}"));
+                    self.mods.waiting = Some(b.index);
                     self.mods.looked = Some(Instant::now() + std::time::Duration::from_secs(57));
                     return true;
                 }
                 Err(e) => {
-                    self.mods.failed.push(b.index);
+                    let reason = e.to_string();
+                    let hint = if reason.contains("original file") {
+                        format!("Replace {} and restart", PACKS[b.index].zip)
+                    } else if reason.contains("not the game folder") || reason.contains("Select the game folder") {
+                        "Choose the game folder again and restart".into()
+                    } else if reason.contains("game files differ") {
+                        "Check your game files and restart".into()
+                    } else if reason.starts_with("Free ") {
+                        reason
+                    } else if reason.contains("installed by hand") {
+                        "Remove the manual install with Uninstall.bat".into()
+                    } else {
+                        "Install failed. See logs/launcher.log and restart".into()
+                    };
+                    self.mods.failed.insert(b.index, hint);
                     self.log(&format!("{name}: {e:#}"));
                     format!("{name}: {e:#}")
                 }

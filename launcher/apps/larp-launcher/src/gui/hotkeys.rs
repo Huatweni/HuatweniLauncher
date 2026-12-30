@@ -101,18 +101,23 @@ const CURATED: &[(u8, &str, &[&str])] = &[
     (2, "Ping", &["PING"]),
     (2, "Pause", &["FRONTEND_PAUSE"]),
     (2, "Cinematic camera", &["CINEMATIC_CAM"]),
-    (2, "Accept", &["FRONTEND_ACCEPT", "GAME_MENU_ACCEPT", "FRONTEND_RDOWN", "SKIP_CUTSCENE"]),
-    (2, "Back", &["FRONTEND_CANCEL", "GAME_MENU_CANCEL", "FRONTEND_RRIGHT"]),
+    (2, "Accept", &["FRONTEND_ACCEPT", "GAME_MENU_ACCEPT", "FRONTEND_RDOWN", "SKIP_CUTSCENE", "MAP_MENU_ACCEPT"]),
+    (2, "Back", &["FRONTEND_CANCEL", "GAME_MENU_CANCEL", "FRONTEND_RRIGHT", "MAP_MENU_CANCEL"]),
     (2, "Delete", &["FRONTEND_DELETE"]),
-    (2, "Next tab", &["GAME_MENU_TAB_RIGHT", "FRONTEND_RB"]),
+    (2, "Next tab", &["GAME_MENU_TAB_RIGHT", "FRONTEND_RB", "GAME_MENU_TAB_RIGHT_ALT"]),
     (2, "Prev. page", &["FRONTEND_LT", "GAME_MENU_TAB_LEFT_SECONDARY"]),
     (2, "Next page", &["FRONTEND_RT", "GAME_MENU_TAB_RIGHT_SECONDARY"]),
-    (2, "Map marker", &["MAP_POI"]),
+    (2, "Extra option", &["MAP_POI", "MAP_MENU_EXTRA_OPTION", "GAME_MENU_EXTRA_OPTION", "FRONTEND_Y", "FRONTEND_RUP"]),
     (2, "Task log", &["PLAYER_TASKLOG"]),
     (2, "Answer phone", &["PHONE_RESPOND"]),
     (2, "Option 1", &["INTERACT_OPTION1"]),
     (2, "Option 2", &["INTERACT_OPTION2"]),
+    (2, "Map marker", &["FRONTEND_X", "FRONTEND_RLEFT", "GAME_MENU_OPTION", "MAP_MENU_OPTION"]),
     (2, "Menu photo mode", &["FRONTEND_PHOTO_MODE"]),
+    (2, "Menu up", &["FRONTEND_UP", "FRONTEND_MAP_NAV_UP", "GAME_MENU_UP", "GAME_MENU_UP_ALT"]),
+    (2, "Menu down", &["FRONTEND_DOWN", "FRONTEND_MAP_NAV_DOWN", "GAME_MENU_DOWN", "GAME_MENU_DOWN_ALT"]),
+    (2, "Menu left", &["FRONTEND_LEFT", "FRONTEND_MAP_NAV_LEFT", "MAP_MENU_LEFT", "GAME_MENU_LEFT", "GAME_MENU_LEFT_ALT"]),
+    (2, "Menu right", &["FRONTEND_RIGHT", "FRONTEND_MAP_NAV_RIGHT", "MAP_MENU_RIGHT", "GAME_MENU_RIGHT", "GAME_MENU_RIGHT_ALT"]),
 ];
 
 /// A keyboard layout: (a [`CURATED`] label, or `+` and raw `[native]` actions; the key).
@@ -212,7 +217,12 @@ fn binding(line: &str) -> Option<(String, Vec<String>, String)> {
         None => (v, String::new()),
     };
     Some((
-        k.trim().to_string(),
+        match k.trim().to_ascii_uppercase().as_str() {
+            "LMB" | "LEFTMOUSE" => "Mouse1",
+            "RMB" | "RIGHTMOUSE" => "Mouse2",
+            "MMB" => "Mouse3",
+            _ => k.trim(),
+        }.to_string(),
         code.split_whitespace().map(str::to_string).collect(),
         comment,
     ))
@@ -449,7 +459,48 @@ pub(crate) fn rebind(text: &str, tokens: &[String], key: &str) -> Result<String>
         }
         return Ok(result);
     }
-    rebind_section(text, tokens, key, "native")
+    let moved = rebind_section(text, tokens, key, "native")?;
+    let Some(action) = tokens.first().map(String::as_str) else { return Ok(moved) };
+    // Menu shortcuts are aliases of physical keys. Keep them on their action through swaps.
+    let aliases: &[&str] = match action {
+        "FRONTEND_ACCEPT" => &["Enter", "Mouse1"],
+        "FRONTEND_CANCEL" => &["Esc", "Backspace", "Mouse2"],
+        "GAME_MENU_TAB_RIGHT" => &["Mouse5"],
+        "MAP_POI" => &["Tab"],
+        "FRONTEND_X" => &["Mouse3"],
+        "FRONTEND_UP" => &["WheelUp"],
+        "FRONTEND_DOWN" => &["WheelDown"],
+        "AIM" => &[],
+        _ => return Ok(moved),
+    };
+    if action == "AIM" && !moved.lines().any(|line| binding(line).is_some_and(|(k, ..)| k == "aim_key")) {
+        let newline = if moved.contains("\r\n") { "\r\n" } else { "\n" };
+        if let Some(header) = moved.lines().find(|line| section_of(line).as_deref() == Some("options")) {
+            return Ok(moved.replacen(header, &format!("{header}{newline}aim_key = {key}"), 1));
+        }
+        return Ok(format!("[options]{newline}aim_key = {key}{newline}{moved}"));
+    }
+    let old = key_of(&native(text), tokens).unwrap_or_default();
+    let mut section = String::new();
+    let mut out = String::new();
+    for line in moved.split_inclusive('\n') {
+        if let Some(name) = section_of(line) {
+            section = name;
+        } else if let Some((name, words, comment)) = binding(line) {
+            let option = section == "options" && action == "AIM" && name == "aim_key";
+            let alias = matches!(section.as_str(), "menu" | "map")
+                && aliases.iter().any(|a| a.eq_ignore_ascii_case(&name))
+                && words == [format!("key:{old}")];
+            if option || alias {
+                let value = if option { key.to_owned() } else { format!("key:{key}") };
+                out.push_str(&format_line(&name, &[value], &comment));
+                out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    Ok(out)
 }
 
 fn rebind_section(text: &str, tokens: &[String], key: &str, name: &str) -> Result<String> {
@@ -522,7 +573,7 @@ fn pretty(token: &str) -> String {
         ("VEH_", "Vehicle: "),
         ("VEHICLE_", "Vehicle: "),
         ("FRONTEND_", "Menu: "),
-        ("GAME_MENU_", "Menu: "),
+        ("GAME_MENU_", "In-game menu: "),
         ("MAP_MENU_", "Map: "),
         ("MINIGAME_", "Minigame: "),
         ("MELEE_", "Melee: "),
@@ -565,6 +616,14 @@ pub(crate) fn actions(binds: &[(String, Vec<String>)], group: usize) -> Vec<Act>
             tokens: vec![t],
         })
         .collect()
+}
+
+// A plane can share keys with a car. Moving its throttle must never move the brake.
+fn same_context(a: &Act, b: &Act) -> bool {
+    let flight = |act: &Act| act.label.starts_with("Aircraft ");
+    let menu = |act: &Act| act.tokens.iter().any(|t| t.starts_with("GAME_MENU_")
+        || t.starts_with("MAP_MENU_") || (t.starts_with("FRONTEND_") && t != "FRONTEND_PAUSE"));
+    flight(a) == flight(b) && menu(a) == menu(b)
 }
 
 /// A key on the drawing: its name in truekeys.ini, its cap, and where it is (key units).
@@ -635,7 +694,7 @@ pub(crate) fn layout() -> Vec<Cap> {
     row(y + 4., px, &[("Num0", "0", 2.), ("NumDecimal", ".", 1.)]);
     // Mouse.
     let mx = 23.;
-    row(y, mx, &[("Mouse1", "LMB", 1.25), ("Mouse3", "MMB", 1.), ("Mouse2", "RMB", 1.25)]);
+    row(y, mx, &[("Mouse1", "\u{e001}", 1.25), ("Mouse3", "\u{e003}", 1.), ("Mouse2", "\u{e002}", 1.25)]);
     row(y + 1., mx, &[("WheelUp", "Wheel ↑", 3.5)]);
     row(y + 2., mx, &[("WheelDown", "Wheel ↓", 3.5)]);
     row(y + 3., mx, &[("Mouse4", "Back", 1.75), ("Mouse5", "Fwd", 1.75)]);
@@ -933,7 +992,7 @@ impl AppState {
                 {
                     anyhow::bail!("Move Drop carried item first to keep its key separate");
                 } else if self.hk.group < 3 {
-                    for other in acts.iter().filter(|a| a.label != act.label && !a.tokens.iter().any(|t| t == "DROP")) {
+                    for other in acts.iter().filter(|a| a.label != act.label && same_context(act, a) && !a.tokens.iter().any(|t| t == "DROP")) {
                         if key_of(&binds, &other.tokens)
                             .is_some_and(|k| k.eq_ignore_ascii_case(cap.name))
                             && let Some(o) = &old
@@ -944,6 +1003,21 @@ impl AppState {
                     }
                 }
                 text = rebind(&text, &act.tokens, cap.name)?;
+                // A section alias hides the entire physical key from native menu actions.
+                if act.tokens.iter().any(|t| t.starts_with("GAME_MENU_") || t.starts_with("MAP_MENU_") || t.starts_with("FRONTEND_") && t != "FRONTEND_PAUSE") {
+                    let mut section = String::new();
+                    for line in text.lines() {
+                        if let Some(name) = section_of(line) {
+                            section = name;
+                        } else if matches!(section.as_str(), "menu" | "map")
+                            && let Some((name, words, _)) = binding(line)
+                            && name.eq_ignore_ascii_case(cap.name)
+                            && !words.is_empty() && words != [format!("key:{}", cap.name)]
+                        {
+                            anyhow::bail!("{} already has a shortcut in {section}. Choose another key", cap.cap);
+                        }
+                    }
+                }
                 self.hk_write(text)?;
                 let mut msg = format!("{} → {}", act.label, cap.cap);
                 if !swapped.is_empty() {
@@ -1174,7 +1248,7 @@ fn curated_name(token: &str) -> Option<String> {
         .map(|(_, l, _)| l.to_string())
 }
 
-/// A key's name on its cap ("Space", "LMB", "`").
+/// A key's name on its cap ("Space", "Tab", "`").
 pub(crate) fn cap_of(name: &str) -> &str {
     static CAPS: std::sync::OnceLock<Vec<Cap>> = std::sync::OnceLock::new();
     let caps = CAPS.get_or_init(layout);
@@ -1345,6 +1419,67 @@ mod tests {
             };
             std::fs::write(Path::new(&to).join(format!("{name}.ini")), new).unwrap();
         }
+    }
+
+    #[test]
+    fn every_hotkey_round_trips() {
+        let synthetic = CURATED.iter().filter(|(_, _, t)| !flight_axis(t[0]))
+            .map(|(_, _, t)| format!("J = {}", t.join(" "))).collect::<Vec<_>>().join("\n");
+        let text = std::env::var_os("HOTKEY_INI").map(|p| std::fs::read_to_string(p).unwrap())
+            .unwrap_or_else(|| format!("[native]\n{synthetic}\n[heli]\nJ = @ROLL_LEFT @ROLL_RIGHT @PITCH_UP @PITCH_DOWN\n"));
+        let binds = native(&text);
+        let mut labels = std::collections::HashSet::new();
+        let mut table = String::new();
+        let mut index = 0;
+        for group in 0..4 {
+            for act in actions(&binds, group) {
+                assert!(labels.insert((group, act.label.clone())), "{}", act.label);
+                let key = key_of(&binds, &act.tokens).unwrap();
+                let new = if key == "J" { "U" } else { "J" };
+                let moved = rebind(&text, &act.tokens, new).unwrap();
+                let after = native(&moved);
+                for token in &act.tokens {
+                    assert_eq!(key_of(&after, std::slice::from_ref(token)).as_deref(), Some(new), "{}", act.label);
+                }
+                if let Some(path) = std::env::var_os("HOTKEY_TABLE") {
+                    let settled = larp_launcher::truekeys::settle(&moved).unwrap_or(moved);
+                    std::fs::write(Path::new(&path).with_extension(format!("{index}.ini")), settled).unwrap();
+                }
+                index += 1;
+                table.push_str(&format!("{group}\t{}\t{key}\t{new}\t{}\n", act.label, act.tokens.join(" ")));
+            }
+        }
+        if let Some(path) = std::env::var_os("HOTKEY_TABLE") {
+            let caps = layout().into_iter().map(|c| c.name).collect::<Vec<_>>().join("\n");
+            std::fs::write(Path::new(&path).with_extension("caps"), caps).unwrap();
+            std::fs::write(path, table).unwrap();
+        }
+    }
+
+    #[test]
+    fn switching_aircraft_keys_leaves_car_keys_alone() {
+        let binds = native("[native]\nS = VEH_BRAKE VEH_FLY_THROTTLE_DOWN\nW = VEH_FLY_THROTTLE_UP");
+        let rows = actions(&binds, 1);
+        assert_eq!(rows.len(), 3);
+        assert!(!same_context(&rows[0], &rows[1]));
+        assert!(same_context(&rows[1], &rows[2]));
+        for (alias, name) in [("LMB", "Mouse1"), ("RMB", "Mouse2"), ("MMB", "Mouse3")] {
+            assert_eq!(binding(&format!("{alias} = AIM")).unwrap().0, name);
+        }
+    }
+
+    #[test]
+    fn menu_and_aim_follow_the_new_key() {
+        let text = "[options]\naim_key = Mouse2\n[native]\nSpace = FRONTEND_ACCEPT MAP_MENU_ACCEPT\nMouse2 = AIM\n[menu]\nEnter = key:Space\n";
+        let change = |text: &str, name: &str, key: &str| {
+            let tokens = CURATED.iter().find(|(_, label, _)| *label == name).unwrap().2;
+            rebind(text, &toks(tokens), key).unwrap()
+        };
+        let moved = change(&change(text, "Accept", "P"), "Aim", "O");
+        assert!(moved.contains("aim_key = O"));
+        assert!(change("[native]\nMouse2 = AIM\n", "Aim", "O").contains("aim_key = O"));
+        assert!(moved.contains("Enter = key:P"));
+        assert_eq!(key_of(&native(&moved), &toks(&["MAP_MENU_ACCEPT"])).as_deref(), Some("P"));
     }
 
     #[test]
