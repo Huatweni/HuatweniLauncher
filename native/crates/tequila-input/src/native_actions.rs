@@ -744,6 +744,8 @@ struct EngineState {
     minigame_ctls: Vec<u16>,
     camera_look_ctls: Vec<u16>,
     jump_ctl: Option<u16>,
+    pickup_ctl: Option<usize>,
+    pickup_muted: bool,
     // Indexed by control id, refreshed only when the array or seat changes.
     layout_targets: Vec<Option<LayoutTarget>>,
     wanted: Vec<bool>,
@@ -925,6 +927,29 @@ pub(super) unsafe fn install(base: usize) {
 // Input-update hook (runs on the game's own input-update thread)
 // ---------------------------------------------------------------------------
 
+static KEYBOARD_LB: AtomicBool = AtomicBool::new(false);
+
+fn keyboard_only(typed: u32, pad: u32) -> bool {
+    typed & !pad & crate::pad::LEFT_SHOULDER != 0
+}
+
+pub(crate) fn keyboard_bumper(typed: u32, pad: u32) {
+    KEYBOARD_LB.store(keyboard_only(typed, pad), Ordering::Release);
+}
+
+/// LB is necessary for the wheel, but must not take a weapon as well.
+/// Only restore a bit this keyboard press cleared. Never change the pad mappings.
+fn pickup_flags(flags: u8, muted: &mut bool, keyboard: bool) -> u8 {
+    if keyboard && flags & CONTROL_ENABLED_BIT != 0 {
+        *muted = true;
+        flags & !CONTROL_ENABLED_BIT
+    } else if !keyboard && std::mem::take(muted) {
+        flags | CONTROL_ENABLED_BIT
+    } else {
+        flags
+    }
+}
+
 unsafe extern "C" fn input_update(_regs: *mut Regs) {
     let base = BASE.load(Ordering::Acquire);
     if base == 0 {
@@ -1032,6 +1057,19 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
                 *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(now);
             }
             *LISTENING.lock().unwrap_or_else(|e| e.into_inner()) = listening;
+            let keyboard = on_foot && KEYBOARD_LB.load(Ordering::Acquire) && crate::launcher_keys::truekeys_active();
+            if (keyboard || st.pickup_muted) && let Some(i) = st.pickup_ctl {
+                // Same live control table and lock used by control_enabled above.
+                let at = (st.controls_ptr + (i * CONTROL_SIZE) as u64 + CONTROL_FLAGS_OFFSET) as *mut u8;
+                let flags = at.read();
+                let next = pickup_flags(flags, &mut st.pickup_muted, keyboard);
+                if flags != next {
+                    at.write(next);
+                    if crate::launcher_keys::tell_all() {
+                        tracing::info!(keyboard, flags, next, "pickup: keyboard bumper");
+                    }
+                }
+            }
             drop(st);
             unlock(base + SYSTEM_LOCK);
         }
@@ -1130,6 +1168,10 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState, seat: Option<S
         return false;
     }
     st.wanted_turn = turn;
+    if st.controls_ptr != cptr {
+        st.pickup_muted = false;
+    }
+    st.pickup_ctl = None;
     st.controls_ptr = cptr;
     st.layout_seat = seat;
     st.layout_targets.clear();
@@ -1142,6 +1184,9 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState, seat: Option<S
     for i in 0..count {
         let h = unsafe { control_hash(cptr, i) };
         hashes.push(h);
+        if h == joaat("INPUT_PICKUP") {
+            st.pickup_ctl = Some(i);
+        }
         if h == HASH_JUMP {
             st.jump_ctl = u16::try_from(i).ok();
         }
@@ -2095,6 +2140,21 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_keyboard_bumper_mutes_pickup_and_never_enables_a_disabled_control() {
+        let lb = crate::pad::LEFT_SHOULDER;
+        assert!(keyboard_only(lb, 0));
+        assert!(!keyboard_only(lb, lb) && !keyboard_only(0, lb));
+        for start in [0, 2, 0xff, 0xfd] {
+            let mut muted = false;
+            let held = pickup_flags(start, &mut muted, true);
+            assert_eq!(held, start & !2);
+            assert_eq!(pickup_flags(held, &mut muted, true), held);
+            assert_eq!(pickup_flags(held, &mut muted, false), start);
+            assert!(!muted);
+        }
+    }
 
     #[test]
     fn only_a_live_listener_with_the_current_source_receives_a_key() {

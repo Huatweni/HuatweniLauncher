@@ -5,6 +5,7 @@
 //! menu changes the first two while the game runs, and sets the player's own map of the buttons.
 
 use std::sync::LazyLock;
+use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use crate::feedback::Motors;
@@ -88,6 +89,25 @@ pub(crate) fn start(map: Option<&str>) {
         tracing::warn!(%why, "pads: only Xbox and PlayStation pads");
     }
 }
+
+/// How long a thread that reads pads sleeps while there is none: then it only looks for one that comes. From VK v0.9.2 `gameinput/sdl.rs`
+/// (GPL-3.0-or-later).
+const IDLE: Duration = Duration::from_millis(16);
+
+/// How long such a thread sleeps: `busy` while a pad is there (`any`), else [`IDLE`]. `LARP_PAD_IDLE_POLL=0`: always `busy`.
+pub(crate) fn period(busy: Duration, any: bool) -> Duration {
+    static RESTS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| rests(std::env::var("LARP_PAD_IDLE_POLL").ok().as_deref()));
+    period_of(busy, any, *RESTS)
+}
+
+fn rests(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0")
+}
+
+fn period_of(busy: Duration, any: bool, rests: bool) -> Duration {
+    if any || !rests { busy } else { busy.max(IDLE) }
+}
+
 
 /// Whether there is a pad that is not Sony's (or one of Sony's that SDL reads).
 pub(crate) fn connected() -> bool {

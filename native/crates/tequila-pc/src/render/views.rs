@@ -45,6 +45,9 @@ use crate::d3d::err;
 use crate::system::pieces;
 use crate::title::get;
 
+#[path = "fade.rs"]
+pub(super) mod fade;
+
 /// Slots of the title's records (`view_heap_layout.hlsli`: the numbers are built into the programs).
 pub(crate) const TITLE: u32 = 606_782;
 /// Beside the length of a buffer view: it is one for writing.
@@ -294,7 +297,7 @@ unsafe fn sum(address: u64, size: u32) -> u64 {
 #[derive(Clone)]
 enum Keep {
     Ours(Arc<Tex>),
-    File(FileTexture),
+    File(FileTexture, Option<fade::Levels>),
 }
 
 /// A descriptor can reach its window even after the object is gone or the
@@ -675,6 +678,7 @@ pub(crate) struct Views {
     /// and publish changes under the shard lock. Buffer-to-buffer writes only read it.
     kept: Option<Box<[AtomicBool]>>,
     keeps: Box<[Mutex<HashMap<u32, Keep>>]>,
+    fades: Option<fade::Fades>,
     /// What was written over, until no list reads it.
     old: Mutex<VecDeque<(u64, Keep)>>,
     frame: AtomicU64,
@@ -797,6 +801,7 @@ impl Views {
             va_of: (0..SLOTS).map(|_| AtomicU64::new(0)).collect(),
             len_of: (0..SLOTS).map(|_| AtomicU32::new(0)).collect(),
             texture_of: (0..SLOTS).map(|_| AtomicU32::new(0)).collect(),
+            fades: fade::Fades::new(),
             stands_in: (0..TITLE).map(|_| AtomicUsize::new(0)).collect(),
             vacant: Mutex::default(),
             told: (0..TITLE).map(|_| AtomicU64::new(0)).collect(),
@@ -850,7 +855,7 @@ impl Views {
     /// The whole texture of the files that the title has a handle of, for a list that is recorded now.
     pub(crate) fn whole_file(&self, handle: u64) -> Option<FileTexture> {
         let t = self.files.now(handle, None, BRING)?;
-        self.past(Keep::File(t.clone()));
+        self.past(Keep::File(t.clone(), None));
         Some(t)
     }
 
@@ -901,7 +906,7 @@ impl Views {
     /// made there: it need not make it twice. (The caller owns the slot, as for any write.)
     #[inline]
     fn write(&self, slot: u32, make: impl Fn(D3D12_CPU_DESCRIPTOR_HANDLE)) {
-        let write = |seen: &Heap| {
+        self.write_pair(slot, |seen| {
             make(self.plain.at(slot));
             if self.options.opt2 {
                 // SAFETY: one slot of our own heaps, written just now in the plain one.
@@ -909,7 +914,12 @@ impl Views {
             } else {
                 make(seen.at(slot));
             }
-        };
+        });
+    }
+
+    // Also used when only the visible heap gets a fractional mip view.
+    #[inline]
+    fn write_pair(&self, slot: u32, write: impl FnOnce(&Heap)) {
         if let Some(d) = &self.deferred && slot < TITLE {
             let mut dirty = d.dirty.lock().unwrap_or_else(|e| e.into_inner());
             let active = d.active.load(Relaxed);
@@ -1438,6 +1448,9 @@ impl Views {
         let turn = self.advance_turn(slot);
         let before = self.replace_keep(&mut shard, slot, keep);
         drop(shard);
+        if matches!(before, Some(Keep::File(_, Some(_)))) {
+            self.cancel_fade(slot);
+        }
         if let Some(k) = before {
             self.past(k);
         }
@@ -1586,7 +1599,7 @@ impl Views {
         let is = |r: &ID3D12Resource| r.as_raw() as usize == stands();
         !match shard.get(&slot) {
             Some(Keep::Ours(t)) => is(&t.resource) || t.twins.iter().flatten().any(is),
-            Some(Keep::File(t)) => is(t.resource()),
+            Some(Keep::File(t, _)) => is(t.resource()),
             None => false,
         }
     }
@@ -2128,7 +2141,7 @@ impl Views {
         let shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
         shard.get(&slot).map(|k| match k {
             Keep::Ours(t) => format!("tex{}", t.id),
-            Keep::File(t) => super::listing::file(t),
+            Keep::File(t, _) => super::listing::file(t),
         })
     }
 
@@ -2145,7 +2158,7 @@ impl Views {
                 Some((t.resource.clone(), t.view(None, false)?.0, Some(t)))
             }
             Keep::Ours(t) => Some((t.resource.clone(), t.view(None, false)?.0, Some(t.clone()))),
-            Keep::File(t) => Some((t.resource().clone(), t.words, None)),
+            Keep::File(t, _) => Some((t.resource().clone(), t.words, None)),
         }
     }
 
@@ -2312,7 +2325,7 @@ impl Views {
             match self.files.now(handle, words, BRING) {
                 Some(t) => {
                     self.texture(slot, t.resource(), Some(&t.words), false);
-                    self.past(Keep::File(t));
+                    self.past(Keep::File(t, None));
                 }
                 None => {
                     no_view();
@@ -2365,15 +2378,18 @@ impl Views {
 
     /// A slot shows this texture of the files from now on (`None`: nothing). `coming`: one it waits for is on its way.
     fn show(&self, slot: u32, what: Option<FileTexture>, coming: bool) {
-        match &what {
-            Some(t) => self.texture(slot, t.resource(), Some(&t.words), false),
-            None => self.null(slot, 4),
+        let (levels, fading) = self.fades.as_ref().map_or((None, false), |f| f.show(self, slot, what.as_ref()));
+        if !fading {
+            match &what {
+                Some(t) => self.texture(slot, t.resource(), Some(&t.words), false),
+                None => self.null(slot, 4),
+            }
         }
         let before = if what.is_none() && self.unkept(slot) {
             None
         } else {
             let mut shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
-            self.replace_keep(&mut shard, slot, what.map(Keep::File))
+            self.replace_keep(&mut shard, slot, what.map(|t| Keep::File(t, levels)))
         };
         self.waits_for(slot, coming);
         if let Some(k) = before {
@@ -2381,10 +2397,11 @@ impl Views {
         }
     }
 
-    /// Whether the slot waits for a texture of the files that is worth waiting for ([`Self::bring`]).
+    /// Whether the slot waits for a texture of the files that is worth waiting for ([`Self::bring`]). Named reads must also finish any fade before work
+    /// that might run only once.
     #[inline]
     pub(crate) fn is_coming(&self, slot: u32) -> bool {
-        self.waits.get(slot as usize).is_some_and(|w| w.load(Acquire) & WORTH != 0)
+        self.waits.get(slot as usize).is_some_and(|w| w.load(Acquire) & WORTH != 0 || self.read_by_name(slot))
     }
 
     /// The view in `slot` is about to be read by work the engine may do only once: it copies a tile of a map out of a texture it has just loaded, and
@@ -2395,6 +2412,9 @@ impl Views {
         let began = Instant::now();
         let waits = &self.waits[slot as usize];
         let now = waits.load(Acquire);
+        if now & WORTH == 0 {
+            return self.finish_fade(slot);
+        }
         let (first, limit) = (now / CAME, if now & OFTEN != 0 { BRING_AGAIN } else { BRING });
         // (One the title writes itself may be written faster than it is brought. The next to come may have been read before the last write, the one
         // behind it was not: nobody waits for a third.)
@@ -2415,6 +2435,7 @@ impl Views {
                 tracing::info!("PC renderer: slot {slot} ({w:#x}) was waited for in vain: {}", self.files.said_of(slot));
             }
         }
+        self.finish_fade(slot);
     }
 
     /// The engine wrote sampler `slot`.
@@ -2491,6 +2512,9 @@ impl Views {
             d.rotate(self);
         }
         let now = self.frame.fetch_add(1, Relaxed) + 1;
+        if let Some(fades) = &self.fades {
+            fades.advance(self);
+        }
         self.samplers_anew();
         self.places.frame();
         self.vacate(now);
@@ -2808,6 +2832,10 @@ fn whole_buffer(bytes: u64, unordered: bool) -> [u32; 10] {
     w[if unordered { 4 } else { 6 }] = (bytes / 4).min(u64::from(u32::MAX)) as u32;
     w
 }
+
+#[cfg(test)]
+#[path = "views_fade_tests.rs"]
+mod fade_tests;
 
 #[cfg(test)]
 mod tests {

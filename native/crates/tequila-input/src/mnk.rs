@@ -5871,3 +5871,23 @@ mod tests {
         assert_eq!([C::Menu, C::View, C::LeftTrigger, C::RightTrigger].map(of), [0x1B, b'M', 2, 1].map(Some));
     }
 }
+
+/// Whether a key only presses a button and moves nothing, by a stick or the
+/// d-pad: on the map it acts where the mouse points (`menumouse::on_keys`).
+pub(super) fn only_button(vk: u8) -> bool {
+    if let Some(map) = crate::launcher_keys::map() {
+        return ["INPUT_MAP_MENU_ACCEPT", "INPUT_MAP_MENU_OPTION", "INPUT_MAP_POI"].iter().any(|action| {
+            map.shown_in_menu(&["map"], crate::native_actions::joaat(action)) == Some(vk)
+        });
+    }
+    load_bindings().is_some_and(|b| b.only_button(vk))
+}
+
+impl Bindings {
+    fn only_button(&self, vk: u8) -> bool {
+        let bound = |key: u8| key_sides(key).contains(&vk);
+        let presses = |bits: u32| self.buttons.iter().any(|&(key, bit)| bit & bits != 0 && bound(key));
+        // `AXES` from MoveLeft to LookUp: the two sticks.
+        presses(!0) && !presses(UP | DOWN | LEFT | RIGHT) && !self.axes[2..10].iter().flatten().any(|&key| bound(key))
+    }
+}

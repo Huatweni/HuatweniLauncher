@@ -31,6 +31,7 @@ mod joined;
 mod keys;
 pub mod layouts;
 mod linearlook;
+mod mapmark;
 mod menumouse;
 pub mod mnk;
 mod mouselook;
@@ -257,6 +258,7 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     unsafe {
         prompts::install(&image);
         playstation::install_hook(base, image.info().size_of_image as usize);
+        mapmark::install(base);
         haptics::install(base, image.info().size_of_image as usize);
         mouselook::install_asked(base);
         linearlook::install(base, image.info().size_of_image as usize);

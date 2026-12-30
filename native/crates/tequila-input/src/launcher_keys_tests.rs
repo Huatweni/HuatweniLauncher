@@ -345,3 +345,43 @@ fn the_ways_in_the_games_menus_are_the_pads_own_buttons() {
     let (up, down) = (press(&[0x26], Place::Car, &shop, &[]).0.buttons, press(&[0x28], Place::Car, &shop, &[]).0.buttons);
     assert_eq!((up & (UP | DOWN), down & (UP | DOWN)), (UP, DOWN));
 }
+
+#[test]
+fn the_foot_wheel_does_not_change_controller_vehicle_or_menu_buttons() {
+    use crate::pad::{PadState, with_keys};
+    let (keys, _, _) = press(&[9], Place::Foot, &foot(), &[]);
+    let real = PadState { buttons: LEFT_SHOULDER, ..PadState::REST };
+    assert_eq!(with_keys(real, &PadState { buttons: keys.buttons, ..PadState::REST }), real);
+    let vehicle = Active::of(&[("OPEN_WHEEL_MENU", S_LB, 0), ("VEH_TOGGLE_HOLSTER", S_LB, 0)]);
+    assert_ne!(press(&[9], Place::Car, &vehicle, &[]).0.buttons & LEFT_SHOULDER, 0);
+    let map = Map::read(FILE);
+    let mut player = Player::default();
+    let menu = Now { menu: true, ..Now::default() };
+    player.step(&map, 0, |_| false, menu);
+    let wants = player.step(&map, 25, |key| key == 9, menu);
+    assert_eq!(wants.in_menu(&map), Y);
+}
+
+#[test]
+fn wheel_and_pickup_follow_their_own_keys_at_the_boot() {
+    let active = Active::of(&[
+        ("OPEN_WHEEL_MENU", S_LB, 0), ("PICKUP", S_LB, 0), ("TOGGLE_HOLSTER", S_LB, 0),
+        ("OPEN_VEHICLE_TRUNK_MENU", S_LB, 0), ("QUICK_EQUIP_ITEM", S_LB, 0),
+    ]);
+    let pickup = id("PICKUP");
+    native_actions::want([pickup].into_iter());
+    let slot = native_actions::slot_for_hash(pickup).unwrap();
+    for (key, file) in [(9, FILE.to_owned()), (b'I', FILE.replace("Tab =", "I ="))] {
+        let map = Map::read(&file);
+        let mut hand = Hand::default();
+        for (t, vk) in [(0, 0), (10, key), (500, key), (510, 0), (600, b'U')] {
+            let wants = hand.player.step(&map, t, |k| k == vk, Now::default());
+            let (done, _, fed) = hand.world(&map, &wants, Place::Foot, &active, true, &of(&[slot]));
+            assert_eq!(done.buttons & LEFT_SHOULDER != 0, vk == key);
+            assert_eq!(fed.has(slot), vk == b'U');
+        }
+        let prompt = |name| key_in(&map, &asked(Place::Foot, &[]), id(name));
+        assert_eq!(prompt("PICKUP"), Some(b'U'));
+        assert_eq!(prompt("OPEN_WHEEL_MENU"), Some(key));
+    }
+}

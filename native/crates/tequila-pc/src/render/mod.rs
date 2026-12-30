@@ -73,7 +73,13 @@ mod files_tiles;
 pub mod frames;
 pub(crate) mod fsr;
 mod fsrfg;
-pub(crate) mod handles;
+#[path = "handles.rs"]
+mod handle_api;
+// Keep the file identity at the two ends of a streamed handle's lifetime.
+pub(crate) mod handles {
+    pub(crate) use super::handle_api::*;
+    pub(crate) use super::views::fade::{hand_out, release};
+}
 pub(crate) mod hdr;
 mod hooks;
 pub(crate) mod kept;

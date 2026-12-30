@@ -26,6 +26,8 @@ use windows_sys::Win32::System::Threading::{
 
 /// What a wait of the engine's is for: that one counts its frames.
 const FRAME: u32 = 0;
+/// And that one is for the picture to be shown.
+const FLIP: usize = 2;
 /// The engine begins its frame although the wait's time was up.
 const BEGINS_ANYWAY: u32 = 2;
 /// The shortest frame the engine asks for.
@@ -276,7 +278,11 @@ impl Pace {
             let now = Instant::now();
             // (The player may have changed it.)
             let every = scheduled(length(c.asked, (self.cap)()), loading, super::vblanks::paced);
-            (c.begin(place, limit, every, now, rules), now, every)
+            let turn = c.begin(place, limit, every, now, rules);
+            if place == FLIP && limit >= every && turn.left <= limit {
+                super::tickhold::flipped(turn.left);
+            }
+            (turn, now, every)
         };
         let left = turn.left;
         let came = left <= limit;

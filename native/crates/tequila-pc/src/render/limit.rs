@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_CUSTOM, D3D12_MEMORY_POOL_L0};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+use super::card::governor;
+
 /// Bytes the player lets the game have (0: what Windows gives).
 static MOST: AtomicU64 = AtomicU64::new(0);
 static BESIDE: AtomicBool = AtomicBool::new(false);
@@ -34,8 +36,14 @@ pub(super) fn tuned(room: u64) -> bool {
     (1..=(8 << 30)).contains(&room) && trims().tune_8gb
 }
 
-/// Match card::trim_short's entry margin for burst checks and unused textures.
+/// Include physical headroom in burst checks and the tuned unused-mip reserve.
+/// Never cut the budget itself: live effects also use it.
 pub(super) fn headroom(room: u64, fg: bool) -> u64 {
+    usual_headroom(room, fg).max(room.saturating_sub(governor::target()))
+}
+
+/// Match card::trim_short's entry margin for burst checks and unused textures.
+fn usual_headroom(room: u64, fg: bool) -> u64 {
     if tuned(room) {
         if fg { 1024 << 20 } else { 768 << 20 }
     } else if room <= SMALL {
@@ -48,13 +56,18 @@ pub(super) fn headroom(room: u64, fg: bool) -> u64 {
 impl Pressure {
     /// Reuse the worker's short-memory latch so heap release and cache trimming
     /// enter and leave Tight on the same sample, including the 256 MiB exit margin.
+    /// Keep that DXGI latch separate from the governor's hysteresis.
     pub(super) fn sample(room: u64, used: u64, was_short: bool, fg: bool) -> (Self, bool) {
+        Self::with_cache(room, used, was_short, fg, governor::target(), governor::tight())
+    }
+
+    fn with_cache(room: u64, used: u64, was_short: bool, fg: bool, target: u64, tight: bool) -> (Self, bool) {
         let tuned = tuned(room);
         let short = super::card::trim_short(was_short, used, room, fg, tuned || super::card::adaptive_trim());
-        let tight = if tuned { short } else { room.saturating_sub(used) < headroom(room, fg) };
+        let dxgi = if tuned { short } else { room.saturating_sub(used) < usual_headroom(room, fg) };
         let pressure = if room == 0 {
             Self::Normal
-        } else if tight {
+        } else if dxgi || tight || used > target {
             Self::Tight
         } else if room <= SMALL {
             Self::Small
@@ -71,7 +84,8 @@ impl Pressure {
 
 pub(super) fn pressure() -> Pressure {
     match PRESSURE.load(Relaxed) {
-        _ if super::card::short() => Pressure::Tight,
+        // Wake the worker's short trim interval even before its next DXGI poll.
+        _ if super::card::short() || governor::tight() => Pressure::Tight,
         p if p == Pressure::Tight as u8 => Pressure::Tight,
         p if p == Pressure::Small as u8 => Pressure::Small,
         _ => Pressure::Normal,

@@ -80,6 +80,9 @@ type HashSet<T> = std::collections::HashSet<T, BuildHasherDefault<Sum>>;
 // Tequila 0.8.3-rc2: check creation time between lists, keeping urgent requests unrestricted.
 const NEW_A_FRAME_MS: u64 = 4;
 const UPLOADS_PER_LIST: usize = 64;
+/// In play, two full lists' worth of background uploads per frame, including mip changes.
+/// At 25 us per creation that leaves about 0.8 ms of the default budget for recording the copies.
+const UPLOADS_A_FRAME: usize = 2 * UPLOADS_PER_LIST;
 
 /// Parses `LARP_PC_FILE_NEW_MS`: unset/empty uses [`NEW_A_FRAME_MS`], `0`/`off`/`false`/`no` disables pacing.
 fn parse_new_budget(value: Option<&str>) -> Option<Duration> {
@@ -102,6 +105,10 @@ fn parse_new_budget(value: Option<&str>) -> Option<Duration> {
 }
 
 struct Options {
+    /// Share the in-world time and count limits across all uploads, finer levels too (Tequila 1.0.0). `LARP_PC_TURN_SMOOTH=0`: new textures alone.
+    turn_smooth: bool,
+    #[cfg(test)]
+    in_world_override: Option<bool>,
     new_budget: Option<Duration>,
     /// Rollback `LARP_PC_FILES_OPT2`: less work under the locks that upload threads and frames share.
     opt2: bool,
@@ -119,6 +126,9 @@ impl Options {
     fn new() -> Self {
         let on = |name| !std::env::var(name).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
         Self {
+            turn_smooth: on("LARP_PC_TURN_SMOOTH"),
+            #[cfg(test)]
+            in_world_override: None,
             new_budget: parse_new_budget(std::env::var("LARP_PC_FILE_NEW_MS").ok().as_deref()),
             opt2: super::files::files_opt2(),
             stream: super::files::stream_opt(),
@@ -1114,13 +1124,22 @@ impl Card {
         let _ = unsafe { SetEvent(self.woken[0].0) };
     }
 
+    fn in_world(&self) -> bool {
+        #[cfg(test)]
+        if let Some(in_world) = self.options.in_world_override {
+            return in_world;
+        }
+        super::frames::world_drawn()
+    }
+
     /// Brings `pace` up to date: the frame, and whose jobs somebody waits for.
     fn look(&self, pace: &mut Pace, jobs: &VecDeque<Job>) {
         pace.turn(self.frames.load(Relaxed), Instant::now());
         // The legacy path lacks cross-handle tracking for hits behind a deferred producer.
-        pace.new_budget = self.options.new_budget.filter(|_| self.options.skip_empty && super::frames::world_drawn());
+        pace.new_budget = self.options.new_budget.filter(|_| (self.options.skip_empty || self.options.turn_smooth) && self.in_world());
         pace.hurried.clone_from(&lock(&self.hurried));
-        if self.options.skip_empty && !pace.hurried.is_empty() {
+        pace.smooth = self.options.turn_smooth && pace.new_budget.is_some();
+        if (self.options.skip_empty || pace.smooth) && !pace.hurried.is_empty() {
             // A waiter for a cache hit also waits for its producer, possibly on another handle.
             let mut wanted = HashSet::default();
             for j in jobs.iter().rev() {
@@ -1146,13 +1165,25 @@ impl Card {
         let mut pending = lock(&self.pending);
         let jobs = &mut pending.jobs;
         // (Mostly there is no such thing.)
-        if jobs.len() < 2 || jobs.iter().filter(|j| j.kept.is_some()).map(Job::bytes).sum::<u64>() < AHEAD {
+        if jobs.len() < 2 {
             return Vec::new();
         }
         self.look(pace, jobs);
+        // next() sends waited-for handles on their own. Don't scan a paced backlog twice.
+        if pace.smooth && (pace.mip_due || pace.new_full() || !pace.hurried.is_empty()) {
+            return Vec::new();
+        }
+        let (mut finer, mut total) = (0, 0);
+        if !jobs.iter().filter(|j| j.kept.is_some()).any(|j| {
+            finer += 1;
+            total += j.bytes();
+            total >= AHEAD || (pace.smooth && finer >= UPLOADS_PER_LIST)
+        }) {
+            return Vec::new();
+        }
         let (mut waiting, mut unfilled) = (HashSet::default(), HashSet::default());
         let mut new_picked = 0;
-        let (mut bytes, mut before, mut gains) = (0, 0, false);
+        let (mut bytes, mut before, mut before_count, mut gains) = (0, 0, 0, false);
         let mut goes = Vec::with_capacity(jobs.len());
         for j in &*jobs {
             if bytes >= AT_ONCE {
@@ -1170,18 +1201,22 @@ impl Card {
                 && !(hit && unfilled.contains(&Arc::as_ptr(&j.into)));
             if go {
                 bytes += j.bytes();
-                gains |= !hit && before >= AHEAD;
+                gains |= !hit && (before >= AHEAD || (pace.smooth && before_count >= UPLOADS_PER_LIST));
                 if j.kept.is_none() && !hit && !hurried {
                     new_picked += 1;
                 }
             } else {
                 before += j.bytes();
+                before_count += usize::from(!hit);
                 waiting.insert(j.handle);
                 if !hit {
                     unfilled.insert(Arc::as_ptr(&j.into));
                 }
             }
             goes.push(go);
+            if pace.smooth && new_picked >= pace.room() {
+                break;
+            }
         }
         if !gains {
             return Vec::new();
@@ -1202,6 +1237,9 @@ impl Card {
             }
         }
         jobs.rotate_right(left);
+        // If this list uses the rest of the frame, the next wake still owes the
+        // older mip changes their turn before another first-view list.
+        pace.mip_due = pace.smooth;
         self.counts.ahead.fetch_add(1, Relaxed);
         list
     }
@@ -1217,9 +1255,22 @@ impl Card {
         self.look(pace, jobs);
         let mut batch = Batch::default();
         let mut deferred = HashSet::default();
+        // As in LarpSandwich Native (MochaMishu, GPL-3.0-or-later), a waiter behind a
+        // burst goes first. Keep its producers and all changes on those handles in order.
+        batch.urgent = pace.smooth && !pace.hurried.is_empty() && jobs.iter().any(|j| pace.hurried.contains(&j.handle));
+        if pace.smooth && pace.new_full() && !batch.urgent && !jobs.iter().any(Job::cache_hit) {
+            return Vec::new();
+        }
+        let stop_after = if pace.smooth && !batch.urgent && !pace.new_full() { pace.room() } else { usize::MAX };
+        let smooth = pace.smooth;
         let pick = |j: &Job| {
+            // Without empty-list skipping a hit calls there() itself. Make it wait
+            // for the producer's list, including when the clock cuts that list short.
+            if smooth && !self.options.skip_empty && !j.cache_hit() {
+                deferred.insert(Arc::as_ptr(&j.into));
+            }
             // A paced upgrade may already be in the store. Do not publish its hit (or later jobs of that handle) ahead of it.
-            if self.options.skip_empty && j.cache_hit() && deferred.contains(&Arc::as_ptr(&j.into)) {
+            if (self.options.skip_empty || smooth) && j.cache_hit() && deferred.contains(&Arc::as_ptr(&j.into)) {
                 batch.waiting.insert(j.handle);
                 return false;
             }
@@ -1233,7 +1284,7 @@ impl Card {
             // Rotate the jobs left for later in place, preserving their order and the queue's allocation.
             let mut pick = pick;
             let mut go = Vec::new();
-            let (mut bytes, mut waiting) = (0, 0);
+            let (mut bytes, mut waiting, mut uploads) = (0, 0, 0);
             for _ in 0..jobs.len() {
                 if self.options.opt2 && bytes >= AT_ONCE {
                     // The list is full: nothing behind goes. Those left for later get their place in front of it again.
@@ -1246,7 +1297,12 @@ impl Card {
                 };
                 if pick(&j) {
                     bytes += j.bytes();
+                    uploads += usize::from(!j.cache_hit());
                     go.push(j);
+                    if uploads == stop_after {
+                        jobs.rotate_right(waiting);
+                        break;
+                    }
                 } else {
                     waiting += 1;
                     jobs.push_back(j);
@@ -1272,7 +1328,7 @@ impl Card {
     /// One nonblocking look for small jobs that arrived while recording upgrades. Never extend a first view or a
     /// hurried list. Take only a prefix, through at most the first new view, without starting another frame's budget.
     fn top_up(&self, pace: &mut Pace, jobs: &mut Vec<Job>) {
-        if !pace.hurried.is_empty() || jobs.iter().any(|j| j.kept.is_none()) {
+        if !pace.hurried.is_empty() || (pace.smooth && pace.new_full()) || jobs.iter().any(|j| j.kept.is_none()) {
             return;
         }
         let Ok(mut pending) = self.pending.try_lock() else { return };
@@ -1285,7 +1341,8 @@ impl Card {
         }
         let mut room = AT_ONCE.saturating_sub(jobs.iter().map(Job::bytes).sum()).min(1 << 20);
         let was = jobs.len();
-        while room > 0 && jobs.len() - was < 8 {
+        let extra = if pace.smooth { pace.room().min(8) } else { 8 };
+        while room > 0 && jobs.len() - was < extra && !(pace.smooth && jobs.len() >= UPLOADS_PER_LIST) {
             let fits = |next: &mut Job| {
                 let bytes = next.bytes();
                 bytes <= room && !(pace.new_full() && next.kept.is_none() && !next.cache_hit())
@@ -1449,16 +1506,30 @@ struct Flight {
 type Recorded = (ID3D12CommandAllocator, ID3D12GraphicsCommandList7);
 
 /// Records the copies of some jobs; `held`: what lists that name it need to live.
-fn fill(card: &Card, pace: &mut Pace, list: &ID3D12GraphicsCommandList7, jobs: &[Job], held: &mut Vec<Arc<Made>>) -> bool {
+/// Whole jobs only, from `from` on. A single allocation or copy sequence can overrun the clock, but with [`Pace::smooth`] no further background upload
+/// starts in that frame: those left go back in front of the queue.
+fn fill(card: &Card, pace: &mut Pace, list: &ID3D12GraphicsCommandList7, jobs: &mut Vec<Job>, from: usize, held: &mut Vec<Arc<Made>>) -> bool {
     let c = &card.counts;
     let mut copied = false;
-    held.reserve(jobs.len());
-    for job in jobs {
+    held.reserve(jobs.len() - from);
+    let started = pace.smooth.then(Instant::now);
+    let (mut through, mut made) = (jobs.len(), 0);
+    for (i, job) in jobs.iter().enumerate().skip(from) {
         // A hit in a mixed list has no GPU references to hold. Leave unallocated destinations on the normal path.
         if card.options.skip_empty && job.cache_hit() && job.into.allocated().is_some() {
             continue;
         }
-        let began = (pace.new_budget.is_some() && job.kept.is_none() && !job.cache_hit() && job.into.allocated().is_none()).then(Instant::now);
+        if let Some(started) = started && !job.cache_hit() {
+            if !pace.hurried.contains(&job.handle) && (card.frames.load(Relaxed) != pace.frame || (made > 0 && pace.full_after(started.elapsed(), made))) {
+                through = i;
+                break;
+            }
+            made += 1;
+            if job.kept.is_some() {
+                pace.mip_due = false;
+            }
+        }
+        let began = (started.is_none() && pace.new_budget.is_some() && job.kept.is_none() && !job.cache_hit() && job.into.allocated().is_none()).then(Instant::now);
         let into = job.into.there();
         if let Some(start) = began {
             pace.record_new(start.elapsed(), 1);
@@ -1500,6 +1571,21 @@ fn fill(card: &Card, pace: &mut Pace, list: &ID3D12GraphicsCommandList7, jobs: &
         }
         held.push(into);
     }
+    if let Some(started) = started && made > 0 {
+        pace.record_new(started.elapsed(), made);
+    }
+    if through < jobs.len() {
+        // Selection already charged the mip bytes. Put the unrecorded suffix ahead of
+        // later arrivals before publishing (or failing) the prefix. No handle or cache
+        // hit in that suffix could have passed a dependency during selection.
+        let mut pending = lock(&card.pending);
+        for job in jobs.drain(through..).rev() {
+            if job.kept.is_some() {
+                pace.spent = pace.spent.saturating_sub(job.bytes());
+            }
+            pending.jobs.push_front(job);
+        }
+    }
     copied
 }
 
@@ -1521,6 +1607,10 @@ struct Pace {
     new_budget: Option<Duration>,
     new_made: usize,
     new_spent: Duration,
+    /// All uploads share the limits, and their time counts through the recording of the copies ([`Options::turn_smooth`]).
+    smooth: bool,
+    /// Finer levels have the next turn, across frames too.
+    mip_due: bool,
     frame: u64,
     since: Option<Instant>,
     spent: u64,
@@ -1530,7 +1620,17 @@ struct Pace {
 
 impl Pace {
     fn new_full(&self) -> bool {
-        self.new_budget.is_some_and(|limit| self.new_made > 0 && self.new_spent >= limit)
+        self.full_after(Duration::ZERO, 0)
+    }
+
+    fn full_after(&self, elapsed: Duration, count: usize) -> bool {
+        let made = self.new_made + count;
+        (self.smooth && made >= UPLOADS_A_FRAME) || self.new_budget.is_some_and(|limit| made > 0 && self.new_spent + elapsed >= limit)
+    }
+
+    /// Number of ordinary uploads still admissible on one list in a paced frame.
+    fn room(&self) -> usize {
+        if self.smooth { UPLOADS_A_FRAME.saturating_sub(self.new_made).min(UPLOADS_PER_LIST) } else { UPLOADS_PER_LIST }
     }
 
     fn record_new(&mut self, elapsed: Duration, count: usize) {
@@ -1558,6 +1658,7 @@ impl Pace {
 struct Batch {
     new_picked: usize,
     bytes: u64,
+    urgent: bool,
     waiting: HashSet<u64>,
 }
 
@@ -1579,17 +1680,18 @@ impl Batch {
             self.waiting.insert(handle);
             return false;
         }
-        if !finer
-            && !hit
-            && !hurried
-            && (pace.new_full() || (pace.new_budget.is_some() && self.new_picked >= UPLOADS_PER_LIST))
-        {
+        if self.urgent && !hurried {
+            return false;
+        }
+        let paced = (!finer || pace.smooth) && !hit && !hurried;
+        if paced && (pace.new_full() || (pace.new_budget.is_some() && self.new_picked >= pace.room())) {
             self.waiting.insert(handle);
             return false;
         }
         if finer {
             pace.spent += bytes;
-        } else if !hit && !hurried {
+        }
+        if paced {
             self.new_picked += 1;
         }
         self.bytes += bytes;
@@ -1712,11 +1814,13 @@ impl Worker {
             Ok(None)
         } else {
             self.record(card, |list, pace| {
-                copied = fill(card, pace, list, &jobs, &mut held);
                 let first = jobs.len();
-                if card.options.batch && copied {
+                copied = fill(card, pace, list, &mut jobs, 0, &mut held);
+                if card.options.batch && copied && jobs.len() == first {
                     card.top_up(pace, &mut jobs);
-                    fill(card, pace, list, &jobs[first..], &mut held);
+                    if jobs.len() > first {
+                        fill(card, pace, list, &mut jobs, first, &mut held);
+                    }
                 }
                 copied
             })
@@ -1911,6 +2015,34 @@ impl Worker {
         unsafe { WaitForMultipleObjects(&[card.woken[0].0, card.woken[1].0], false, nap.as_millis() as u32) };
     }
 }
+
+/// The upload failure fixtures use a software device, independent of the default adapter's texture-cast support.
+#[cfg(test)]
+pub(super) fn upload_test_gpu() -> Option<super::testgpu::Gpu> {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_1;
+    use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
+
+    // SAFETY: plain device and queue creation on WARP, for small synthetic textures only.
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        let adapter: IDXGIAdapter1 = factory.EnumWarpAdapter().ok()?;
+        let description = adapter.GetDesc1().ok()?;
+        assert_ne!(description.Flags & windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32, 0);
+        println!("synthetic upload test adapter: WARP (vendor {:04x})", description.VendorId);
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_1, &mut device).ok()?;
+        let device = device?;
+        let queue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            ..Default::default()
+        }).ok()?;
+        Some(super::testgpu::Gpu { device, queue })
+    }
+}
+
+#[cfg(test)]
+#[path = "files_turn_tests.rs"]
+mod turn_tests;
 
 #[cfg(test)]
 mod tests {

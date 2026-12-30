@@ -146,6 +146,15 @@ fn held_by(value: &str) -> Holder {
 
 /// Streamline must keep Reflex on for DLSS-G. If the driver won't separately turn its own hold off, leave the ticks to it for this session.
 static FG_REFUSED: AtomicBool = AtomicBool::new(false);
+/// Held ticks have left the title at half its own 30 frames a second with DLSS 2x: for the rest of the session the driver paces them.
+static HALVED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn halved() {
+    let dlss = super::generate::asked().1 == super::generate::Generator::Dlss && super::streamline::active();
+    if dlss && holder() == Holder::Auto && !HALVED.swap(true, Relaxed) {
+        tracing::warn!("Reflex: held ticks left DLSS 2x at half the title's frame rate, leaving 2x pacing to the driver");
+    }
+}
 
 fn fg_fix() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -283,7 +292,7 @@ fn meant() -> (u8, u32) {
     let least = least(mode != OFF, each, dlss);
     let streamline = super::streamline::active();
     let policy = holder();
-    let paced = streamline && dlss && driver_paces(each, fg_fix(), FG_REFUSED.load(Relaxed), super::generate::unlocked);
+    let paced = streamline && dlss && driver_paces(each, fg_fix(), FG_REFUSED.load(Relaxed) || HALVED.load(Relaxed), super::generate::unlocked);
     // Streamline does not report refresh headroom for generated pictures. Don't infer it from the last ordinary frame.
     let refresh = if each == 0 {
         super::refresh::holds()

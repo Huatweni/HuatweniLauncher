@@ -15,7 +15,7 @@
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -170,6 +170,21 @@ fn now_us() -> u64 {
     START.elapsed().as_micros() as u64
 }
 
+/// When somebody last read the pad from this shim ([`now_us`] and one; 0: never).
+static PAD_READ_AT: AtomicU64 = AtomicU64::new(0);
+/// A mod that polls on a thread of its own reads it at least this often (microseconds).
+const PAD_READ_RECENTLY: u64 = 250_000;
+
+/// Whether an external hook reads our pad. What it answers is then made of the
+/// player's controller, and what is missing from it the mod took on purpose.
+pub(crate) fn pad_is_chained() -> bool {
+    chained(PAD_READ_AT.load(Relaxed), now_us())
+}
+
+fn chained(read_at: u64, now: u64) -> bool {
+    read_at != 0 && (now + 1).saturating_sub(read_at) <= PAD_READ_RECENTLY
+}
+
 static SHIM: LazyLock<Shim> = LazyLock::new(|| {
     let ts = now_us();
     Shim {
@@ -270,6 +285,21 @@ pub(crate) fn is_external_hook_fn(slot_fn: usize) -> bool {
 /// other than [`game_input_create`] (for example by `jf-pc-native-controls`).
 pub fn external_gameinput_hooked() -> bool {
     crate::engine::game_input_slot_fn().is_some_and(is_external_hook_fn)
+}
+
+/// Whether a mod replaced methods in this shim's own tables instead of the title's import: the factory stays ours, but what is read
+/// through the interfaces goes through the mod.
+pub(crate) fn shim_wrapped() -> bool {
+    replaced(&INPUT_VTABLE, 0x20, current_reading as *const ())
+        || replaced(&READING_VTABLE, 0x70, reading_key_count as *const ())
+        || replaced(&READING_VTABLE, 0x78, reading_key_state as *const ())
+        || replaced(&READING_VTABLE, 0xb0, reading_gamepad_state as *const ())
+}
+
+fn replaced<const N: usize>(table: &'static Table<N>, offset: usize, ours: *const ()) -> bool {
+    // SAFETY: an aligned entry of a static table. Volatile, because a mod writes to it behind the compiler's back (after making its page
+    // writable), so the value the table was built with must not be assumed.
+    unsafe { std::ptr::read_volatile(&raw const table.0[offset / size_of::<usize>()]) != ours }
 }
 
 /// Ordinal `#1` export for `gameinput.dll` in Native mode.
@@ -644,6 +674,7 @@ extern "system" fn reading_gamepad_state(this: *const Reading, out: *mut GameInp
     }
     match reading_ref(this).map(|r| &r.value) {
         Some(ReadingValue::Pad(state)) => {
+            PAD_READ_AT.store(now_us() + 1, Relaxed);
             // SAFETY: checked non-null.
             unsafe { out.write(*state) };
             true
@@ -800,6 +831,173 @@ mod tests {
         crate::frame::nothing();
         assert_eq!(crate::engine::external_readings(), Some((Some(Keys::default()), Some(PadState::REST))));
         assert_eq!(CREATIONS.load(Relaxed), 1);
+    }
+
+    /// A mod with a pad of its own, made of keys, as `GameInputCreate`'s replacement. `CHAINS`: it reads our pad too and keeps B for itself.
+    mod its_own {
+        use super::*;
+        pub(super) static CHAINS: AtomicBool = AtomicBool::new(false);
+        pub(super) static BUTTONS: AtomicU32 = AtomicU32::new(0);
+
+        extern "system" fn current(_: *const Object, kind: u32, _: *const Device, out: *mut *const c_void) -> HRESULT {
+            if kind & GAMEPAD_KIND == 0 {
+                return READING_NOT_FOUND;
+            }
+            let mut buttons = BUTTONS.load(Relaxed);
+            if CHAINS.load(Relaxed) {
+                let mut ours: *const c_void = std::ptr::null();
+                assert_eq!(current_reading(&SHIM.object, GAMEPAD_KIND, std::ptr::null(), &mut ours), S_OK);
+                let mut state = GameInputGamepadState::default();
+                assert!(reading_gamepad_state(ours.cast(), &mut state));
+                reading_release(ours.cast());
+                buttons |= state.buttons & !crate::pad::B;
+            }
+            let reading = Reading {
+                vtable: &TABLE,
+                refs: AtomicU32::new(1),
+                device: &SHIM.devices[PAD],
+                sequence: 1,
+                timestamp: 1,
+                value: ReadingValue::Pad(GameInputGamepadState { buttons, ..Default::default() }),
+            };
+            // SAFETY: the caller's place for one pointer.
+            unsafe { out.write(Box::into_raw(Box::new(reading)).cast()) };
+            S_OK
+        }
+
+        extern "system" fn state(this: *const Reading, out: *mut GameInputGamepadState) -> bool {
+            let Some(ReadingValue::Pad(state)) = reading_ref(this).map(|r| &r.value) else { return false };
+            // SAFETY: the caller's place for the state.
+            unsafe { out.write(*state) };
+            true
+        }
+
+        static TABLE: Table<25> = {
+            let mut table = [reading_nothing as *const (); 25];
+            table[0x10 / 8] = reading_release as *const ();
+            table[0xb0 / 8] = state as *const ();
+            Table(table)
+        };
+        static INPUT: Table<22> = {
+            let mut table = [no_interface as *const (); 22];
+            table[0x10 / 8] = add_ref as *const ();
+            table[0x20 / 8] = current as *const ();
+            Table(table)
+        };
+        static OBJECT: Object = Object { vtable: &INPUT };
+
+        pub(super) unsafe extern "system" fn create(out: *mut *const Object) -> HRESULT {
+            // SAFETY: the caller's place for one pointer.
+            unsafe { out.write(&OBJECT) };
+            S_OK
+        }
+    }
+
+    #[test]
+    fn a_mods_own_pad_does_not_take_the_players_controller_away() {
+        use crate::pad::{B, X};
+        use std::sync::atomic::AtomicUsize;
+
+        if !crate::alone(concat!(module_path!(), "::a_mods_own_pad_does_not_take_the_players_controller_away"), &[]) {
+            return;
+        }
+        static SLOT: AtomicUsize = AtomicUsize::new(0);
+        // SAFETY: this isolated process owns an aligned, permanent stand-in IAT entry.
+        unsafe { crate::bind_gameinput(SLOT.as_ptr()) }.unwrap();
+        SLOT.store(its_own::create as *const () as usize, Relaxed);
+        let host = PadState { buttons: A | B, right_trigger: 1.0, left_x: -0.75, ..PadState::REST };
+
+        // It never looks at ours: a pad at rest leaves the controller as it is, and its own presses are added.
+        assert_eq!(crate::frame::through_mod(host, Keys::default()), (None, Some(host)));
+        its_own::BUTTONS.store(X, Relaxed);
+        assert_eq!(crate::frame::through_mod(host, Keys::default()), (None, Some(PadState { buttons: A | B | X, ..host })));
+        assert_eq!(crate::frame::through_mod(PadState::REST, Keys::default()).1, Some(PadState { buttons: X, ..PadState::REST }));
+
+        // It makes its pad of ours: what it leaves out stays out.
+        its_own::CHAINS.store(true, Relaxed);
+        assert_eq!(crate::frame::through_mod(host, Keys::default()).1, Some(PadState { buttons: A | X, ..PadState::REST }));
+    }
+
+    /// A mod that replaces methods in the shim's own tables and calls the ones it found there.
+    mod in_place {
+        use super::*;
+        use std::sync::atomic::AtomicUsize;
+        use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+
+        pub(super) static CHANGES: AtomicBool = AtomicBool::new(false);
+        pub(super) static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        pub(super) extern "system" fn current(this: *const Object, kind: u32, device: *const Device, out: *mut *const c_void) -> HRESULT {
+            CALLS.fetch_add(1, Relaxed);
+            current_reading(this, kind, device, out)
+        }
+
+        pub(super) extern "system" fn state(this: *const Reading, out: *mut GameInputGamepadState) -> bool {
+            let read = reading_gamepad_state(this, out);
+            if read && CHANGES.load(Relaxed) {
+                // SAFETY: just written by the original.
+                unsafe {
+                    (*out).buttons = crate::pad::X;
+                    (*out).left_x = 0.0;
+                }
+            }
+            read
+        }
+
+        /// Replaces one entry of a table of the shim's.
+        pub(super) fn patch<const N: usize>(table: &'static Table<N>, offset: usize, with: *const ()) {
+            let slot = (&raw const table.0[offset / size_of::<usize>()]).cast_mut();
+            let mut old = 0;
+            // SAFETY: an entry of a static table, in a process of this test's own.
+            unsafe {
+                assert_ne!(VirtualProtect(slot.cast(), size_of::<usize>(), PAGE_READWRITE, &mut old), 0);
+                std::ptr::write_volatile(slot, with);
+                assert_ne!(VirtualProtect(slot.cast(), size_of::<usize>(), old, &mut old), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn tables_nobody_touched_are_not_wrapped() {
+        assert!(!shim_wrapped());
+    }
+
+    #[test]
+    fn a_wrapper_in_the_shims_own_tables_is_read_through() {
+        if !crate::alone(concat!(module_path!(), "::a_wrapper_in_the_shims_own_tables_is_read_through"), &[]) {
+            return;
+        }
+        static SLOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        // SAFETY: this isolated process owns an aligned, permanent stand-in IAT entry.
+        unsafe { crate::bind_gameinput(SLOT.as_ptr()) }.unwrap();
+        assert!(!shim_wrapped());
+        assert_eq!(crate::engine::external_readings(), None);
+        // Such a mod asks for the interface first.
+        let mut object: *const Object = std::ptr::null();
+        // SAFETY: room for one interface pointer.
+        assert_eq!(unsafe { game_input_create(&mut object) }, S_OK);
+
+        // The reading's table alone counts too.
+        in_place::patch(&READING_VTABLE, 0xb0, in_place::state as *const ());
+        assert!(shim_wrapped());
+        in_place::patch(&INPUT_VTABLE, 0x20, in_place::current as *const ());
+        assert!(shim_wrapped() && !external_gameinput_hooked());
+
+        let pad = PadState { buttons: A, left_x: -0.5, ..PadState::REST };
+        let keys: Keys = [b'W'].into_iter().collect();
+        assert_eq!(crate::frame::through_wrapper(pad, keys), (Some(keys), Some(pad)));
+        in_place::CHANGES.store(true, Relaxed);
+        let changed = PadState { buttons: crate::pad::X, ..PadState::REST };
+        assert_eq!(crate::frame::through_wrapper(pad, keys), (Some(keys), Some(changed)));
+        assert_eq!(in_place::CALLS.load(Relaxed), 4, "once for the keys and once for the pad of each frame");
+    }
+
+    #[test]
+    fn a_pad_counts_as_chained_only_while_it_is_read() {
+        assert!(!chained(0, 0) && !chained(0, 100), "never read");
+        assert!(chained(1, 0) && chained(11, 10 + PAD_READ_RECENTLY));
+        assert!(!chained(11, 11 + PAD_READ_RECENTLY), "read once at the start, and not since");
+        assert!(chained(20, 10), "read by another thread just now");
     }
 
     #[test]

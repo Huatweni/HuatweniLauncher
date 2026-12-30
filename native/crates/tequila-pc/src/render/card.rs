@@ -19,6 +19,11 @@ use crate::d3d::err;
 use cvv::probe::{cards, check, in_turn, listed, name_of, named};
 pub(super) use cvv::probe::{ADAPTER_LUID, luid};
 
+#[path = "governor.rs"]
+pub(super) mod governor;
+#[path = "residency.rs"]
+mod residency;
+
 // Darner 667a533 and f45d664 (GPL-3.0-or-later).
 /// AMD's cards by their kind: what their driver is spared goes by that ([`radeon`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +175,9 @@ pub(super) fn look() {
     static CACHE: OnceLock<bool> = OnceLock::new();
     let cache = *CACHE.get_or_init(|| super::dlss_inputs::says("LARP_PC_CARD_POLL_CACHE"));
     // Apply changes to the player's limit and run the pressure and RR policies every frame, even on a cache hit.
-    let memory = LOOK_CACHE.poll(Instant::now(), cache, || memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)).map(limited);
+    let now = Instant::now();
+    let memory = LOOK_CACHE.poll(now, cache, || memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)).map(limited);
+    governor::frame(now, memory);
     let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|until| Instant::now() < until);
     let short = refused || memory.is_some_and(|[used, room]| room.saturating_sub(used) < SHORT);
     static RAISE: OnceLock<bool> = OnceLock::new();
@@ -223,7 +230,7 @@ const KEPT: Duration = Duration::from_secs(5);
 /// Whether memory nothing has been in since then goes back to the card. (By the clock and not by frames alone: those are longest when there is not
 /// enough memory.)
 pub(super) fn is_done_with(since: Instant) -> bool {
-    short() || TRIM_EARLY.load(Relaxed) || since.elapsed() >= KEPT
+    short() || TRIM_EARLY.load(Relaxed) || governor::urgent() || since.elapsed() >= KEPT
 }
 
 /// This memory of the card's is to stay there when there is not enough for everybody. Windows puts away what counts least, and what it put away lies
@@ -249,8 +256,34 @@ pub(super) fn groups() -> Option<[[u64; 2]; 2]> {
     Some([of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?, of(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)?])
 }
 
+/// Whether the card shares the processor's own memory (`UMA`, or DXGI exposes no separate non-local segment).
+/// BIOS-carveout APUs report a non-zero dedicated carveout alongside `non_local_room == 0`.
+fn shares_memory(uma: bool, groups: Option<[[u64; 2]; 2]>) -> bool {
+    uma || groups.is_some_and(|[_, [non_local_room, _]]| non_local_room == 0)
+}
+
+pub(super) fn is_uma() -> bool {
+    let uma = get().is_some_and(|card| {
+        let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        // SAFETY: a plain query for node 0 into a structure of the size given.
+        unsafe {
+            card.device.CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE1,
+                (&raw mut arch).cast(),
+                size_of_val(&arch) as u32,
+            )
+        }
+        .is_ok()
+            && arch.UMA.as_bool()
+    });
+    shares_memory(uma, groups())
+}
+
 /// The same in a few words, for the log.
 pub(super) fn memory_line([used, room, beside]: [u64; 3]) -> String {
+    if let Some(line) = governor::line() {
+        return format!("{} of {} MiB on the card, {} beside it (DXGI); {line}", used >> 20, room >> 20, beside >> 20);
+    }
     format!("{} of {} MiB on the card, {} beside it", used >> 20, room >> 20, beside >> 20)
 }
 

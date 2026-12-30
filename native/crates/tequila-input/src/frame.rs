@@ -122,6 +122,25 @@ struct Given {
 }
 
 impl Given {
+
+    /// Takes what a wrapper in the shim's own tables made of `published` (this frame's pad and keys together) and of the keyboard.
+    /// What it left as it was stays where it came from, so the keys' pad keeps counting as typed.
+    fn take_wrapped(&mut self, published: PadState, (keyboard, pad): (Option<Keys>, Option<PadState>)) {
+        // (The shim neither shows a mod our own buttons nor takes them from one.)
+        let ours = published.buttons & crate::pad::OURS;
+        if let Some(pad) = pad
+            && pad != (PadState { buttons: published.buttons & !crate::pad::OURS, ..published })
+        {
+            self.pad = PadState { buttons: pad.buttons | ours, ..pad };
+            self.typed = PadState::REST;
+        }
+        if let Some(keyboard) = keyboard
+            && keyboard != self.keyboard
+        {
+            self.keyboard = keyboard.without(keys::MOUSE);
+        }
+    }
+
     fn confirms(&self) -> u8 {
         let bit = |on, bit| if on { bit } else { 0 };
         bit(self.pad.buttons & A != 0, PAD_A) | bit(self.typed.buttons & A != 0, TYPED_A) | bit(self.keyboard.has(ENTER), RAW_ENTER)
@@ -450,7 +469,7 @@ pub(crate) fn next() -> Keys {
     let (raw, held) = keys::frame_with_raw(passed, if reader.every_press { keys::ALL } else { keys::LAST });
     let refused = mnk::refused();
     if !refused {
-        menumouse::on_keys(held, std::mem::replace(&mut reader.held, held), crate::mouselook::ui_mode);
+        menumouse::on_keys(held, std::mem::replace(&mut reader.held, held), crate::mouselook::ui_mode, crate::mnk::only_button);
     }
     mnk::update_pad_cursor(all.pressed(), !down.is_empty());
     mnk::update_external_cursor_lock(window);
@@ -467,16 +486,20 @@ pub(crate) fn next() -> Keys {
     // the same confirmation filter as the built-in devices, only once a frame.
     let hooked = games && crate::gameinput_shim::external_gameinput_hooked();
     if hooked {
-        crate::gameinput_shim::publish(pad, raw_keyboard);
-        if let Some((keyboard, controller)) = crate::engine::external_readings() {
-            if let Some(keys) = keyboard {
-                given.keyboard = keys.without(keys::MOUSE);
-            }
-            if let Some(controller) = controller {
-                given.pad = controller;
-                given.typed = PadState::REST;
-            }
+        let (keyboard, controller) = through_mod(pad, raw_keyboard);
+        if let Some(keys) = keyboard {
+            given.keyboard = keys.without(keys::MOUSE);
         }
+        if let Some(controller) = controller {
+            given.pad = controller;
+            given.typed = PadState::REST;
+        }
+    }
+    // A mod that wraps the shim's methods in place changes what is read back from it, or leaves it as it is.
+    let wrapped = games && !hooked && crate::gameinput_shim::shim_wrapped();
+    if wrapped {
+        let published = with_keys(pad, &given.typed);
+        given.take_wrapped(published, through_wrapper(published, raw_keyboard));
     }
     let in_menu = || crate::mouselook::ui_mode() == menumouse::UiMode::Menu;
     let look = reader.look(&mut given, (all, down), games, menumouse::cursor_norm(), in_menu, crate::first_look);
@@ -485,16 +508,32 @@ pub(crate) fn next() -> Keys {
         THE_GAMES.store(false, Relaxed);
     }
     let Given { pad, typed, keyboard } = given;
-    if !hooked || look != Look::Games {
+    if !(hooked || wrapped) || look != Look::Games {
         crate::gameinput_shim::publish(pad, keyboard);
     }
     if !refused && !pad.pressed() && (!keyboard.is_empty() || typed.pressed()) {
         note_input(LastInput::KeyboardMouse);
     }
+    crate::native_actions::keyboard_bumper(typed.buttons, pad.buttons);
     lock(&SHOWN).next(with_keys(pad, &typed));
     drop(guard);
     asked.into_iter().for_each(crate::ask);
     keyboard
+}
+
+/// The keys and the pad that an external GameInput hook makes of this frame's; `None` where it has nothing to say. A mod that never reads our pad has
+/// one of its own beside the player's controller, which goes on playing then.
+pub(crate) fn through_mod(pad: PadState, keyboard: Keys) -> (Option<Keys>, Option<PadState>) {
+    crate::gameinput_shim::publish(pad, keyboard);
+    let (keys, its) = crate::engine::external_readings().unwrap_or_default();
+    let chained = crate::gameinput_shim::pad_is_chained();
+    (keys, its.map(|its| if chained { its } else { crate::pad::merged(&[Some(pad), Some(its)]) }))
+}
+
+/// What a wrapper in the shim's own tables makes of `pad` and `keyboard`; `None` where it gives no reading.
+pub(crate) fn through_wrapper(pad: PadState, keyboard: Keys) -> (Option<Keys>, Option<PadState>) {
+    crate::gameinput_shim::publish(pad, keyboard);
+    crate::engine::external_readings().unwrap_or_default()
 }
 
 /// The frame could not be read: nothing is pressed in it.
@@ -513,6 +552,51 @@ pub(crate) fn show(pad: PadState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn typed_frame() -> (Given, PadState) {
+        let pad = PadState { buttons: A | crate::pad::CREATE, right_x: 0.5, ..PadState::REST };
+        let typed = PadState { buttons: B, left_y: 1.0, ..PadState::REST };
+        let given = Given { pad, typed, keyboard: [b'W'].into_iter().collect() };
+        (given, with_keys(pad, &typed))
+    }
+
+    /// What the shim answers when nothing changes it.
+    fn read_back(published: PadState) -> PadState {
+        PadState { buttons: published.buttons & !crate::pad::OURS, ..published }
+    }
+
+    #[test]
+    fn a_wrapper_that_changes_nothing_leaves_the_keys_pad_typed() {
+        let (mut given, published) = typed_frame();
+        let before = given;
+        given.take_wrapped(published, (Some(before.keyboard), Some(read_back(published))));
+        assert_eq!(given, before);
+        given.take_wrapped(published, (None, None));
+        assert_eq!(given, before);
+    }
+
+    #[test]
+    fn what_a_wrapper_changes_is_taken_and_our_buttons_stay() {
+        let (mut given, published) = typed_frame();
+        let its = PadState { buttons: X, ..PadState::REST };
+        let keyboard: Keys = [b'E'].into_iter().collect();
+        given.take_wrapped(published, (Some(keyboard), Some(its)));
+        assert_eq!(given, Given { pad: PadState { buttons: X | crate::pad::CREATE, ..its }, typed: PadState::REST, keyboard });
+    }
+
+    #[test]
+    fn a_wrappers_pad_and_keys_are_taken_each_on_their_own() {
+        let (mut given, published) = typed_frame();
+        let before = given;
+        given.take_wrapped(published, (Some(Keys::default()), Some(read_back(published))));
+        assert_eq!(given, Given { keyboard: Keys::default(), ..before });
+
+        let (mut given, published) = typed_frame();
+        given.take_wrapped(published, (Some(before.keyboard), Some(PadState::REST)));
+        let pad = PadState { buttons: crate::pad::CREATE, ..PadState::REST };
+        assert_eq!(given, Given { pad, typed: PadState::REST, keyboard: before.keyboard });
+    }
+
     use crate::pad::{B, X};
     use crate::playstation::Mode;
 

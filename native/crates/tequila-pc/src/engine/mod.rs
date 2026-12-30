@@ -20,14 +20,17 @@ pub mod crowds;
 mod csm_tuning;
 pub mod cutscene_bars;
 pub mod draw_distance;
+mod early;
 pub mod effects;
 mod empty_buffer;
+mod fade_in;
 mod far_objects;
 pub(crate) mod finer;
 mod first_move;
 pub mod first_person;
 mod first_range;
 mod futex;
+mod gradient;
 mod guards;
 mod hair;
 mod hotspots;
@@ -63,6 +66,7 @@ mod record_room;
 mod repairguard;
 mod requests;
 pub mod shapes;
+mod shared_pages;
 mod shared_shader;
 mod small;
 mod spins;
@@ -73,6 +77,7 @@ mod tables;
 mod texture_room;
 mod textures;
 pub mod threads;
+mod title_code;
 mod tree_keys;
 mod tree_fade;
 mod tree_quality;
@@ -191,9 +196,11 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     let hooks = places()?;
     // SAFETY: by contract.
     unsafe {
+        early::install(crate::title::BUILD, base)?;
         threads::activate(base)?;
         audio_cmd_ring::start(crate::title::BUILD, base)?;
         buffer_deadline::install(crate::title::BUILD, base)?;
+        shared_pages::install(crate::title::BUILD, base);
         bvh_pool::install(crate::title::BUILD, base, crate::render::card_memory());
         ray_scene::install(crate::title::BUILD, base);
         far_objects::install(crate::title::BUILD, base);
@@ -239,6 +246,11 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     if !(far && plant_models::install(crate::title::BUILD, base)) && !plants::reaches() {
         // SAFETY: by contract.
         unsafe { tree_quality::install(crate::title::BUILD, base) }?;
+    }
+    // SAFETY: the title is idle. Install after the active tree path has set up its mesh selectors.
+    unsafe {
+        gradient::install(crate::title::BUILD, base)?;
+        fade_in::install(crate::title::BUILD, base)?;
     }
     // (Two ends of the game Darner's players met, kept from happening.)
     record_guard::install(crate::title::BUILD, base);

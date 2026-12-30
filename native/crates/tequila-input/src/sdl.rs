@@ -2,7 +2,7 @@
 //! buttons no Xbox pad has. Looked for in `LARP_SDL_PATH`'s folder, beside the program and in the folder above. Without it the pads come from
 //! [`crate::xinput`], [`crate::generic`] and [`crate::stadia`]. (Darner's `gameinput/sdl.rs`, GPL-3.0-or-later.)
 //!
-//! One thread owns SDL: every [`TICK`] it updates the pads, opens those that came and closes those that went, writes what each reads into a
+//! One thread owns SDL: every [`TICK`] (more seldom while it has no pad: [`pads::period`]) it updates the pads, opens those that came and closes those that went, writes what each reads into a
 //! snapshot, and turns the motors. The game's thread only reads the snapshot. SDL's video part is not started, so it shows no window.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -28,7 +28,7 @@ use crate::playstation;
 use crate::xbox_led::{self, Rgb};
 
 /// `SDL_GamepadType`s of the PlayStation pads whose Back is Create/Share
-/// (PS4, PS5): ours there ([`CREATE`]), the touchpad is Select.
+/// (PS4, PS5): [`CREATE`] there, the touchpad is Select.
 const SDL_GAMEPAD_TYPE_PS4: c_int = 5;
 const SDL_GAMEPAD_TYPE_PS5: c_int = 6;
 
@@ -36,8 +36,9 @@ fn create_back(kind: c_int) -> bool {
     matches!(kind, SDL_GAMEPAD_TYPE_PS4 | SDL_GAMEPAD_TYPE_PS5)
 }
 
-/// The bits of one reading: on PlayStation pads Back (Create) is ours, View
-/// only with `LARP_PS_CREATE_SELECT=1`; the touchpad click also sets its bit.
+/// The bits of one reading: on PlayStation pads Back is Create, which
+/// `crate::create_tap` makes a View when pressed alone, or this at once with
+/// `LARP_PS_CREATE_SELECT=1`; the touchpad click also sets its bit.
 fn pad_bits(buttons: u32, back: bool, touchpad: bool, sony: bool) -> u32 {
     let mut bits = buttons;
     if touchpad {
@@ -56,7 +57,7 @@ fn pad_bits(buttons: u32, back: bool, touchpad: bool, sony: bool) -> u32 {
     bits
 }
 
-/// Whether Create gives the game's View as well (`LARP_PS_CREATE_SELECT=1`).
+/// Whether Create gives the game's View at once (`LARP_PS_CREATE_SELECT=1`).
 fn create_is_select() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("LARP_PS_CREATE_SELECT").is_ok_and(|v| v.trim() == "1"));
     *ON
@@ -66,7 +67,7 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The thread's period: a snapshot is at most this much older than SDL's state.
+/// The thread's period while it has a pad: a snapshot is at most this much older than SDL's state.
 const TICK: Duration = Duration::from_millis(1);
 /// SDL runs a rumble for a duration; the title, as XInput, sets a speed
 /// that holds until the next. A speed is sent for this long and sent again
@@ -178,6 +179,23 @@ type Properties = unsafe extern "C" fn(Gamepad) -> u32;
 type BooleanProperty = unsafe extern "C" fn(u32, *const c_char, bool) -> bool;
 type Export = unsafe extern "system" fn() -> isize;
 
+/// `SDL_GUID`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Guid([u8; 16]);
+
+/// The vendor and product of the device itself, as SDL writes them in its GUID (little-endian, at bytes 4 and 8).
+fn device_ids(guid: Guid) -> (u16, u16) {
+    let word = |at: usize| u16::from_le_bytes([guid.0[at], guid.0[at + 1]]);
+    (word(4), word(8))
+}
+
+/// Steam Input's virtual pad (28DE:11FF). For it `SDL_GetGamepad{Vendor,Product,Type}ForID` answer with the pad behind it (054C for a
+/// DualShock 4), which our own reader cannot open: Steam hides it, or with Steam Link it is not on this PC at all.
+fn steam_virtual((vendor, product): (u16, u16)) -> bool {
+    vendor == 0x28de && product == 0x11ff
+}
+
 /// The SDL functions used, with their signatures from SDL 3.4's headers.
 macro_rules! api {
     ($($field:ident: $name:literal => $ty:ty,)*) => {
@@ -229,6 +247,7 @@ api! {
     get_gamepad_type_for_id: c"SDL_GetGamepadTypeForID" => unsafe extern "C" fn(u32) -> c_int,
     get_gamepad_vendor_for_id: c"SDL_GetGamepadVendorForID" => unsafe extern "C" fn(u32) -> u16,
     get_gamepad_product_for_id: c"SDL_GetGamepadProductForID" => unsafe extern "C" fn(u32) -> u16,
+    get_gamepad_guid_for_id: c"SDL_GetGamepadGUIDForID" => unsafe extern "C" fn(u32) -> Guid,
 }
 
 /// Why a pad SDL lists is left out, if it is: F1 > Controls' STADIA
@@ -236,7 +255,9 @@ api! {
 /// (`LARP_GENERIC_PADS=0`), as where XInput reads the pads
 /// ([`crate::stadia`], [`crate::generic`]). `kind` is SDL's `SDL_GamepadType`:
 /// 2 and 3 the Xbox pads, 4 to 6 the PlayStation ones; any other is an
-/// other controller.
+/// other controller. A PlayStation pad without a vendor can be the one that our own
+/// reader has open (`sony_open`). A paired pad that sleeps is listed by Windows too, but not
+/// open: nobody else reads this one then.
 #[cfg(test)]
 fn left_out(kind: c_int, vendor: u16, product: u16, generic: bool, stadia: bool, playstation: bool) -> Option<&'static str> {
     left_out_with(kind, vendor, product, generic, stadia, playstation, false)
@@ -249,11 +270,11 @@ fn left_out_with(
     generic: bool,
     stadia: bool,
     playstation: bool,
-    sony_hid_present: bool,
+    sony_open: bool,
 ) -> Option<&'static str> {
     if playstation
         && (playstation::Sony::of(vendor, product).is_some()
-            || (vendor == 0 && create_back(kind) && sony_hid_present))
+            || (vendor == 0 && create_back(kind) && sony_open))
     {
         return Some("read by our own PlayStation reader");
     }
@@ -548,6 +569,21 @@ impl Raw {
     }
 }
 
+/// What it goes by which pads are left out. They are decided anew when it changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Decided {
+    /// [`pads::generation`]: F1's OTHER CONTROLLERS and STADIA CONTROLLER.
+    generation: u64,
+    /// Our own reader has a PlayStation pad open.
+    sony_open: bool,
+}
+
+impl Decided {
+    fn now() -> Self {
+        Self { generation: pads::generation(), sony_open: playstation::connected() }
+    }
+}
+
 /// What the thread keeps across ticks.
 struct Thread {
     api: Api,
@@ -556,9 +592,8 @@ struct Thread {
     pads: [Option<Pad>; PADS],
     /// Pads SDL did not open, not tried again while it lists them.
     refused: Vec<u32>,
-    /// The [`pads::generation`] `refused` was decided at: F1's
-    /// OTHER CONTROLLERS and STADIA CONTROLLER decide again when it moves.
-    decided_at: u64,
+    /// What `refused` was decided by.
+    decided: Decided,
     /// SDL refused a rumble (said once).
     rumble_refused: bool,
 }
@@ -576,7 +611,7 @@ pub(crate) fn run() -> String {
         shared: &SHARED,
         pads: [const { None }; PADS],
         refused: Vec::new(),
-        decided_at: pads::generation(),
+        decided: Decided::now(),
         rumble_refused: false,
     };
     // The first frame that asks sees the pads there are.
@@ -584,7 +619,7 @@ pub(crate) fn run() -> String {
     SHARED.active.store(true, Release);
     tracing::info!("pads: read by {what}");
     loop {
-        std::thread::sleep(TICK);
+        std::thread::sleep(pads::period(TICK, thread.pads.iter().any(Option::is_some)));
         thread.tick();
     }
 }
@@ -612,10 +647,10 @@ impl Thread {
         let Some(listed) = self.api.gamepads() else {
             return;
         };
-        let now = pads::generation();
-        let redecide = now != self.decided_at;
+        let now = Decided::now();
+        let redecide = now != self.decided;
         if redecide {
-            self.decided_at = now;
+            self.decided = now;
             self.refused.clear();
         }
         for slot in 0..PADS {
@@ -634,14 +669,16 @@ impl Thread {
                         (self.api.get_gamepad_product_for_id)(id),
                     )
                 };
+                // SAFETY: as above.
+                let device = device_ids(unsafe { (self.api.get_gamepad_guid_for_id)(id) });
                 left_out_with(
                     kind,
                     vendor,
                     product,
                     pads::generic(),
                     pads::stadia(),
-                    native_playstation(),
-                    vendor == 0 && create_back(kind) && (playstation::connected() || playstation::present()),
+                    native_playstation() && !steam_virtual(device),
+                    self.decided.sony_open,
                 )
             } else {
                 None
@@ -677,14 +714,16 @@ impl Thread {
                     (self.api.get_gamepad_product_for_id)(id),
                 )
             };
+            // SAFETY: an id SDL listed.
+            let device = device_ids(unsafe { (self.api.get_gamepad_guid_for_id)(id) });
             if let Some(why) = left_out_with(
                 kind,
                 vendor,
                 product,
                 pads::generic(),
                 pads::stadia(),
-                native_playstation(),
-                vendor == 0 && create_back(kind) && (playstation::connected() || playstation::present()),
+                native_playstation() && !steam_virtual(device),
+                self.decided.sony_open,
             ) {
                 tracing::info!(id, "pads: {vendor:04X}:{product:04X} left out ({why})");
                 self.refused.push(id);
@@ -705,7 +744,7 @@ impl Thread {
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
             tracing::info!(slot, "pads: connected: {name}");
             let sony = create_back(kind);
-            let native_sony = playstation::Sony::of(vendor, product).is_some();
+            let native_sony = !steam_virtual(device) && playstation::Sony::of(vendor, product).is_some();
             let raw = Raw::read(&self.api, gamepad, sony);
             let connection = PadConnection::Sdl { id, steam: steam_pad(vendor, kind) };
             self.pads[slot] = Some(Pad {
@@ -817,6 +856,22 @@ mod tests {
         // The Stadia controller follows its own row, whatever the other.
         assert_eq!(left_out(1, 0x18D1, 0x9400, false, true, false), None);
         assert_eq!(left_out(1, 0x18D1, 0x9400, true, false, false), Some("LARP_HID_PADS=0"));
+    }
+
+    #[test]
+    fn steam_inputs_virtual_pad_is_known_by_its_own_ids() {
+        let guid = |vendor: u16, product: u16| {
+            let mut bytes = [0; 16];
+            bytes[4..6].copy_from_slice(&vendor.to_le_bytes());
+            bytes[8..10].copy_from_slice(&product.to_le_bytes());
+            Guid(bytes)
+        };
+        assert!(steam_virtual(device_ids(guid(0x28de, 0x11ff))));
+        assert!(!steam_virtual(device_ids(guid(0x054c, 0x09cc))));
+        assert!(!steam_virtual(device_ids(guid(0x28de, 0x1205))), "the Steam Deck's own pad");
+        // SDL reports the DualShock 4 behind it, and it stays with SDL all the same.
+        let playstation = !steam_virtual(device_ids(guid(0x28de, 0x11ff)));
+        assert_eq!(left_out(5, 0x054C, 0x09CC, true, true, playstation), None);
     }
 
     #[test]
@@ -943,11 +998,15 @@ mod tests {
         // Official DS4 VID/PID yields when native HID is active, allowed when LARP_DS_SDL=1 (playstation=false).
         assert!(left_out_with(SDL_GAMEPAD_TYPE_PS4, 0x054C, 0x09CC, true, true, true, false).is_some());
         assert!(left_out_with(SDL_GAMEPAD_TYPE_PS4, 0x054C, 0x09CC, true, true, false, true).is_none());
-        // DirectInput-stripped vendor=0 PS4 pad yields when a Sony HID pad is present,
+        // DirectInput-stripped vendor=0 PS4 pad yields when our reader has a Sony pad open,
         // while a third-party PS4 pad with its own VID stays available in SDL.
         assert!(left_out_with(SDL_GAMEPAD_TYPE_PS4, 0, 0, true, true, true, true).is_some());
         assert!(left_out_with(SDL_GAMEPAD_TYPE_PS4, 0, 0, true, true, true, false).is_none());
         assert!(left_out_with(SDL_GAMEPAD_TYPE_PS4, 0x1532, 0x1007, true, true, true, true).is_none());
+        // Whether one is open can change while the program runs, and then it is decided again.
+        let asleep = Decided { generation: 3, sony_open: false };
+        assert_ne!(asleep, Decided { sony_open: true, ..asleep });
+        assert_ne!(asleep, Decided { generation: 4, ..asleep });
     }
 
 }

@@ -372,18 +372,45 @@ fn leave(feature: Option<Feature>) {
 /// The context lock excludes new recordings with a feature once leave takes it.
 pub(super) fn sweep(through: impl Fn(Instant) -> bool) {
     let Some(ngx) = NGX.get() else { return };
-    if held(&LEFT).is_empty() {
-        return;
-    }
-    let Ok(_one) = ONE.try_lock() else { return };
-    let done: Vec<_> = held(&LEFT).extract_if(.., |(since, ..)| through(*since)).collect();
-    for (_, handle, params) in done {
+    sweep_features(ngx, through);
+}
+
+fn sweep_features(ngx: &Ngx, through: impl Fn(Instant) -> bool) {
+    release_ready(&LEFT, &ONE, through, |handle, params| {
         // SAFETY: made by the library for us, with all referencing lists complete.
         unsafe {
             (ngx.release)(handle as *mut c_void);
             (ngx.destroy)(params as *mut Params);
         }
+    });
+}
+
+fn release_ready(left: &Mutex<Vec<(Instant, usize, usize)>>, one: &Mutex<()>, through: impl Fn(Instant) -> bool, mut release: impl FnMut(usize, usize)) {
+    if held_here(left).is_empty() {
+        return;
     }
+    let Ok(_one) = one.try_lock() else { return };
+    let done: Vec<_> = held_here(left).extract_if(.., |(since, ..)| through(*since)).collect();
+    for (_, handle, params) in done {
+        release(handle, params);
+    }
+}
+
+/// The engine rebuilds the targets and starts the next feature in the same frame.
+/// Try at teardown, then again before creation: making room for targets in between
+/// can finish the last lists. Leave busy features to the normal frame-end sweep.
+/// `LARP_PC_DLSS_RESET_RETIRE=0`: only that one (Tequila 1.0.0).
+fn sweep_on_reset() {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| says("LARP_PC_DLSS_RESET_RETIRE")) {
+        return;
+    }
+    let (Some(ngx), Some(renderer)) = (NGX.get(), super::hooks::pt_renderer()) else { return };
+    sweep_features(ngx, |when| {
+        // Removal can signal all fences without completing work.
+        // SAFETY: a plain query of the installed device.
+        renderer.lists.through(when) && unsafe { renderer.device.GetDeviceRemovedReason() }.is_ok()
+    });
 }
 
 /// # Safety
@@ -402,6 +429,7 @@ extern "system" fn create(context: *mut usize, desc: *const u8, _memory: usize) 
         if field::<u64>(desc, 0) != 0x1_0000 {
             return UNKNOWN;
         }
+        sweep_on_reset();
         let mut asked = Asked { flags: field(desc, 0x10), most: [field(desc, 0x14), field(desc, 0x18)], ..Asked::default() };
         // (The engine begins anew with every reset, which is when another upscaler counts.)
         let who = upscaler::who();
@@ -448,6 +476,8 @@ extern "system" fn destroy(context: *mut usize, _memory: usize) -> u32 {
         }
         None => return WRONG,
     }
+    // The context lock is gone and any unclaimed prewarmed handles have been queued.
+    sweep_on_reset();
     DONE
 }
 
@@ -711,6 +741,8 @@ fn feature(ngx: &Ngx, list: *mut c_void, request: Request, rays: bool) -> Result
 
 fn feature_with(ngx: &Ngx, list: *mut c_void, request: Request, rays: bool, asked: Option<u32>, model: u32, models: [u32; 6]) -> Result<Feature, String> {
     let Request { flags, render, output, quality, auto_exposure } = request;
+    // Ray Reconstruction is never left to find the exposure itself (Darner #1229).
+    let auto_exposure = auto_exposure && !rays;
     let mut params = std::ptr::null_mut();
     // SAFETY: a place for the answer.
     let said = unsafe { (ngx.allocate)(&mut params) };
@@ -1156,7 +1188,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     let auto_exposure = asked.flags & AUTO_EXPOSURE != 0 || exposure.is_none();
     let request = Request::of(asked.flags, asked.most, render, output, auto_exposure);
     let fits = |f: &Feature, model: Option<u32>| {
-        f.model == model && f.output == output && f.quality == request.quality && render[0] <= f.render[0] && render[1] <= f.render[1] && (f.auto_exposure || !auto_exposure)
+        f.model == model && f.output == output && f.quality == request.quality && render[0] <= f.render[0] && render[1] <= f.render[1] && (f.rays || f.auto_exposure || !auto_exposure)
     };
     // (Those made ahead: whoever makes them is waited for only if there is nothing else.)
     if asked.other.is_none() {
