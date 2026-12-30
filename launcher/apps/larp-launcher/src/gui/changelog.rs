@@ -7,6 +7,20 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.7",
+        "30 Dec 2026",
+        &[
+            "Tab opens the weapon wheel again when a weapon lies on the ground. Picking it up or swapping it stays on its own key.",
+            "Textures get sharper softly instead of from one moment to the next, and quick camera turns load them in small portions.",
+            "Trees, plants and objects change over in finer steps, and objects that load nearby fade in.",
+            "Fifteen heavy parts of the picture are drawn with less work for the graphics card.",
+            "Graphics memory is watched more closely, for fewer short stops when it gets full.",
+            "Changing the resolution or the upscaler takes less time and gives its memory back.",
+            "Controllers through Steam are recognised as what they are, and an idle controller costs less processor work.",
+            "Selected improvements come from Tequila 1.0.0.",
+        ],
+    ),
+    (
         "3.2.6",
         "30 Dec 2026",
         &[
