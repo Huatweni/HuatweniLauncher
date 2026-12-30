@@ -37,7 +37,11 @@ fn path() -> Option<PathBuf> {
 /// The four ways in the game's own menus: the phone's, a tuning shop's. With a source of ours beside the pad's button such a menu can take only a
 /// long press of either (left and right on the phone, up and down in a tuning shop), and that of the pad as well. These stay as they are and go
 /// by the pad's button.
-const SIDES: [u32; 8] = [
+const SIDES: [u32; 20] = [
+    // The map's filter column also reads the physical D-pad. A second source can mask the initial press.
+    joaat("INPUT_MAP_MENU_LEFT"), joaat("INPUT_MAP_MENU_RIGHT"), joaat("INPUT_MAP_MENU_UP"), joaat("INPUT_MAP_MENU_DOWN"),
+    joaat("INPUT_FRONTEND_MAP_NAV_LEFT"), joaat("INPUT_FRONTEND_MAP_NAV_RIGHT"), joaat("INPUT_FRONTEND_MAP_NAV_UP"), joaat("INPUT_FRONTEND_MAP_NAV_DOWN"),
+    joaat("INPUT_FRONTEND_LEFT"), joaat("INPUT_FRONTEND_RIGHT"), joaat("INPUT_FRONTEND_UP"), joaat("INPUT_FRONTEND_DOWN"),
     joaat("INPUT_GAME_MENU_LEFT"), joaat("INPUT_GAME_MENU_RIGHT"), joaat("INPUT_GAME_MENU_LEFT_ALT"), joaat("INPUT_GAME_MENU_RIGHT_ALT"),
     joaat("INPUT_GAME_MENU_UP"), joaat("INPUT_GAME_MENU_DOWN"), joaat("INPUT_GAME_MENU_UP_ALT"), joaat("INPUT_GAME_MENU_DOWN_ALT"),
 ];

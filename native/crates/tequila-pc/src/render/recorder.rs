@@ -655,6 +655,78 @@ impl Renderer {
     }
 }
 
+// Two translucent draws put the near and far falling drops into the scene.
+// At reduced resolution their thin highlights largely disappear in temporal
+// upscaling. Blend them again in place, keeping the same geometry, depth
+// tests and lighting. Do not touch the separate particle masks or wet surfaces.
+const NEAR_RAIN: (u64, u64) = (0xc184_0293_b985_a2a6, 0x175b_7bea_0cfc_9a9c);
+const FAR_RAIN: (u64, u64) = (0x97cd_f70a_c9cf_5525, 0x89e9_ab13_95b5_d1c9);
+
+/// The program that marks the far drops, and what it marked them in last.
+const DROPS_MARK: u64 = 0x6497_4027_a11d_aa59;
+static DROPS: Mutex<Option<Arc<Tex>>> = Mutex::new(None);
+
+/// Where falling drops and their splashes are in the picture of now, if there are any: the engine marks them for its own upscaler, and does not
+/// hand the marks to ours.
+pub(super) fn drops() -> Option<Arc<Tex>> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let mut marked = DROPS.lock().unwrap_or_else(|e| e.into_inner());
+    if !(rains() && *ON.get_or_init(|| super::dlss_inputs::says("LARP_VISIBLE_RAIN"))) {
+        *marked = None;
+    }
+    marked.clone()
+}
+
+/// The frame after the last one with falling drops in it.
+static RAINED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether drops fall in the picture of now.
+fn rains() -> bool {
+    RAINED.load(Relaxed) + 1 >= super::frames::now().max(2)
+}
+
+#[inline]
+fn rain_draw([_, vertex, pixel]: [Option<u64>; 3]) -> bool {
+    matches!((vertex, pixel), (Some(v), Some(p)) if matches!((v, p), NEAR_RAIN | FAR_RAIN))
+}
+
+fn rain_passes(who: super::upscaler::Who, part: f32, enabled: bool) -> u64 {
+    if !enabled || who == super::upscaler::Who::Own || !(0.0 < part && part < 0.99) {
+        1
+    } else if part < 0.65 {
+        3
+    } else {
+        2
+    }
+}
+
+#[cold]
+fn scaled_rain_passes() -> u64 {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let enabled = *ENABLED.get_or_init(|| super::dlss_inputs::says("LARP_VISIBLE_RAIN"));
+    rain_passes(super::upscaler::who(), super::upscaler::streaming_part(), enabled)
+}
+
+#[test]
+fn only_falling_drops_at_reduced_resolution_get_extra_blending() {
+    use super::upscaler::Who;
+    for (v, p) in [NEAR_RAIN, FAR_RAIN] {
+        assert!(rain_draw([None, Some(v), Some(p)]));
+        assert!(!rain_draw([None, None, Some(p)]));
+        assert!(!rain_draw([None, Some(v + 1), Some(p)]));
+        assert!(!rain_draw([None, Some(v), Some(0x6497_4027_a11d_aa59)]));
+    }
+    for who in [Who::Dlss, Who::Fsr, Who::Xess] {
+        assert_eq!(rain_passes(who, 0.58, true), 3);
+        assert_eq!(rain_passes(who, 0.67, true), 2);
+        assert_eq!(rain_passes(who, 0.58, false), 1);
+        for part in [0.0, 1.0, f32::NAN] {
+            assert_eq!(rain_passes(who, part, true), 1);
+        }
+    }
+    assert_eq!(rain_passes(Who::Own, 0.58, true), 1);
+}
+
 /// What a draw draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Work {
@@ -1993,13 +2065,25 @@ impl Recorder {
             let proof = if prove::on() && quad == 0xf {
                 self.list().map(|cmd| self.prove(&cmd, Pipe::Graphics, made, prove::Call::Draw(work)))
             } else { None };
-            let Some(cmd) = commands(&self.open, list) else { return };
             let began = slow::begins();
-            match work {
-                Work::Vertices { count, instances, first } => cmd.DrawInstanced(count, instances, first, 0),
-                Work::Indices { count, instances, first, base } => cmd.DrawIndexedInstanced(count, instances, first, base, 0),
-                Work::Groups { count } => cmd.DispatchMesh(count.min(PART), 1, 1),
-                Work::Indirect { kind, address } => drawn = self.indirect(list, kind, address),
+            let passes = if rain_draw(self.hashes()) {
+                RAINED.store(super::frames::now() + 1, Relaxed);
+                scaled_rain_passes()
+            } else {
+                1
+            };
+            if self.hashes()[2] == Some(DROPS_MARK) && self.bound.len() > 2 {
+                *DROPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.bound[1].tex.clone());
+            }
+            for _ in 0..passes {
+                let Some(cmd) = commands(&self.open, list) else { return };
+                match work {
+                    Work::Vertices { count, instances, first } => cmd.DrawInstanced(count, instances, first, 0),
+                    Work::Indices { count, instances, first, base } => cmd.DrawIndexedInstanced(count, instances, first, base, 0),
+                    Work::Groups { count } => cmd.DispatchMesh(count.min(PART), 1, 1),
+                    Work::Indirect { kind, address } => drawn = self.indirect(list, kind, address),
+                }
+                if !drawn { break; }
             }
             if let Some(began) = began {
                 timed_call(began, || format!("to draw with {} ({work:?})", made.past()));
@@ -2020,7 +2104,7 @@ impl Recorder {
             let mesh = matches!(work, Work::Groups { .. } | Work::Indirect { kind: 3, .. });
             let indexed = matches!(work, Work::Indices { .. } | Work::Indirect { kind: 1, .. });
             self.tracker.shaders(true, !mesh && self.vertex_count != 0, indexed, matches!(work, Work::Indirect { .. }), &made.plan);
-            self.tally.draws += 1;
+            self.tally.draws += passes;
             if rr::on() {
                 self.tell_of_rays(Pipe::Graphics);
             }

@@ -173,6 +173,38 @@ pub(crate) struct Glyph {
     pub(crate) advance_ems: f64,
 }
 
+// These three internal labels have outlines even when the interface font has no mouse symbols.
+fn mouse_glyph(c: char) -> Option<Glyph> {
+    let selected = match c {
+        '\u{e001}' => 0,
+        '\u{e002}' => 2,
+        '\u{e003}' => 1,
+        _ => return None,
+    };
+    let path = |points: &[[i32; 2]]| {
+        let em = |[x, y]: [i32; 2]| [x as f64 / 24., (20 - y) as f64 / 24.];
+        Contour {
+            start: em(points[0]),
+            edges: points.iter().cycle().skip(1).take(points.len()).map(|&p| Edge::Line(em(p))).collect(),
+        }
+    };
+    // Clockwise shell with counterclockwise openings for the palm and unpressed buttons.
+    let mut contours = vec![
+        path(&[[0,6],[1,3],[3,1],[6,0],[10,0],[13,1],[15,3],[16,6],[16,14],[15,17],[12,20],[9,21],[7,21],[4,20],[1,17],[0,14]]),
+        path(&[[2,11],[2,14],[3,16],[5,18],[7,19],[9,19],[11,18],[13,16],[14,14],[14,11]]),
+    ];
+    for (index, hole) in [
+        path(&[[2,6],[2,9],[5,9],[5,3],[3,4]]),
+        path(&[[7,2],[7,9],[9,9],[9,2]]),
+        path(&[[11,3],[11,9],[14,9],[14,6],[13,4]]),
+    ].into_iter().enumerate() {
+        if index != selected {
+            contours.push(hole);
+        }
+    }
+    Some(Glyph { contours, advance_ems: 0.78 })
+}
+
 /// What a key cap shows for a virtual key; `None` for a key without one.
 /// Mouse buttons (virtual keys 1, 2, 4, 5 and 6) and the modifiers are there
 /// for the mouse and keyboard bindings ([`use_bound_keys`]); the stand-in
@@ -181,9 +213,9 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
     const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const DIGITS: &str = "0123456789";
     Some(match virtual_key {
-        0x01 => "LMB",
-        0x02 => "RMB",
-        0x04 => "MMB",
+        0x01 => "\u{e001}",
+        0x02 => "\u{e002}",
+        0x04 => "\u{e003}",
         0x05 => "M4",
         0x06 => "M5",
         VK_BACK => "\u{232B}",
@@ -864,7 +896,7 @@ fn draw_caps<'a>(
         .flat_map(str::chars)
     {
         if asked.insert(character)
-            && let Some(found) = glyph(character)
+            && let Some(found) = mouse_glyph(character).or_else(|| glyph(character))
         {
             glyphs.insert(character, found);
         }
@@ -1885,6 +1917,20 @@ mod tests {
     }
 
     #[test]
+    fn mouse_caps_have_distinct_outlines_without_a_font() {
+        let buttons = [1, 2, 4].map(|vk| {
+            let marker = key_label(vk).unwrap();
+            let c = marker.chars().next().unwrap();
+            let glyph = super::mouse_glyph(c).unwrap();
+            assert_eq!(glyph.contours.len(), 4);
+            label(&[marker], &HashMap::from([(c, glyph)])).unwrap()
+        });
+        assert_ne!(buttons[0], buttons[1]);
+        assert_ne!(buttons[0], buttons[2]);
+        assert_ne!(buttons[1], buttons[2]);
+    }
+
+    #[test]
     fn bound_keys_name_each_control_by_its_first_key_with_a_label() {
         use super::labels_for;
         let bound = vec![
@@ -1894,7 +1940,7 @@ mod tests {
             (PadControl::Y, vec![b'5']),
         ];
         assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
+        assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["\u{e001}"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
         // Not bound to keyboard keys (the right stick is the mouse): show Mouse key caps
         // instead of leaving the controller (R) stick icon.

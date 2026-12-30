@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
 use super::dlss::{GONE, held};
-use super::passes::{Batch, Is, Pass, plain, texture, turn, turn_pair};
+use super::passes::{Batch, Is, Pass, Seen, plain, texture, turn, turn_pair};
 use super::textures::Tex;
 
 /// An option that is on unless its variable says otherwise.
@@ -146,6 +146,9 @@ struct Made {
     clean_pair: Option<Pass>,
     mask: Option<Pass>,
     large: Option<Pass>,
+    rows: Option<Pass>,
+    /// Whether the card's programs can read a texture of this format that they write.
+    in_place: Option<(DXGI_FORMAT, bool)>,
     /// The picture, how it moved, the mask. Each can fall idle independently.
     textures: [Option<(Kind, ID3D12Resource, Instant)>; 3],
     /// Those that lists on their way may still use.
@@ -163,11 +166,12 @@ pub(crate) fn prune() {
     }
 }
 
-const PROGRAMS: [&[u8]; 4] = [
+const PROGRAMS: [&[u8]; 5] = [
     include_bytes!("../../shaders/clean.dxil"),
     include_bytes!("../../shaders/clean_pair.dxil"),
     include_bytes!("../../shaders/mask.dxil"),
     include_bytes!("../../shaders/plain.dxil"),
+    include_bytes!("../../shaders/rows.dxil"),
 ];
 
 impl Made {
@@ -218,19 +222,20 @@ pub(super) fn ahead(device: &ID3D12Device) {
     }
     let mut made = held(&MADE);
     let made = made.get_or_insert_default();
-    let [clean, clean_pair, mask, large] = PROGRAMS;
+    let [clean, clean_pair, mask, large, rows] = PROGRAMS;
     let all = [
         (&mut made.clean, clean, 3, 1, 1),
         (&mut made.clean_pair, clean_pair, 3, 2, 2),
         (&mut made.mask, mask, 7, 2, 1),
         (&mut made.large, large, 4, 1, 1),
+        (&mut made.rows, rows, 7, 3, 1),
     ];
     for (pass, code, constants, reads, writes) in all {
         if pass.is_none() {
             *pass = once("a program of ours", Pass::shared(device, code, constants, reads, writes));
         }
     }
-    if made.clean.is_some() && made.clean_pair.is_some() && made.mask.is_some() && made.large.is_some() {
+    if made.clean.is_some() && made.clean_pair.is_some() && made.mask.is_some() && made.large.is_some() && made.rows.is_some() {
         READY.store(true, Ordering::Release);
     }
 }
@@ -337,6 +342,46 @@ pub(super) fn mask(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, lig
     pass.run(device, list, &words, &reads, &[(&one, DXGI_FORMAT_R8_UNORM)], render.map(|s| s.div_ceil(8)));
     input_barriers(list, [Some(&one), None], false);
     Some(one)
+}
+
+/// Whether a program can read the texture of this format that it writes.
+fn reads_in_place(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
+    let mut can = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
+    // SAFETY: a question with room for its answer.
+    let said = unsafe { device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut can).cast(), size_of_val(&can) as u32) };
+    let both = D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD | D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE;
+    said.is_ok() && can.Support2 & both == both
+}
+
+/// Takes the single bright rows out of DLSS's picture that its model leaves where road slides into a shadow (`shaders/rows.hlsl`).
+/// It also puts falling rain back, which DLSS takes for noise: where `drops` marks it, the picture of now is what counts.
+/// `LARP_DLSS_ROWS=0`: neither. `out` is being written, and is afterwards; the textures DLSS read are at home. `false`: it cannot be.
+pub(super) fn rows(
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList7,
+    [color, vectors]: [Seen; 2],
+    drops: Option<Seen>,
+    out: Seen,
+    [render, output]: [[u32; 2]; 2],
+    vectors_scale: [f32; 2],
+) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| says("LARP_DLSS_ROWS")) {
+        return false;
+    }
+    ahead(device);
+    let mut made = held(&MADE);
+    let Some(made) = made.as_mut() else { return false };
+    if made.in_place.is_none_or(|(format, _)| format != out.1) {
+        made.in_place = Some((out.1, reads_in_place(device, out.1)));
+    }
+    let (Some((_, true)), Some(pass)) = (made.in_place, made.rows.as_mut()) else { return false };
+    let words = [output[0], output[1], render[0], render[1], vectors_scale[0].to_bits(), vectors_scale[1].to_bits(), u32::from(drops.is_some())];
+    // Behind DLSS's writing, and before whoever reads or writes it next.
+    turn(list, out.0, Is::Written, Is::Written);
+    pass.run(device, list, &words, &[Some(color), Some(vectors), drops], &[out], output.map(|s| s.div_ceil(8)));
+    turn(list, out.0, Is::Written, Is::Written);
+    true
 }
 
 /// Records the picture, as large as it is wanted, into `out`, which is being written. `false`: it cannot be.

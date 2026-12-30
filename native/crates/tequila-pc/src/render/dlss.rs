@@ -1218,9 +1218,10 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     if refused && found.is_none() && !plainly {
         return Err("it was refused for this size and model".into());
     }
+    let drops = if asked.other.is_none() { super::recorder::drops() } else { None };
     let lists = |used: &mut Vec<_>| {
         used.clear();
-        used.extend([&color, &depth, &vectors, &out].into_iter().chain(&exposure).chain(masks.iter().flatten()).chain(found.iter().flat_map(|f| f.textures())).cloned());
+        used.extend([&color, &depth, &vectors, &out].into_iter().chain(&exposure).chain(masks.iter().flatten()).chain(&drops).chain(found.iter().flat_map(|f| f.textures())).cloned());
     };
     let mut used = room(&mut asked.used);
     lists(&mut used);
@@ -1470,6 +1471,13 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             let mask = made.as_ref().or(masks[0].as_ref().map(|m| &m.resource));
             let done = make(asked.feature.as_ref().ok_or("it is not made")?, asked.last != Some(false), mask);
             asked.last = done.is_ok().then_some(false);
+            if done.is_ok() && !vectors_at_output {
+                let as_it_is = |t: &super::textures::Tex| super::passes::plain(DXGI_FORMAT(t.format as i32));
+                let seen = [clean[0].as_ref().unwrap_or(&color.resource), clean[1].as_ref().unwrap_or(&vectors.resource)];
+                let to = (between.as_ref().unwrap_or(&out.resource), as_it_is(&out));
+                let drops = drops.as_ref().and_then(|m| Some((&m.resource, dlss_inputs::mask_format(m, render)?)));
+                dlss_inputs::rows(&renderer.device, list, [(seen[0], as_it_is(&color)), (seen[1], as_it_is(&vectors))], drops, to, [render, output], numbers.vectors_scale);
+            }
             done
         })();
         sharpen::finish(&renderer.device, list, between.as_ref(), &out, output, hdr, made.is_ok());

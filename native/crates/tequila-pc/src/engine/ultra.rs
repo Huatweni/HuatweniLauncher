@@ -380,13 +380,15 @@ unsafe fn filters_off(base: usize) -> bool {
     base == BASE.load(Relaxed) && FILTERS.iter().any(|&(rva, own)| unsafe { read::<u8>(base, rva) } != own)
 }
 
-// SR_RESET divides both dimensions by 1 << shift for solid, water and glass. The title halves both below Ultra, and paint, glass and wheels that move
+// SR_RESET divides both dimensions by 1 << shift for solid things, glass and water. The title halves both below Ultra, and paint, glass and wheels that move
 // get too few samples then: what they mirror breaks into flecks and fog, with Ray Reconstruction as well. From Medium up they are traced at the size
 // that is drawn (`LARP_RT_FULL_REFLECTIONS=0`: as the title does). Low stays the cheap one, and so do cards with little memory.
-// Keep the three grids together for the lifetime of their shared tile lists.
+// The water stays at half size: at full size the sea lost the sky it mirrors and was left green and black. Each layer has a tile list of its own.
 // Unlike raw_title, keep the title's history, spatial filter and screen traces.
 const GRID: usize = 0x20;
 const HALF_GRIDS: [[u32; 3]; 4] = [[1; 3], [1; 3], [1; 3], [0; 3]];
+/// Solid things, glass, water: what Medium and High get.
+const DRAWN_GRIDS: [u32; 3] = [0, 0, 1];
 static FULL_REFLECTIONS: AtomicBool = AtomicBool::new(false);
 
 /// The least memory a card has for them: cards of 8 GB say a little less than that. (Measured at 1440p with DLSS Balanced: about 100 MiB more.)
@@ -401,20 +403,18 @@ fn full_requested(value: Option<&str>, card: u64) -> bool {
     }
 }
 
-/// Whether the title's second look at the frames before runs for quality `tier`. Below Ultra it also makes half-size reflections larger. At full
-/// size the title leaves it out, and four passes of its spatial filter blur what mirror-like paint shows. With `clear` it runs there as well
-/// (with our program 71883e40620a567a) and lets two of those passes go.
-fn upscales(tier: i32, full: bool, clear: bool) -> bool {
-    tier != 3 && (clear || !(full && (1..3).contains(&tier)))
+/// Whether the title's second look at the frames before runs for quality `tier`. Below Ultra it makes half-size reflections larger, and the water's
+/// are always of that size. What is traced at full size goes through our program 71883e40620a567a, which lets two passes of the spatial filter go.
+fn upscales(tier: i32) -> bool {
+    tier != 3
 }
 
 /// Passes of the title's spatial filter in a quality row, and how many stay for clear paint.
 const PASSES: usize = 0x38;
 const STOCK_PASSES: i32 = 4;
 const CLEAR_PASSES: i32 = 2;
-static CLEAR_PAINT: AtomicBool = AtomicBool::new(false);
 
-/// `LARP_RT_CLEAR_PAINT=0`: full-size reflections with the title's four passes, as 3.2.2 had them.
+/// `LARP_RT_CLEAR_PAINT=0`: full-size reflections with the title's four passes.
 fn clear_requested(value: Option<&str>) -> bool {
     !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
 }
@@ -440,8 +440,8 @@ unsafe fn full_grids(base: usize) -> bool {
         if offsets.map(|offset| read::<[u32; 3]>(base, offset)) != HALF_GRIDS {
             return false;
         }
-        for &offset in &offsets[1..] {
-            write(base, offset, [0u32; 3]);
+        for &offset in &offsets[1..3] {
+            write(base, offset, DRAWN_GRIDS);
         }
     }
     true
@@ -455,7 +455,7 @@ unsafe fn sync_upscale(base: usize) {
     if UPSCALE_OK.load(Relaxed) {
         unsafe {
             let tier: i32 = read(base, GI_TIER);
-            write(base, SR_UPSCALE, u8::from(upscales(tier, FULL_REFLECTIONS.load(Relaxed), CLEAR_PAINT.load(Relaxed))));
+            write(base, SR_UPSCALE, u8::from(upscales(tier)));
         }
     }
 }
@@ -619,7 +619,6 @@ pub(super) fn install(base: usize) {
         if reset.is_ok() && destroy.is_ok() && upscale == 1 && unsafe { full_grids(base) } {
             FULL_REFLECTIONS.store(true, Relaxed);
             let clear = clear_requested(std::env::var("LARP_RT_CLEAR_PAINT").ok().as_deref()) && unsafe { clear_paint(base) };
-            CLEAR_PAINT.store(clear, Relaxed);
             tracing::info!(card_mib = card >> 20, clear, "RT Ultra: reflections from Medium up at the size that is drawn");
         } else {
             tracing::warn!("RT Ultra: full reflection grids refused, check hooks and quality rows");
@@ -823,9 +822,7 @@ mod tests {
 
     #[test]
     fn the_enlarging_goes_with_the_size_of_every_quality() {
-        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, false, false)), [true, true, true, false]);
-        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, true, false)), [true, false, false, false], "Low stays halved");
-        assert_eq!([0, 1, 2, 3].map(|t| upscales(t, true, true)), [true, true, true, false], "clear paint: the second look from Medium up");
+        assert_eq!([0, 1, 2, 3].map(upscales), [true, true, true, false]);
     }
 
     #[test]
@@ -862,7 +859,8 @@ mod tests {
             assert!(full_grids(base));
             assert_eq!(image[SR_UPSCALE / 4], 1, "left to sync_upscale, which goes by the quality");
             for i in 0..4 {
-                assert_eq!(&image[offset(i)..][..3], &[u32::from(i == 0); 3]);
+                let want = [[1; 3], [0, 0, 1], [0, 0, 1], [0; 3]][i];
+                assert_eq!(&image[offset(i)..][..3], &want, "the water keeps the title's size");
                 assert_eq!(&image[offset(i) + 3..][..6], &[0x55555555; 6]);
             }
         }

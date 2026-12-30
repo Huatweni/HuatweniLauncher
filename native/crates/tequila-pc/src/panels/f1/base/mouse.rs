@@ -64,14 +64,14 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "move_up",
         aliases: &["moveup"],
         label: "Move forward / Gas",
-        about: "Move forward on foot. Gas in a vehicle only with Keyboard driving on (Vehicle section; applies after a restart); otherwise LMB.",
+        about: "Move forward on foot. Gas in a vehicle only with Keyboard driving on (Vehicle section; applies after a restart); otherwise \u{e001}.",
         default_text: "W",
     },
     ControlMeta {
         key: "move_down",
         aliases: &["movedown"],
         label: "Move backward / Brake",
-        about: "Move backward on foot. Brake/reverse in a vehicle only with Keyboard driving on (Vehicle section; applies after a restart); otherwise RMB.",
+        about: "Move backward on foot. Brake/reverse in a vehicle only with Keyboard driving on (Vehicle section; applies after a restart); otherwise \u{e002}.",
         default_text: "S",
     },
     ControlMeta {
@@ -246,14 +246,14 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "shoot_key",
         aliases: &["rt"],
         label: "Shoot fallback (RT)",
-        about: "Keyboard fallback for Right Trigger (LMB always fires/accelerates).",
+        about: "Keyboard fallback for Right Trigger (\u{e001} by default).",
         default_text: "Mouse1",
     },
     ControlMeta {
         key: "aim_key",
         aliases: &["lt"],
         label: "Aim fallback (LT)",
-        about: "Keyboard fallback for Left Trigger (RMB always aims/brakes).",
+        about: "Keyboard fallback for Left Trigger (\u{e002} by default).",
         default_text: "Mouse2",
     },
     ControlMeta {
@@ -1001,7 +1001,13 @@ fn write(row: &str, keys: &[String]) -> Result<PathBuf, String> {
 
 pub(crate) fn format_binding(row: &str) -> String {
     let keys = keys_of(row);
-    if keys.is_empty() { "(unbound)".into() } else { keys.join(", ") }
+    if keys.is_empty() { return "(unbound)".into(); }
+    keys.iter().map(|name| match parse_vk(name) {
+        Some(1) => "\u{e001}",
+        Some(2) => "\u{e002}",
+        Some(4) => "\u{e003}",
+        _ => name.as_str(),
+    }).collect::<Vec<_>>().join(", ")
 }
 
 /// The keys of a row as a file has them: `none` without one, nothing for a row nobody knows.

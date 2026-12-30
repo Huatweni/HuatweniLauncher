@@ -336,9 +336,9 @@ const BESIDE: [&str; 3] = ["keys_aim", "keys_stick", "keys_prompts"];
 /// A key as this page names it.
 fn named(vk: u8) -> String {
     match vk {
-        1 => "Left click".into(),
-        2 => "Right click".into(),
-        4 => "Middle click".into(),
+        1 => "\u{e001}".into(),
+        2 => "\u{e002}".into(),
+        4 => "\u{e003}".into(),
         5 => "Mouse 4".into(),
         6 => "Mouse 5".into(),
         0x0e => "Wheel up".into(),
@@ -393,16 +393,17 @@ fn bind_row(n: usize, listens: bool) -> ExtraRow {
     let (label, about) = NAMES.iter().find(|(key, ..)| *key == control.key).map_or((control.label, control.about), |&(_, label, about)| (label, about));
     let is = mnk::format_binding(control.key).replace("(unbound)", "none");
     let usual = is.eq_ignore_ascii_case(control.default_text);
+    let pictures = |s: &str| s.replace("Mouse1", "\u{e001}").replace("Mouse2", "\u{e002}").replace("Mouse3", "\u{e003}");
     let shown = match &*is {
         _ if listens => "Press a key\u{2026}".into(),
         "" | "none" => "\u{2013}".into(),
-        _ => is,
+        _ => pictures(&is),
     };
     let normal = if control.default_text == "none" { "nothing" } else { control.default_text };
     let help = if listens {
         "Press the new key or mouse button now. Esc leaves it as it was, Delete takes the key away.".to_owned()
     } else {
-        format!("{about} Choose it, then press the new key. Normally: {normal}.")
+        pictures(&format!("{about} Choose it, then press the new key. Normally {normal}."))
     };
     let mut row = row(BINDS[n], label, &help, Control::Press, vec![shown], 0, 0);
     if !usual && !listens {

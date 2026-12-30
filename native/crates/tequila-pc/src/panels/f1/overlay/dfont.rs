@@ -509,6 +509,9 @@ impl Canvas {
 
     /// How wide and how high `text` is in `face`, in pixels.
     pub(in crate::panels) fn text_size(&mut self, text: &str, face: Face) -> (i32, i32) {
+        if text.contains(['\u{e001}', '\u{e002}', '\u{e003}']) {
+            return self.text_size(&text.replace(['\u{e001}', '\u{e002}', '\u{e003}'], "M"), face);
+        }
         let utf16: Vec<u16> = if text.is_empty() { "Hg".encode_utf16().collect() } else { text.encode_utf16().collect() };
         // Measured in the face it is drawn in (Chinese text: a Chinese face).
         let size = self.with_face(face.for_text(text), |hdc| {
@@ -582,6 +585,9 @@ impl Canvas {
 
     /// How wide `text` is in `face`, in pixels.
     pub(in crate::panels) fn text_width(&mut self, text: &str, face: Face) -> i32 {
+        if text.contains(['\u{e001}', '\u{e002}', '\u{e003}']) {
+            return self.text_width(&text.replace(['\u{e001}', '\u{e002}', '\u{e003}'], "M"), face);
+        }
         if text.is_empty() {
             return 0;
         }
@@ -638,6 +644,24 @@ impl Canvas {
 
     #[allow(clippy::too_many_arguments)]
     fn text_from(&mut self, x: i32, y: i32, text: &str, face: Face, color: Rgb, shadow: i32, from_right: bool) {
+        // The optional F1 menu uses GDI rather than the launcher's text atlas.
+        // Reserve one M per button, including inside multi-key bindings.
+        if let Some((at, c)) = text.char_indices().find(|(_, c)| matches!(*c, '\u{e001}'..='\u{e003}')) {
+            let left = if from_right { x - self.text_width(text, face) } else { x };
+            let before = &text[..at];
+            self.text(left, y, before, face, color, shadow);
+            let start = left + self.text_width(before, face);
+            let (w, h) = self.text_size("M", face);
+            let (cx, cy) = (start as f32 + w as f32 * 0.5, y as f32 + h as f32 * 0.5);
+            let u = (w as f32 / 14.).min(h as f32 / 17.);
+            let rect = |x: f32, y: f32, r: f32, b: f32| (cx + u*x, cy + u*y, cx + u*r, cy + u*b);
+            self.round_rect(rect(-6., -8., 6., 8.), 5.*u, color, color, 1., Some((1.3*u).max(1.)));
+            self.round_rect(rect(-5.5, -1., 5.5, 0.), 0., color, color, 1., None);
+            let (a, b) = match c { '\u{e001}' => (-5., -1.), '\u{e002}' => (1., 5.), _ => (-1.5, 1.5) };
+            self.round_rect(rect(a, -7., b, -1.), 1.5*u, color, color, 1., None);
+            self.text(start + w, y, &text[at + c.len_utf8()..], face, color, shadow);
+            return;
+        }
         if text.is_empty() {
             return;
         }

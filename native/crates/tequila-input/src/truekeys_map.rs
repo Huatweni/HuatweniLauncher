@@ -111,9 +111,9 @@ fn kind(name: &str) -> Kind {
         A
     } else if is(&["FRONTEND_CANCEL", "FRONTEND_RRIGHT", "GAME_MENU_CANCEL", "MAP_MENU_CANCEL"]) {
         B
-    } else if is(&["FRONTEND_X", "FRONTEND_RLEFT", "GAME_MENU_OPTION", "MAP_MENU_OPTION", "FRONTEND_DELETE"]) {
+    } else if is(&["FRONTEND_X", "FRONTEND_RLEFT", "GAME_MENU_OPTION", "MAP_MENU_OPTION", "FRONTEND_DELETE", "FRONTEND_PHOTO_MODE"]) {
         X
-    } else if is(&["FRONTEND_Y", "FRONTEND_RUP", "GAME_MENU_EXTRA_OPTION", "MAP_MENU_EXTRA_OPTION"]) {
+    } else if is(&["FRONTEND_Y", "FRONTEND_RUP", "GAME_MENU_EXTRA_OPTION", "MAP_MENU_EXTRA_OPTION", "MAP_POI"]) {
         Y
     } else if is(&["FRONTEND_LB", "GAME_MENU_TAB_LEFT", "GAME_MENU_TAB_LEFT_ALT"]) {
         LEFT_SHOULDER
@@ -131,13 +131,13 @@ fn kind(name: &str) -> Kind {
         MENU
     } else if is(&["MAP", "FRONTEND_SELECT", "GAME_MENU_SELECT", "MAP_MENU_SELECT"]) {
         VIEW
-    } else if is(&["FRONTEND_UP", "GAME_MENU_UP", "FRONTEND_MAP_NAV_UP"]) {
+    } else if is(&["FRONTEND_UP", "GAME_MENU_UP", "FRONTEND_MAP_NAV_UP", "GAME_MENU_UP_ALT", "MAP_MENU_UP"]) {
         UP
-    } else if is(&["FRONTEND_DOWN", "GAME_MENU_DOWN", "FRONTEND_MAP_NAV_DOWN"]) {
+    } else if is(&["FRONTEND_DOWN", "GAME_MENU_DOWN", "FRONTEND_MAP_NAV_DOWN", "GAME_MENU_DOWN_ALT", "MAP_MENU_DOWN"]) {
         DOWN
-    } else if is(&["FRONTEND_LEFT", "GAME_MENU_LEFT", "FRONTEND_MAP_NAV_LEFT", "MAP_MENU_LEFT"]) {
+    } else if is(&["FRONTEND_LEFT", "GAME_MENU_LEFT", "FRONTEND_MAP_NAV_LEFT", "GAME_MENU_LEFT_ALT", "MAP_MENU_LEFT"]) {
         LEFT
-    } else if is(&["FRONTEND_RIGHT", "GAME_MENU_RIGHT", "FRONTEND_MAP_NAV_RIGHT", "MAP_MENU_RIGHT"]) {
+    } else if is(&["FRONTEND_RIGHT", "GAME_MENU_RIGHT", "FRONTEND_MAP_NAV_RIGHT", "GAME_MENU_RIGHT_ALT", "MAP_MENU_RIGHT"]) {
         RIGHT
     } else {
         0

@@ -478,7 +478,31 @@ impl<'a> Painter<'a> {
         ((token.size * self.s * 4.0).round() / 4.0).max(1.0)
     }
 
+    // Key labels use private characters so a button can sit inside a sentence or a list.
+    fn mouse_label(&mut self, s: &str, token: TypeToken, tabular: bool, draw: Option<(f32, f32, Rgba)>) -> Option<f32> {
+        let button = |c: char| matches!(c, '\u{e001}'..='\u{e003}');
+        let at = s.find(button)?;
+        let (before, tail) = s.split_at(at);
+        let c = tail.chars().next()?;
+        let after = &tail[c.len_utf8()..];
+        let u = self.text_px(token) / self.s / 14.;
+        let w = self.measure(before, token, tabular);
+        if let Some((x, baseline, color)) = draw {
+            self.text(before, x, baseline, token, color, tabular);
+            let cx = x + w + 7. * u;
+            let cy = baseline - self.mid_baseline(token, 0.);
+            let rect = |x: f32, y: f32, w: f32, h: f32| Rect { x: cx + x*u, y: cy + y*u, w: w*u, h: h*u };
+            self.border(rect(-6., -8., 12., 16.), color, 1.3*u, 5.*u, None);
+            self.rect(rect(-5.5, -1., 11., 1.), color, 0.);
+            let offset = match c { '\u{e001}' => -5., '\u{e002}' => 1., _ => -1.5 };
+            self.rect(rect(offset, -7., if offset == -1.5 { 3. } else { 4. }, 6.), color, 1.5*u);
+            self.text(after, x + w + 14.*u, baseline, token, color, tabular);
+        }
+        Some(w + 14.*u + self.measure(after, token, tabular))
+    }
+
     pub fn measure(&mut self, s: &str, token: TypeToken, tabular: bool) -> f32 {
+        if let Some(w) = self.mouse_label(s, token, tabular, None) { return w; }
         let px = self.text_px(token);
         self.text.measure(s, weight(token, self.heavy), px, tabular) / self.s
     }
@@ -492,6 +516,7 @@ impl<'a> Painter<'a> {
         color: Rgba,
         tabular: bool,
     ) -> f32 {
+        if let Some(w) = self.mouse_label(s, token, tabular, Some((x, baseline, color))) { return w; }
         let px = self.text_px(token);
         let clip = self.clip();
         let (ox, oy) = (self.tx(x), self.ty(baseline).round());

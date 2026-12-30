@@ -170,6 +170,81 @@ fn a_key_held_into_another_state_waits_until_it_is_let_go() {
     assert_eq!(step(&mut player, &map, 960, &[27], menu).in_menu(&map), B);
 }
 
+/// Point HOTKEY_TABLE at the output of the launcher's every_hotkey_round_trips test.
+/// Each row is a separate save, including the launcher's changes made at Play.
+#[test]
+fn launcher_hotkey_table() {
+    let Some(path) = std::env::var_os("HOTKEY_TABLE") else { return };
+    let path = std::path::Path::new(&path);
+    let table = std::fs::read_to_string(path).unwrap();
+    let mut keys = std::collections::HashSet::new();
+    for cap in std::fs::read_to_string(path.with_extension("caps")).unwrap().lines() {
+        assert!(keys.insert(key(cap).unwrap_or_else(|| panic!("{cap}"))), "{cap}");
+    }
+    let original = std::env::var_os("HOTKEY_INI").map(|path| Map::read(&std::fs::read_to_string(path).unwrap()));
+    let mut failures = Vec::new();
+    for (index, row) in table.lines().enumerate() {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        let [group, label, old, new, actions] = fields[..] else { panic!("{row}") };
+        let vk = key(new).unwrap();
+        let map = Map::read(&std::fs::read_to_string(path.with_extension(format!("{index}.ini"))).unwrap());
+        for token in actions.split_whitespace() {
+            let action = match token {
+                "@PITCH_DOWN" => "VEH_FLY_PITCH_UD*-1",
+                "@PITCH_UP" => "VEH_FLY_PITCH_UD",
+                "@ROLL_LEFT" => "VEH_FLY_ROLL_LR*-1",
+                "@ROLL_RIGHT" => "VEH_FLY_ROLL_LR",
+                _ => token,
+            };
+            let name = action.split('*').next().unwrap();
+            let place = if name.starts_with("VEH_FLY") { Place::Heli }
+                else if name.starts_with("VEH_PLANE") { Place::Plane }
+                else if name.starts_with("VEH_PASSENGER") { Place::Passenger }
+                else if name.starts_with("VEH_BOAT") { Place::Boat }
+                else if name.starts_with("VEH_PUSHBIKE") { Place::Bicycle }
+                else if group == "1" || name.starts_with("VEH") { Place::Car }
+                else { Place::Foot };
+            let menu = kind(name).menu != 0 && !matches!(name, "FRONTEND_PAUSE" | "MAP" | "SKIP_CUTSCENE");
+            let screen = Now { place, menu, map: menu, ..Now::default() };
+            let wants = at_once(&map, &[vk], screen);
+            let section = if menu { "menu" } else { place.section() };
+            let keys = map.keys_of(section, action);
+            let pad = wants.in_menu(&map);
+            if !keys.contains(&vk) || !wants.has(action_id(name)) || (menu && pad & kind(name).menu == 0) {
+                failures.push(format!("{label}: {section} {action} {keys:?} {pad:#x}"));
+            }
+            if token == actions.split_whitespace().next().unwrap() && let Some(base) = &original {
+                let saved = key(old).unwrap();
+                let actual = base.keys_of(section, action);
+                let held = at_once(base, &[saved], screen);
+                if !actual.contains(&saved) || !held.has(action_id(name)) {
+                    failures.push(format!("{label}: original {section} {action} {old} {actual:?}"));
+                }
+            }
+            println!("{group}\t{label}\t{old}\t{new}\t{action}\t{section}\t{keys:?}\t{:#x}", kind(name).menu);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn launcher_keypad_and_pause_keys_are_real_keys() {
+    for (name, vk) in [("Pause", 0x13), ("NumMul", 0x6a), ("NumAdd", 0x6b),
+        ("NumSub", 0x6d), ("NumDecimal", 0x6e), ("NumDiv", 0x6f)] {
+        assert_eq!(key(name), Some(vk), "{name}");
+        assert_eq!(crate::mnk::vk_name(vk), name);
+    }
+}
+
+#[test]
+fn map_actions_work_without_unrelated_keys_on_the_same_line() {
+    let map = Map::read("[native]\nJ = MAP_POI\nK = MAP_MENU_UP\nL = MAP_MENU_DOWN\nO = GAME_MENU_UP_ALT\nP = GAME_MENU_DOWN_ALT\n");
+    let screen = Now { menu: true, map: true, ..Now::default() };
+    for (vk, button) in [(b'J', Y), (b'K', UP), (b'L', DOWN), (b'O', UP), (b'P', DOWN)] {
+        assert_eq!(at_once(&map, &[vk], screen).in_menu(&map), button);
+    }
+}
+
 #[test]
 fn menus_have_their_own_buttons() {
     let map = Map::read(FILE);

@@ -114,3 +114,43 @@ fn two_masks_become_one_and_a_plain_picture_is_as_large_as_it_is_wanted() {
     assert_eq!([at(0, 0), at(12, 15), at(31, 15)], [[ONE; 2], [ONE; 2], [TWO, 0]]);
     assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
 }
+
+#[test]
+fn a_bright_row_that_the_picture_does_not_have_is_taken_out_where_things_move() {
+    let Some(gpu) = Gpu::get() else { return };
+    let all = Textures::new(&gpu.device).unwrap();
+    let (color, vectors) = (made(&all, 0x100, 10), made(&all, 0x200, 34));
+    const FOUR: u16 = 0x4400;
+    let (is, how) = (DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16_FLOAT);
+    // The picture is 16x8, and twice as large when made. It has a bright row of its own at 5; the right half stands still.
+    fill(&gpu, &color.resource, is, |_, y| four([if y == 5 { FOUR } else { ONE }; 4]));
+    fill(&gpu, &vectors.resource, how, |x, _| if x < 8 { [0, 0, 0, 0x44] } else { [0; 4] });
+    let out = texture(&gpu.device, SIZE, is).unwrap();
+    // One at 4 that the model made up, and the picture's own at 10.
+    fill(&gpu, &out, is, |_, y| four([if y == 4 || y == 10 { FOUR } else { ONE }; 4]));
+    let mut ran = false;
+    gpu.run(|l| {
+        turn(l, &out, Is::Home, Is::Written);
+        ran = rows(&gpu.device, l, [(&color.resource, is), (&vectors.resource, how)], None, (&out, is), [[16, 8], SIZE], [1.0; 2]);
+        turn(l, &out, Is::Written, Is::Home);
+    });
+    if ran {
+        let bytes = read(&gpu, &out, is);
+        let at = |x: u32, y: u32| u16::from_le_bytes([bytes[(y * PITCH + 8 * x) as usize], bytes[(y * PITCH + 8 * x) as usize + 1]]);
+        assert_eq!([at(3, 3), at(3, 4), at(3, 5), at(3, 10)], [ONE, ONE, ONE, FOUR]);
+        assert_eq!([at(20, 4), at(20, 10)], [FOUR; 2]);
+        // Drops: the picture of now where they are marked, and what DLSS made elsewhere.
+        let drops = made(&all, 0x300, 61);
+        fill(&gpu, &drops.resource, DXGI_FORMAT_R8_UNORM, |x, _| [if x < 4 { 200 } else { 0 }]);
+        fill(&gpu, &out, is, |_, _| four([TWO; 4]));
+        gpu.run(|l| {
+            turn(l, &out, Is::Home, Is::Written);
+            assert!(rows(&gpu.device, l, [(&color.resource, is), (&vectors.resource, how)], Some((&drops.resource, DXGI_FORMAT_R8_UNORM)), (&out, is), [[16, 8], SIZE], [1.0; 2]));
+            turn(l, &out, Is::Written, Is::Home);
+        });
+        let bytes = read(&gpu, &out, is);
+        let at = |x: u32, y: u32| u16::from_le_bytes([bytes[(y * PITCH + 8 * x) as usize], bytes[(y * PITCH + 8 * x) as usize + 1]]);
+        assert_eq!([at(3, 4), at(14, 4)], [ONE, TWO]);
+    }
+    assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
+}
