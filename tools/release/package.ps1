@@ -255,8 +255,14 @@ if ($hasPlugin) {
     "$channel."
     ""
     # Short public notes of this version. Older ones are on the release page and in the history of this file.
-    if ($Version -eq '3.2.5') {
-        "## Changes since 3.2.4"
+    if ($Version -eq '3.2.6') {
+        "## Changes since 3.2.5"
+        ""
+        "- The cinematic camera in cars and on bikes can be left again with Z or Escape."
+        "- Bushes and trees at the roadside no longer appear out of nowhere: they are there from afar."
+        "- Trees change over from far to near softly instead of from one moment to the next."
+        ""
+        "## Also new since 3.2.4"
         ""
         "- The sea and other water mirror the sky again instead of looking black and green."
         "- The thin bright lines in the shadow under a moving car are gone with DLSS."
@@ -292,7 +298,7 @@ if ($hasPlugin) {
         ""
         "The file huatweni-native.exe below is the renderer. The launcher downloads and checks it for you."
         ""
-        "[Launcher source](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.5)"
+        "[Launcher source](https://github.com/Huatweni/HuatweniLauncher/tree/v$Version) | [Renderer source](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.6)"
         ""
         "## Installation"
         ""

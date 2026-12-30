@@ -7,6 +7,15 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.6",
+        "30 Dec 2026",
+        &[
+            "The cinematic camera in cars and on bikes can be left again with Z or Escape.",
+            "Bushes and trees at the roadside no longer appear out of nowhere: they are there from afar.",
+            "Trees change over from far to near softly instead of from one moment to the next.",
+        ],
+    ),
+    (
         "3.2.5",
         "30 Dec 2026",
         &[
