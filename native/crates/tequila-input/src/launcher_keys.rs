@@ -247,6 +247,10 @@ pub(crate) struct Done {
 struct Hand {
     meter: crate::pressure::Meter,
     phone: (u64, bool),
+    camera_down: crate::keys::Keys,
+    camera_exit: Option<(u8, u64)>,
+    in_camera: bool,
+    camera_release: crate::keys::Keys,
     player: Player,
     ways: HashMap<u32, Way>,
     /// What was told of in the log ([`tell`]).
@@ -364,6 +368,42 @@ fn pushes(map: &Map, action: u32, value: f32) -> Option<(bool, usize, f32)> {
 }
 
 impl Hand {
+    // The radar and camera keys may still be down when the camera takes over.
+    // Wait for a new press, then swallow it through release so it cannot also pause.
+    fn camera_keys(&mut self, wants: &mut Wants, place: Place, cinematic: bool, now: u64) {
+        let inside = cinematic && place != Place::Foot;
+        if inside != self.in_camera {
+            self.camera_release = self.camera_down;
+            self.in_camera = inside;
+            if tell_all() {
+                tracing::info!(inside, ?place, "keys: cinematic");
+            }
+        }
+        let mut down = crate::keys::Keys::default();
+        for &(action, _, vk) in &wants.actions {
+            if matches!(action, RADAR | CAMERA | EXIT_CAMERA) {
+                down.insert(vk);
+                if inside && !self.camera_down.has(vk) {
+                    // The title needs a hold (~800 ms). Stop as soon as the director changes.
+                    self.camera_exit = Some((vk, now + 1500));
+                }
+            }
+        }
+        self.camera_down = down;
+        self.camera_release = self.camera_release.and(down);
+        let blocked = if inside { down } else { self.camera_release };
+        if !blocked.is_empty() {
+            wants.actions.retain(|&(_, _, vk)| !blocked.has(vk));
+        }
+        if let Some((vk, until)) = self.camera_exit {
+            if inside && now < until {
+                wants.actions.push((EXIT_CAMERA, 1., vk));
+            } else {
+                self.camera_exit = None;
+            }
+        }
+    }
+
     fn tell(&mut self, map: &Map, vk: u8, action: u32, place: Place, way: impl FnOnce() -> String) {
         if self.told.insert((vk, action)) {
             tracing::info!(vk, action = map.name(action), ?place, way = way(), "launcher keys: does");
@@ -476,6 +516,9 @@ impl Hand {
     }
 }
 
+const CAMERA: u32 = joaat("INPUT_CINEMATIC_CAM");
+const EXIT_CAMERA: u32 = joaat("INPUT_CINEMATIC_CAM_EXIT");
+const RADAR: u32 = joaat("INPUT_MAINTAIN_RADAR_MODE");
 const WHEEL: u32 = joaat("INPUT_OPEN_WHEEL_MENU");
 /// The station before and after, and what the file has on the keys that the radio's menu shows for them.
 const STATIONS: [u32; 2] = [joaat("INPUT_HUD_QUICK_SELECT_AUDIO_SELECTION_PREV"), joaat("INPUT_HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT")];
@@ -500,6 +543,7 @@ pub(crate) struct Around {
     pub place: Place,
     /// The game is played, with no menu, map or film over it.
     pub world: bool,
+    pub cinematic: bool,
     pub wheel: bool,
 }
 
@@ -586,9 +630,10 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
     }
     hand.player.activity = activity;
     let blocked = |k| (open && matches!(k,14|15|0x26|0x28)) || (phone.is_some_and(|keys| keys.contains(&k)));
-    let wants = hand.player.step(&map, now, |k| !blocked(k) && held(k), Now { place: around.place, menu: !around.world, map: on_map, wheel: around.wheel, fists });
+    let mut wants = hand.player.step(&map, now, |k| !blocked(k) && held(k), Now { place: around.place, menu: !around.world, map: on_map, wheel: around.wheel, fists });
     *lock(&ASKED) = Some(Asked { menu: !around.world, place: around.place, front: wants.front.clone() });
     if !around.world {
+        hand.camera_exit = None;
         hand.ways.clear();
         crate::hold(&[]);
         native_actions::feed(Some(Slots::NONE));
@@ -596,6 +641,7 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
         show(Some(map.menu_keys(crate::mnk::PAD_SOURCES)));
         return Some(Done { buttons: wants.in_menu(&map), left_stick: menu_stick(&map, &wants), ..Done::default() });
     }
+    hand.camera_keys(&mut wants, around.place, around.cinematic, now);
     let (mut done, names, fed) = hand.world(&map, &wants, around.place, &active, crate::controls_ready(), &native_actions::bound_slots());
     done.meter = open;
     done.cue = activity == Some("pool_cue");
@@ -727,5 +773,65 @@ fn minigame_overrides_walking_only_while_active() {
         let wants = hand.player.step(&map, time, |k| k == b'W', Now::default());
         let (done, _, _) = hand.world(&map, &wants, Place::Foot, &Active::of(&[]), true, &Slots::NONE);
         assert_eq!(done.left_stick, [0., y]);
+    }
+}
+
+#[test]
+fn cinematic_exit_needs_a_fresh_press_and_never_opens_pause() {
+    let radar = joaat("INPUT_MAINTAIN_RADAR_MODE");
+    let camera = joaat("INPUT_CINEMATIC_CAM");
+    let pause = joaat("INPUT_FRONTEND_PAUSE");
+    let exit = joaat("INPUT_CINEMATIC_CAM_EXIT");
+    let z = (radar, 1., b'Z');
+    let esc = (camera, 1., 27);
+    let menu = (pause, 1., 27);
+    let drive = (joaat("INPUT_VEH_ACCELERATE"), 1., b'W');
+    for seat in [Place::Car, Place::Passenger] {
+        let mut hand = Hand::default();
+        let mut frame = |cinematic, actions| {
+            let mut wants = Wants { actions, ..Default::default() };
+            hand.camera_keys(&mut wants, seat, cinematic, 10);
+            wants.actions
+        };
+        assert_eq!(frame(false, vec![z, esc, menu]), [z, esc, menu]);
+        assert!(frame(true, vec![z, esc, menu]).is_empty());
+        assert!(frame(true, vec![]).is_empty());
+        assert_eq!(frame(true, vec![drive, esc, menu]), [drive, (exit, 1., 27)]);
+        assert_eq!(frame(true, vec![drive]), [drive, (exit, 1., 27)]);
+        assert_eq!(frame(true, vec![drive, esc, menu]), [drive, (exit, 1., 27)]);
+        assert_eq!(frame(false, vec![drive, esc, menu]), [drive]);
+        frame(false, vec![]);
+        assert_eq!(frame(false, vec![esc, menu]), [esc, menu]);
+        frame(true, vec![]);
+        assert_eq!(frame(true, vec![z]), [(exit, 1., b'Z')]);
+    }
+}
+
+#[test]
+fn camera_exit_respects_the_director_and_key_file() {
+    let map = Map::read(include_str!("../tests/data/truekeys.ini"));
+    let pause = joaat("INPUT_FRONTEND_PAUSE");
+    let prompt = |action| key_in(&map, &Asked { place: Place::Car, ..Default::default() }, action);
+    assert_eq!(prompt(CAMERA), Some(27));
+    assert_eq!(prompt(EXIT_CAMERA), Some(0x28));
+    for (place, cinematic) in [(Place::Foot, true), (Place::Car, false), (Place::Passenger, true), (Place::Car, true)] {
+        for vk in [27, b'Z', 0x28] {
+            let mut hand = Hand::default();
+            let at = Now { place, ..Default::default() };
+            let mut wants = hand.player.step(&map, 0, |key| key == vk, at);
+            let original = wants.actions.clone();
+            hand.camera_keys(&mut wants, place, cinematic, 0);
+            if !cinematic || place == Place::Foot {
+                assert_eq!(wants.actions, original);
+                if vk == 27 { assert!(wants.has(pause)); }
+                continue;
+            }
+            assert_eq!(wants.actions, [(EXIT_CAMERA, 1., vk)]);
+            for (now, active) in [(810, true), (1600, false)] {
+                let mut wants = Wants::default();
+                hand.camera_keys(&mut wants, place, cinematic, now);
+                assert_eq!(wants.has(EXIT_CAMERA), active);
+            }
+        }
     }
 }

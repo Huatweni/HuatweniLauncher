@@ -7,10 +7,10 @@
 //! reads like a sudden pop-in even though both sides add up to 1.
 //!
 //! Replacing that single 9-byte load with a RIP-relative load of the game's own
-//! `10.0` (`0x0615_9bd0`, default) or `15.0` (`0x0615_b980`) float constant
+//! `10.0` (`0x0615_9bd0`) or `15.0` (`0x0615_b980`, default) float constant
 //! doubles or triples the smooth dither crossfade without altering `0x0615_a2c4`
 //! or the CPU's LOD masks. Set `LARP_TREE_FADE=0` (or `5` / `off`) to keep the
-//! stock 5 m fade, or `LARP_TREE_FADE=15` for 15 m.
+//! stock 5 m fade, or `LARP_TREE_FADE=10` for the previous 10 m.
 
 /// The title build the offsets are of (retail 1.0.2.1).
 const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -60,7 +60,7 @@ impl Fade {
 
 fn choice(raw: Option<&str>) -> Option<Fade> {
     let Some(raw) = raw else {
-        return Some(Fade::Ten);
+        return Some(Fade::Fifteen);
     };
     let s = raw.trim().to_ascii_lowercase();
     match s.as_str() {
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn choice_parses_default_and_overrides() {
-        assert_eq!(choice(None), Some(Fade::Ten));
+        assert_eq!(choice(None), Some(Fade::Fifteen));
         assert_eq!(choice(Some("")), Some(Fade::Ten));
         assert_eq!(choice(Some("1")), Some(Fade::Ten));
         assert_eq!(choice(Some("10")), Some(Fade::Ten));

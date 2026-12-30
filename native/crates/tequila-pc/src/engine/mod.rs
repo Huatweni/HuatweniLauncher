@@ -235,9 +235,7 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     }
     // (Both ways to have finer trees change the same calls: ours, or the one that goes by `tree_quality` alone.)
     let far = extra(&["LARP_PLANT_"]);
-    if far {
-        plants::install(crate::title::BUILD, base);
-    }
+    plants::install(crate::title::BUILD, base, far);
     if !(far && plant_models::install(crate::title::BUILD, base)) && !plants::reaches() {
         // SAFETY: by contract.
         unsafe { tree_quality::install(crate::title::BUILD, base) }?;

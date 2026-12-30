@@ -2929,7 +2929,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     let place = crate::launcher_keys::place(actual_seat, crate::vehicle::kind());
     let playing = in_world && crate::vehicle::in_world();
     let wheel_up = radial_wheel || (playing && context == StickContext::Radio);
-    let launcher = crate::launcher_keys::poll(|vk| menu_keys.has(vk) || held(vk), crate::launcher_keys::Around { place, world: playing, wheel: wheel_up });
+    let launcher = crate::launcher_keys::poll(|vk| menu_keys.has(vk) || held(vk), crate::launcher_keys::Around { place, world: playing, cinematic: true_cinematic, wheel: wheel_up });
     let mut took = if launcher.is_none() { crate::actions::poll(held, actual_seat, in_world, radial_wheel) } else { Default::default() };
     let ruled = launcher.as_ref().and_then(|done| {
         done.quiet.iter().for_each(|&vk| took.claimed.insert(vk));

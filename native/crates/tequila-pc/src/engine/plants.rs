@@ -573,10 +573,24 @@ pub(super) fn reaches() -> bool {
     REACHES.load(Relaxed)
 }
 
+/// Keep the engine's range for meshes. Extending it even to 1.25 times
+/// its value can make a tree disappear for a frame when a sector loads.
+/// Start the fade earlier instead. Small bushes need their distant picture
+/// even on the lowest tree quality. Explicit extras keep their old defaults.
+fn standard(name: &str) -> Option<String> {
+    let value = match name {
+        "LARP_PLANT_DISTANCE" | "LARP_PLANT_SMALL" => "1",
+        "LARP_PLANT_EARLY" | "LARP_PLANT_HOLD" => "0",
+        "LARP_PLANT_FADE" => "15",
+        _ => return None,
+    };
+    Some(value.into())
+}
+
 /// Puts the hold in place in the image at `base`, if it is the build it is
 /// known in. Call before the title runs.
-pub(super) fn install(hash: &str, base: usize) {
-    let var = |name: &str| std::env::var(name).ok();
+pub(super) fn install(hash: &str, base: usize, extras: bool) {
+    let var = |name: &str| std::env::var(name).ok().or_else(|| if extras { None } else { standard(name) });
     let hold = parse(var("LARP_PLANT_HOLD").as_deref());
     let early = parse_early(var("LARP_PLANT_EARLY").as_deref());
     let small = !var("LARP_PLANT_SMALL").is_some_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no" | "title"));
@@ -775,6 +789,19 @@ mod tests {
         // The title sets it anew (a menu): that is its own now.
         assert_eq!(s.step(5.0, |own| own - 1.0), Some(4.0));
         assert_eq!((s.step(4.0, |own| own - 1.0), s.own), (None, 5.0));
+    }
+
+    #[test]
+    fn small_bushes_have_a_picture_and_finish_fading_at_the_original_distance() {
+        let reach = parse_farther(standard("LARP_PLANT_DISTANCE").as_deref());
+        let fade = parse_fade(standard("LARP_PLANT_FADE").as_deref());
+        assert_eq!(standard("LARP_PLANT_SMALL").as_deref(), Some("1"));
+        assert_eq!(reach, 1.0);
+        assert_eq!(fade, 15.0);
+        let start = 70.0 * farther_by(reach, 70.0, fade - OWN_FADE);
+        assert!((start - fade - (70.0 - OWN_FADE)).abs() < 0.001);
+        assert_eq!(parse_early(standard("LARP_PLANT_EARLY").as_deref()), 0.0);
+        assert_eq!(parse(standard("LARP_PLANT_HOLD").as_deref()), 0);
     }
 
     #[test]
