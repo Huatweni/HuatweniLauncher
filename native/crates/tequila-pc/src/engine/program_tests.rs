@@ -171,6 +171,7 @@ fn every_change_of_the_engine_fits_the_program_and_the_others() {
             ("LARP_PC_EARLY_HEAPS", &[0x3_1F27, 0x3_1FFF]),
             ("LARP_LOD_GRADIENT", &[0xB_0760, 0x4E5_8060]),
             ("LARP_VEHICLE_LOD_GUARD", &[0x314_BC94]),
+            ("LARP_WATER_STEP", &[0x262_66F3, 0xAA_2A63, 0xAA_2A9A]),
         ] {
             let enabled = if option == "LARP_AUDIO_RING_8" { super::audio_cmd_ring::is_wanted() } else { super::enabled(option) };
             for &rva in sites {

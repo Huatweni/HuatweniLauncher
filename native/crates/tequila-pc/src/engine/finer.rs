@@ -39,6 +39,12 @@ fn scale(part: Option<f32>) -> f32 {
     part.filter(|&p| p > 0.0).map_or(1.0, |p| (1.0 / p).clamp(1.0, MOST))
 }
 
+/// Keep the usual streaming resolution while driving. LARP_DRIVING_TEXTURES=0
+/// restores the old speed gate when the user has not selected sharper textures.
+fn at_speed(sharper: bool, driving: bool, original: u32) -> u32 {
+    if sharper || driving { NOBODY_S.to_bits() } else { original }
+}
+
 /// Once a frame, on the thread that looks after the engine's settings.
 pub(crate) fn frame() {
     let on = WANTED.load(Relaxed);
@@ -50,12 +56,14 @@ pub(crate) fn frame() {
     let [ours, from, its] = [ours, from, its].map(|at| unsafe { &*(at as *const AtomicU32) });
     let new = scale(on.then(crate::render::upscaler::streaming_part));
     let was = f32::from_bits(ours.swap(new.to_bits(), Relaxed));
-    from.store(if on { NOBODY_S.to_bits() } else { its.load(Relaxed) }, Relaxed);
+    static DRIVING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let driving = *DRIVING.get_or_init(|| !std::env::var("LARP_DRIVING_TEXTURES").is_ok_and(|v| v.trim() == "0"));
+    from.store(at_speed(on, driving, its.load(Relaxed)), Relaxed);
     static WAS: AtomicBool = AtomicBool::new(false);
     if WAS.swap(on, Relaxed) != on || was != new {
         tracing::info!(
             "the engine: textures are loaded for a picture {new:.2} times as wide as the one it draws, and {} at speed",
-            if on { "not held back" } else { "held back" }
+            if on || driving { "not held back" } else { "held back" }
         );
     }
 }
@@ -103,6 +111,15 @@ pub(super) unsafe fn install(base: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driving_keeps_detail_without_needing_the_upscaler_scale() {
+        let own = 28.0_f32.to_bits();
+        assert_eq!(at_speed(false, false, own), own);
+        for (sharper, driving) in [(true, false), (true, true), (false, true)] {
+            assert_eq!(at_speed(sharper, driving, own), NOBODY_S.to_bits());
+        }
+    }
 
     #[test]
     fn as_much_finer_as_the_screen_is_larger_and_never_more_than_a_level() {

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
 use super::ahead::{Drawn, OFTEN, Wanted, often};
 use super::card;
@@ -132,7 +133,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     super::theirs::says(&pack);
     // SAFETY: the caller's.
     unsafe { raw::install(base, &pack, &device) }?;
-    let most = std::env::var("LARP_PC_RENDER_PIPELINES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(kept_here);
+    let most = std::env::var("LARP_PC_RENDER_PIPELINES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| super::pipelines::roomier(kept_here(), super::pipelines::memory_here()));
     let preload = Preload::asked(most);
     let most = preload.stays(most);
     let evicts = std::env::var("LARP_COLD_PSO_EVICT").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
@@ -275,6 +276,22 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
             })
         };
         thread("pc-alive".into(), Box::new(turns))?;
+    }
+    if super::kin::wanted() {
+        let (r, lists) = (r.clone(), descriptions.iter().map(|l| l.path.clone()).collect::<Vec<_>>());
+        let before = before.clone();
+        let follow = move || {
+            // SAFETY: a plain call on the thread itself.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+            r.programs.follow(|| {
+                let began = Instant::now();
+                let kin = super::kin::Listed::of(lists.iter().map(|l| l.as_path()), &before);
+                drop((lists, before));
+                tracing::info!(ms = began.elapsed().as_millis() as u64, "pc-kin: what stands beside what is known (LARP_SHADER_KIN=0: no guesses in play)");
+                kin
+            });
+        };
+        thread("pc-kin".into(), Box::new(follow))?;
     }
     // Nothing more is made ahead.
     let over = Arc::new(AtomicBool::new(false));

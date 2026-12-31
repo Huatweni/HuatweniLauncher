@@ -776,9 +776,13 @@ impl Files {
     }
 
     pub(crate) fn new(device: &ID3D12Device) -> Result<Arc<Files>, String> {
+        Card::new(device).map(Self::over)
+    }
+
+    pub(super) fn over(card: Arc<Card>) -> Arc<Files> {
         let first_left = Arc::new(AtomicU64::new(u64::MAX));
-        Ok(Arc::new(Files {
-            card: Card::new(device)?,
+        Arc::new(Files {
+            card,
             books: Mutex::new(Books { all: Vec::new(), free: VecDeque::new(), plain: BTreeMap::new(), store: Store::default(), leaving: VecDeque::new(), first_left: first_left.clone() }),
             buffers: RwLock::default(),
             reading: AtomicUsize::new(0),
@@ -793,7 +797,7 @@ impl Files {
             first_left,
             counts: Counts::default(),
             odd: Mutex::default(),
-        }))
+        })
     }
 
     /// Who writes the slots. (Once.)
@@ -1210,7 +1214,7 @@ impl Files {
 
     // ---- The card's end.
 
-    fn done(&self, what: Done) {
+    pub(super) fn done(&self, what: Done) {
         match what {
             Done::Filled(job) => self.publish(job),
             Done::Moved(tex) => self.moved(&tex),

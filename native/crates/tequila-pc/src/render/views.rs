@@ -397,6 +397,42 @@ const BRING: Duration = Duration::from_millis(50);
 /// And how long for one the title writes again and again (a film's picture, its own small map of depths): the slot shows the one before, which
 /// is a frame old, and the next frame has it.
 const BRING_AGAIN: Duration = Duration::from_millis(8);
+/// All of those together hold one frame up no longer than this. (While somebody drives fast a frame met up to twenty of them that came late, one after the
+/// other, and stood 100 to 160 ms.) What is left over shows the picture of a frame ago, as after a wait in vain. `LARP_PC_TEXTURE_WAIT` says another
+/// number of milliseconds; 0: without end, as before.
+const AGAIN_A_FRAME: Duration = Duration::from_millis(12);
+
+/// What is left of [`AGAIN_A_FRAME`].
+struct Patience {
+    most: Option<Duration>,
+    /// Which frame it was spent in, and how many microseconds.
+    frame: AtomicU64,
+    spent: AtomicU64,
+}
+
+impl Patience {
+    fn asked(value: Option<&str>) -> Patience {
+        let most = match value.map(|v| v.trim().parse::<u64>()) {
+            Some(Ok(0)) => None,
+            Some(Ok(n)) => Some(Duration::from_millis(n)),
+            _ => Some(AGAIN_A_FRAME),
+        };
+        Patience { most, frame: AtomicU64::new(u64::MAX), spent: AtomicU64::new(0) }
+    }
+
+    /// How long one more may be waited for in this frame.
+    fn left(&self, frame: u64) -> Duration {
+        let Some(most) = self.most else { return BRING_AGAIN };
+        if self.frame.swap(frame, Relaxed) != frame {
+            self.spent.store(0, Relaxed);
+        }
+        most.saturating_sub(Duration::from_micros(self.spent.load(Relaxed))).min(BRING_AGAIN)
+    }
+
+    fn took(&self, long: Duration) {
+        self.spent.fetch_add(long.as_micros() as u64, Relaxed);
+    }
+}
 
 /// What a slot waits for ([`Views::waits`]): a texture of the files is on its way to it, that is worth waiting for (nobody has in vain), and it is one
 /// the title writes itself, or has written [`COUNTED`] times since the slot shows it. Above these the slot counts what came to it.
@@ -464,6 +500,8 @@ pub(crate) struct Counts {
     without: AtomicU64,
     bringing: AtomicU64,
     bringing_most: AtomicU64,
+    /// Those that were not waited for any more, for others had held the frame up long enough ([`Patience`]).
+    unwaited: AtomicU64,
     samplers: AtomicU64,
     /// Records past the title's slots, and the highest number seen.
     beyond: AtomicU64,
@@ -698,6 +736,7 @@ pub(crate) struct Views {
     loose: Mutex<Vec<([u64; 2], u32, u32, Says)>>,
     traced: Mutex<Vec<Traced>>,
     pub(crate) counts: Counts,
+    patience: Patience,
     nulls: Mutex<HashMap<String, u64>>,
 }
 
@@ -829,6 +868,7 @@ impl Views {
             loose: Mutex::new(Vec::new()),
             traced: Mutex::default(),
             counts: Counts::default(),
+            patience: Patience::asked(std::env::var("LARP_PC_TEXTURE_WAIT").ok().as_deref()),
             nulls: Mutex::new(HashMap::new()),
         };
         v.empty();
@@ -2415,7 +2455,8 @@ impl Views {
         if now & WORTH == 0 {
             return self.finish_fade(slot);
         }
-        let (first, limit) = (now / CAME, if now & OFTEN != 0 { BRING_AGAIN } else { BRING });
+        let often = now & OFTEN != 0;
+        let (first, limit) = (now / CAME, if often { self.patience.left(super::frames::now()) } else { BRING });
         // (One the title writes itself may be written faster than it is brought. The next to come may have been read before the last write, the one
         // behind it was not: nobody waits for a third.)
         let there = |w: u8| w & COMING == 0 || w & WRITTEN != 0 && (w / CAME + COUNTED - first) % COUNTED >= 2;
@@ -2429,6 +2470,12 @@ impl Views {
         c.bringing.fetch_add(took, Relaxed);
         c.bringing_most.fetch_max(took, Relaxed);
         slow::spent(On::Textures, began.elapsed());
+        if often {
+            self.patience.took(began.elapsed());
+            if !came && limit.is_zero() {
+                c.unwaited.fetch_add(1, Relaxed);
+            }
+        }
         if !came {
             let w = waits.fetch_and(!WORTH, Release);
             if n < 12 {
@@ -2594,7 +2641,7 @@ impl Views {
         let (unborn, its, written) = self.unborn().values().fold((0, 0, 0), |(n, all, uav), v| (n + 1, all + v.len(), uav + usize::from(v.iter().any(|v| v.unordered))));
         let (entries, same) = c.entries();
         format!(
-            "views: {} own slots of borrowers emptied, {} slots found with a texture they did not keep; {} textures ({} MiB) ended with a place that was given back; {unborn} textures nothing was done with yet have {its} ({written} have some for shaders to write); {} records written (highest number {}, {} past the title's slots; {} by the emulation, for want of room; {} kinds of placed textures), {} places of ready tables ({} of them another record's, {} given views of their own when that one changed): {} of buffers, {} of constants ({} off 256 bytes; {} copied, {} KiB, {} of some looked at again had changed), {} of our textures, {} of file textures without memory, {} of ray structures, {} of others ({} shown; {} waited for by the work that reads them, {} of them in vain, {:.1} ms in all, the longest {:.1}), {} samplers, {} for one draw, {} of memory without a buffer, {} constants without a short address; ring: at most {} of {} blocks in a frame, {} too many, {} buffer SRVs reused; showing nothing: {n:?}",
+            "views: {} own slots of borrowers emptied, {} slots found with a texture they did not keep; {} textures ({} MiB) ended with a place that was given back; {unborn} textures nothing was done with yet have {its} ({written} have some for shaders to write); {} records written (highest number {}, {} past the title's slots; {} by the emulation, for want of room; {} kinds of placed textures), {} places of ready tables ({} of them another record's, {} given views of their own when that one changed): {} of buffers, {} of constants ({} off 256 bytes; {} copied, {} KiB, {} of some looked at again had changed), {} of our textures, {} of file textures without memory, {} of ray structures, {} of others ({} shown; {} waited for by the work that reads them, {} of them in vain, {:.1} ms in all, the longest {:.1}, {} no longer because the frame had stood enough), {} samplers, {} for one draw, {} of memory without a buffer, {} constants without a short address; ring: at most {} of {} blocks in a frame, {} too many, {} buffer SRVs reused; showing nothing: {n:?}",
             c.vacated.load(Relaxed),
             c.stale.load(Relaxed),
             c.ended.load(Relaxed),
@@ -2622,6 +2669,7 @@ impl Views {
             c.without.load(Relaxed),
             c.bringing.load(Relaxed) as f64 / 1000.0,
             c.bringing_most.load(Relaxed) as f64 / 1000.0,
+            c.unwaited.load(Relaxed),
             c.samplers.load(Relaxed),
             c.transient.load(Relaxed),
             c.loose.load(Relaxed),
@@ -4152,6 +4200,25 @@ impl PtSlots {
         }
         Some(&self.entries)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn late_pictures_hold_one_frame_up_only_so_long() {
+    let p = Patience::asked(None);
+    // A frame that met twenty of them stood 160 ms.
+    let stood = (0..20).fold(Duration::ZERO, |sum, _| {
+        let left = p.left(7);
+        p.took(left);
+        sum + left
+    });
+    assert_eq!(stood, AGAIN_A_FRAME);
+    assert_eq!((p.left(7), p.left(8)), (Duration::ZERO, BRING_AGAIN), "the next frame begins anew");
+    let before = Patience::asked(Some("0"));
+    before.took(Duration::from_secs(1));
+    assert_eq!(before.left(1), BRING_AGAIN);
+    let other = Patience::asked(Some(" 5 "));
+    assert_eq!(other.left(1), Duration::from_millis(5));
 }
 
 #[cfg(test)]

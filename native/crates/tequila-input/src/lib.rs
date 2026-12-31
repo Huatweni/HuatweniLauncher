@@ -73,7 +73,7 @@ pub use haptics::{DUALSENSE_MOD, defer_to_mod as defer_haptics_to_mod, set_gain_
 pub use playstation::{TriggerRow, set_lightbar, set_trigger_strength};
 pub use xbox_led::set_other_light;
 /// Which key does what when the launcher's `truekeys.ini` rules: for a panel, and for the pictures of the keys.
-pub use launcher_keys::{truekeys_active, truekeys_key, truekeys_keys};
+pub use launcher_keys::{launcher_hotkey, truekeys_active, truekeys_key, truekeys_keys};
 pub use vehicle::{AutoCenterMode, auto_center_hook_active};
 
 /// External input mods whose cursor lock / look-hook ownership we cooperate with.
@@ -278,6 +278,7 @@ fn survived<T>(once: &'static Once, what: &str, work: impl FnOnce() -> T) -> Opt
 pub fn window_message(window: isize, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
     static ONCE: Once = Once::new();
     survived(&ONCE, "a message of the window's was not understood", || {
+        frame::window_message(message, lparam);
         ways::window_message(message, wparam);
         keys::window_message(message, wparam, lparam);
         mnk::window_message(window as _, message, wparam, lparam)

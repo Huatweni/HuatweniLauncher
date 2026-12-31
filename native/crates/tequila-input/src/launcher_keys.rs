@@ -106,6 +106,26 @@ pub(crate) fn map() -> Option<Arc<Map>> {
     MAP.read().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// The launcher's private shortcuts give way to the player's own controls.
+pub fn launcher_hotkey(stock: u8) -> Option<u8> {
+    let Some(map) = map() else { return Some(stock) };
+    shortcut(&map, stock)
+}
+
+fn shortcut(map: &Map, stock: u8) -> Option<u8> {
+    let vk = map.shortcuts.get(&stock).copied().unwrap_or(stock);
+    (vk != 0 && !map.uses_key(vk) && map.pressure_key != Some(vk)).then_some(vk)
+}
+
+#[test]
+fn shortcuts_yield_to_game_actions_and_allow_off() {
+    let map = Map::read("[options]\nfirst_person_key=F2\ncursor_key=off\n[native]\nF3=JUMP\n");
+    assert_eq!(shortcut(&map, 0x72), None);
+    assert_eq!(shortcut(&map, 0x75), None);
+    assert_eq!(shortcut(&map, 0x76), Some(0x71));
+    assert_eq!(shortcut(&map, 0x77), Some(0x77));
+}
+
 pub(crate) fn name(action: u32) -> String {
     map().map(|map| map.name(action).to_owned()).unwrap_or_default()
 }
@@ -435,11 +455,15 @@ impl Hand {
         let wheel = wants.actions.iter().find(|(action, ..)| *action == WHEEL).map(|(.., vk)| *vk);
         // In the radio's menu the keys on both sides of the bar take the station before and after, as a notch of the wheel does.
         let radio = wants.front.contains(&"radio") && active.get(STATIONS[1]).is_some();
+        // With the holster action also sent by name, the game equips a pistol
+        // instead of keeping LB down for the wheel. Let the physical button
+        // handle both tap and hold. Other keys and the radio retain their actions.
+        let exclusive = wheel.filter(|_| !radio && (active.get(WHEEL).is_some() || self.ways.contains_key(&WHEEL)));
         let beside = |action: u32| BESIDE.iter().position(|beside| radio && *beside == action);
         let sides = wants.actions.iter().filter_map(|&(action, value, vk)| Some((STATIONS[beside(action)?], value, vk))).collect::<Vec<_>>();
         let rest = wants.actions.iter().filter(|(.., vk)| sides.iter().all(|(.., side)| side != vk));
         for &(action, value, vk) in rest.chain(&sides) {
-            if value == 0.0 {
+            if value == 0.0 || (exclusive == Some(vk) && action != WHEEL) {
                 continue;
             }
             if let Some((right, axis, how_far)) = pushes(map, action, value) {
@@ -558,11 +582,9 @@ pub(crate) fn rules(world: bool) -> bool {
     })
 }
 
-// Reserve only the phone's two keys in both input paths. Drivers need A/D for steering,
-// so route the arrow keys to the pad instead of their usual vehicle actions.
-fn phone_keys(place: Place) -> [u8; 2] {
-    if place.drives() || place.flies() { [0x25, 0x27] } else { *b"AD" }
-}
+// The phone remains visible during calls. Reserve only the arrows so walking
+// and steering keep their normal lateral inputs in every seat.
+const PHONE_KEYS: [u8; 2] = [0x25, 0x27];
 
 fn phone_buttons(done: &mut Done, keys: [u8; 2], held: impl Fn(u8) -> bool) {
     done.quiet.extend(keys);
@@ -571,23 +593,16 @@ fn phone_buttons(done: &mut Done, keys: [u8; 2], held: impl Fn(u8) -> bool) {
 }
 
 #[test]
-fn phone_navigation_leaves_driving_keys_free() {
-    for place in [Place::Foot, Place::Passenger, Place::Car, Place::Motorbike, Place::Bicycle, Place::Boat, Place::Plane, Place::Heli] {
-        let driving = !matches!(place, Place::Foot | Place::Passenger);
-        let [left, right] = if driving { [0x25, 0x27] } else { *b"AD" };
-        for (key, button) in [(left, crate::pad::LEFT), (right, crate::pad::RIGHT)] {
-            let mut done = Done::default();
-            let keys = phone_keys(place);
-            phone_buttons(&mut done, keys, |k| k == key);
-            assert_eq!(done.buttons, button, "{place:?}");
-            assert_eq!(done.quiet.as_slice(), &[left, right]);
-            for k in b"WASD " {
-                if driving || !b"AD".contains(k) {
-                    assert!(!keys.contains(k) && !done.quiet.contains(k));
-                }
-            }
-        }
+fn phone_navigation_leaves_walking_and_driving_keys_free() {
+    for (key, button) in [(0x25, crate::pad::LEFT), (0x27, crate::pad::RIGHT)] {
+        let mut done = Done::default();
+        phone_buttons(&mut done, PHONE_KEYS, |k| k == key || b"WASD".contains(&k));
+        assert_eq!(done.buttons, button);
+        assert_eq!(done.quiet.as_slice(), &[0x25, 0x27]);
     }
+    let mut walking = Done::default();
+    phone_buttons(&mut walking, PHONE_KEYS, |k| b"AD".contains(&k));
+    assert_eq!(walking.buttons, 0);
 }
 
 /// The launcher's keys in this frame; `None` while they do not rule. `held`: whether a key or a button of the mouse is down.
@@ -622,7 +637,7 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
         }
         hand.phone = (now + 50, visible);
     }
-    let phone = (around.world && hand.phone.1 && !around.wheel).then(|| phone_keys(around.place));
+    let phone = (around.world && hand.phone.1 && !around.wheel).then_some(PHONE_KEYS);
     let activity = if around.wheel { None } else { crate::pressure::activity(&active, &held,
         native_actions::right_stick_context(crate::vehicle::seat) == native_actions::StickContext::Minigame) };
     if hand.player.activity != activity && tell_all() {

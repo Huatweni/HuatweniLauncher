@@ -286,6 +286,13 @@ pub(super) fn memory_here() -> u64 {
 pub(crate) fn kept_here() -> usize {
     kept_with(memory_here())
 }
+/// `most` may stay by [`kept_with`]; on a PC with 20 GB of memory or more three times [`KEPT`], so that everything earlier runs drew with, what is often
+/// drawn with and what is likely are there from the start (Tequila 1.0.1). A player of some weeks has drawn with more than the 6,144 that came ahead
+/// before: whatever was over stood in the way of a draw in every session, 60 to 1,400 ms each.
+pub(super) fn roomier(most: usize, memory: u64) -> usize {
+    if most < KEPT || memory >> 30 < 20 { most } else { most.max(3 * KEPT) }
+}
+
 /// So many turns a state stays at least after a draw wanted it.
 pub(crate) const STAYS: u32 = 60;
 
@@ -2832,6 +2839,8 @@ pub(crate) mod tests {
     fn a_pc_with_more_memory_keeps_more_of_them() {
         // Windows says a little less than there is.
         assert_eq!([8, 16, 32, 64].map(|gb: u64| kept_with((gb << 30) - (900 << 20))), [KEPT, KEPT, 2 * KEPT, 4 * KEPT]);
+        assert_eq!([8, 16, 32, 64].map(|gb: u64| roomier(kept_with((gb << 30) - (900 << 20)), (gb << 30) - (900 << 20))), [KEPT, KEPT, 3 * KEPT, 4 * KEPT]);
+        assert_eq!(roomier(500, 32 << 30), 500, "the player's own number");
         assert!(kept_here() >= KEPT);
         // A thread that sleeps is not at work.
         let at_work = AtWork::now();

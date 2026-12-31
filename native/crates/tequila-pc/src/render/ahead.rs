@@ -279,18 +279,19 @@ impl Drawn {
     }
 
     /// Something is drawn with a pipeline. `words`: how the engine described it.
-    pub(crate) fn note(&self, of: &Pipeline, quad: bool, words: &[u8]) {
+    pub(crate) fn note(&self, of: &Pipeline, quad: bool, words: &[u8]) -> bool {
         let name = name_of(of, quad);
         if self.known.read().unwrap_or_else(PoisonError::into_inner).contains(&name) {
-            return;
+            return false;
         }
         if !self.known.write().unwrap_or_else(PoisonError::into_inner).insert(name) {
-            return;
+            return false;
         }
         if !self.append(Entry::Pipeline(words.into(), u32::from(quad))) {
             // Allow a subsequent observation to retry after a burst.
             self.known.write().unwrap_or_else(PoisonError::into_inner).remove(&name);
         }
+        true
     }
 
     /// These were drawn with in the last minutes, the latest first: the next start makes them before others.
@@ -1054,7 +1055,7 @@ mod tests {
             let (drawn, all) = Drawn::open(&at).expect("a list");
             (drawn, all.iter().map(|(p, _)| p.compute.unwrap()).collect::<Vec<_>>())
         };
-        let note = |d: &Drawn, all: &[u64]| all.iter().for_each(|&h| d.note(&of(&compute(h)), false, &compute(h)));
+        let note = |d: &Drawn, all: &[u64]| all.iter().for_each(|&h| _ = d.note(&of(&compute(h)), false, &compute(h)));
         let (drawn, _) = open();
         note(&drawn, &[1, 2, 3, 4, 5]);
         drawn.lately(&[]);

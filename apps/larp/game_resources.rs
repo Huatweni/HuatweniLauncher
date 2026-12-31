@@ -37,8 +37,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "{title}\0"
    VALUE "ProductName", "{title}\0"
-   VALUE "ProductVersion", "3.2.7\0"
-   VALUE "FileVersion", "3.2.7\0"
+   VALUE "ProductVersion", "3.2.8\0"
+   VALUE "FileVersion", "3.2.8\0"
   END
  END
  BLOCK "VarFileInfo"

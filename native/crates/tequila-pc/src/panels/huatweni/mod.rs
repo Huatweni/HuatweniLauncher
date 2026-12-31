@@ -71,7 +71,7 @@ pub(super) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     const STILL_DOWN: isize = 1 << 30;
     const RETURN: usize = 0x0d;
     const F4: usize = 0x73;
-    const F7: usize = 0x76;
+    const F7: u8 = 0x76;
     const COUNTER: u8 = own_keys::STOCK[1];
     const WINDOW: u8 = own_keys::STOCK[0];
     const SHOT: u8 = own_keys::STOCK[2];
@@ -89,7 +89,7 @@ pub(super) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             }
             true
         }
-        WM_KEYDOWN if !listens && wparam == F7 && super::open() => {
+        WM_KEYDOWN if !listens && tequila_input::launcher_hotkey(F7).is_some_and(|vk| wparam == usize::from(vk)) && super::open() => {
             if !again {
                 settings::change_first_person();
             }

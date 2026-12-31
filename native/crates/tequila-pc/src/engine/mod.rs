@@ -16,6 +16,8 @@ mod buffer_deadline;
 mod bvh_pool;
 pub mod color_filter;
 mod crashguard;
+mod drawn_steps;
+mod junctionguard;
 pub mod crowds;
 mod csm_tuning;
 pub mod cutscene_bars;
@@ -47,6 +49,7 @@ mod lone_objects;
 mod object_room;
 pub(crate) mod order;
 mod patch_pair;
+mod streamed_geom_eh;
 mod phone_exposure;
 pub mod placement;
 mod plant_models;
@@ -83,11 +86,16 @@ mod tree_fade;
 mod tree_quality;
 pub(crate) mod ultra;
 mod uploads;
+mod vehcontacts;
 mod vehfree;
 mod vehicle_lod;
 mod vehlock;
 pub mod view_angle;
 mod view_guard;
+mod water_step;
+// (Of its two parts we use the one for slow frames; the draws' search stays with `view_guard`.)
+#[allow(dead_code)]
+mod title_perf_eh;
 mod view_watch;
 mod wait_events;
 mod watchdog_table;
@@ -218,6 +226,7 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
         effects::install(base)?;
         empty_buffer::install(base)?;
         finer::install(base)?;
+        streamed_geom_eh::install(crate::title::BUILD, base)?;
         first_person::install(base, hooks)?;
         view_angle::install(base)?;
         crowds::install(base, hooks)?;
@@ -243,7 +252,9 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     // (Both ways to have finer trees change the same calls: ours, or the one that goes by `tree_quality` alone.)
     let far = extra(&["LARP_PLANT_"]);
     plants::install(crate::title::BUILD, base, far);
-    if !(far && plant_models::install(crate::title::BUILD, base)) && !plants::reaches() {
+    // Zero plant overrides are sent by the launcher even on an untouched profile.
+    let detail = !far && enabled("LARP_DRIVING_DETAIL") && enabled("LARP_TREE_DETAIL");
+    if !((far || detail) && plant_models::install(crate::title::BUILD, base, detail)) && !plants::reaches() {
         // SAFETY: by contract.
         unsafe { tree_quality::install(crate::title::BUILD, base) }?;
     }
@@ -292,6 +303,17 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     watchdog_table::install(crate::title::BUILD, base);
     // SAFETY: by contract.
     unsafe { view_guard::install(crate::title::BUILD, base) };
+    // (Tequila 1.0.1: a stop of the title's own on slow frames. `LARP_SLOW_FRAMES=0`: as it was.)
+    title_perf_eh::slow_frames(base);
+    // (Tequila 1.0.1: a vehicle's contacts are let go once, a junction that is gone is not read, things on shelves do not count as moving for the light
+    // that is reflected, and shallow water goes by the clock.)
+    // SAFETY: by contract.
+    unsafe {
+        vehcontacts::install(crate::title::BUILD, base);
+        junctionguard::install(crate::title::BUILD, base);
+        drawn_steps::install(base);
+        water_step::install(base);
+    }
     // (Foam and ripples of small waters, on unless `LARP_WATER_DISTURBER_ORDER=0`. It compares the lock `spins` replaces in `finish`.)
     // SAFETY: by contract.
     unsafe { water_order::install(crate::title::BUILD, base) };

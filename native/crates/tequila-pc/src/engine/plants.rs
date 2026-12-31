@@ -591,8 +591,13 @@ fn standard(name: &str) -> Option<String> {
 /// known in. Call before the title runs.
 pub(super) fn install(hash: &str, base: usize, extras: bool) {
     let var = |name: &str| std::env::var(name).ok().or_else(|| if extras { None } else { standard(name) });
-    let hold = parse(var("LARP_PLANT_HOLD").as_deref());
-    let early = parse_early(var("LARP_PLANT_EARLY").as_deref());
+    let (hold, early) = if !extras && super::enabled("LARP_TREE_DETAIL") {
+        // Ask for the next sharper picture before it fills the screen.
+        // Keep it through brief occlusion, subject to the existing memory limits.
+        (3000, 1.0)
+    } else {
+        (parse(var("LARP_PLANT_HOLD").as_deref()), parse_early(var("LARP_PLANT_EARLY").as_deref()))
+    };
     let small = !var("LARP_PLANT_SMALL").is_some_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no" | "title"));
     let farther = parse_farther(var("LARP_PLANT_DISTANCE").as_deref());
     let fade_over = parse_fade(var("LARP_PLANT_FADE").as_deref());

@@ -887,6 +887,7 @@ fn look_at_keys() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_MENU};
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     static F3: Hotkey = Hotkey::new();
+    let Some(vk) = tequila_input::launcher_hotkey(VK_F3 as u8) else { return };
     // SAFETY: plain questions.
     let down = |vk: u16| unsafe { GetAsyncKeyState(vk.into()) } < 0;
     let ours = || {
@@ -897,9 +898,9 @@ fn look_at_keys() {
             && !crate::panels::open()
             && !tequila_input::mnk::capturing_rebind()
             && !down(VK_MENU)
-            && !tequila_input::mnk::bound_keys().iter().any(|(_, keys)| keys.contains(&(VK_F3 as u8)))
+            && !tequila_input::mnk::bound_keys().iter().any(|(_, keys)| keys.contains(&vk))
     };
-    if F3.pressed(down(VK_F3), ours) {
+    if F3.pressed(down(u16::from(vk)), ours) {
         change_neural_rendering();
     }
 }

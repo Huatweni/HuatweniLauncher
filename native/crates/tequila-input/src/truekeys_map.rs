@@ -111,9 +111,9 @@ fn kind(name: &str) -> Kind {
         A
     } else if is(&["FRONTEND_CANCEL", "FRONTEND_RRIGHT", "GAME_MENU_CANCEL", "MAP_MENU_CANCEL"]) {
         B
-    } else if is(&["FRONTEND_X", "FRONTEND_RLEFT", "GAME_MENU_OPTION", "MAP_MENU_OPTION", "FRONTEND_DELETE", "FRONTEND_PHOTO_MODE"]) {
+    } else if is(&["FRONTEND_X", "FRONTEND_RLEFT", "GAME_MENU_OPTION", "MAP_MENU_OPTION", "FRONTEND_DELETE", "FRONTEND_PHOTO_MODE", "POI_CARD_SWAP"]) {
         X
-    } else if is(&["FRONTEND_Y", "FRONTEND_RUP", "GAME_MENU_EXTRA_OPTION", "MAP_MENU_EXTRA_OPTION", "MAP_POI"]) {
+    } else if is(&["FRONTEND_Y", "FRONTEND_RUP", "GAME_MENU_EXTRA_OPTION", "MAP_MENU_EXTRA_OPTION", "MAP_POI", "POI_CARD_CONTEXTUAL"]) {
         Y
     } else if is(&["FRONTEND_LB", "GAME_MENU_TAB_LEFT", "GAME_MENU_TAB_LEFT_ALT"]) {
         LEFT_SHOULDER
@@ -198,6 +198,7 @@ pub(crate) struct Map {
     tap: u32,
     long: u32,
     pub mouse: Mouse,
+    pub shortcuts: HashMap<u8, u8>,
     pub pressure_note: bool,
     pub pressure_key: Option<u8>,
     pub pressure_counts: Option<f32>,
@@ -332,6 +333,19 @@ impl Map {
         };
         let mut groups: HashMap<String, String> = HashMap::new();
         lines(Box::new(|section, name, value| match (section, name) {
+            ("options", "neural_key" | "cursor_key" | "first_person_key" | "center_key") => {
+                let stock = match name {
+                    "neural_key" => 0x72,
+                    "cursor_key" => 0x75,
+                    "first_person_key" => 0x76,
+                    _ => 0x77,
+                };
+                if value.eq_ignore_ascii_case("off") {
+                    map.shortcuts.insert(stock, 0);
+                } else if let Some(vk) = key(value) {
+                    map.shortcuts.insert(stock, vk);
+                }
+            }
             ("options", "pressure_note") => map.pressure_note = switch(value).unwrap_or(false),
             ("options", "pressure_key") => map.pressure_key = key(value),
             ("options", "pressure_counts") => map.pressure_counts = number(value).filter(|n| *n >= 1.0),

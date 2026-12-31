@@ -39,7 +39,7 @@ pub(super) fn tuned(room: u64) -> bool {
 /// Include physical headroom in burst checks and the tuned unused-mip reserve.
 /// Never cut the budget itself: live effects also use it.
 pub(super) fn headroom(room: u64, fg: bool) -> u64 {
-    usual_headroom(room, fg).max(room.saturating_sub(governor::target()))
+    usual_headroom(room, fg).max(room.saturating_sub(governor::burst_target()))
 }
 
 /// Match card::trim_short's entry margin for burst checks and unused textures.
@@ -58,7 +58,7 @@ impl Pressure {
     /// enter and leave Tight on the same sample, including the 256 MiB exit margin.
     /// Keep that DXGI latch separate from the governor's hysteresis.
     pub(super) fn sample(room: u64, used: u64, was_short: bool, fg: bool) -> (Self, bool) {
-        Self::with_cache(room, used, was_short, fg, governor::target(), governor::tight())
+        Self::with_cache(room, used, was_short, fg, governor::cache_target(), governor::tight())
     }
 
     fn with_cache(room: u64, used: u64, was_short: bool, fg: bool, target: u64, tight: bool) -> (Self, bool) {

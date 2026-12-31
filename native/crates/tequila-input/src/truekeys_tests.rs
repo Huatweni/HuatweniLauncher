@@ -238,9 +238,9 @@ fn launcher_keypad_and_pause_keys_are_real_keys() {
 
 #[test]
 fn map_actions_work_without_unrelated_keys_on_the_same_line() {
-    let map = Map::read("[native]\nJ = MAP_POI\nK = MAP_MENU_UP\nL = MAP_MENU_DOWN\nO = GAME_MENU_UP_ALT\nP = GAME_MENU_DOWN_ALT\n");
+    let map = Map::read("[native]\nJ = MAP_POI\nK = MAP_MENU_UP\nL = MAP_MENU_DOWN\nO = GAME_MENU_UP_ALT\nP = GAME_MENU_DOWN_ALT\nI = POI_CARD_CONTEXTUAL\nU = POI_CARD_SWAP\n");
     let screen = Now { menu: true, map: true, ..Now::default() };
-    for (vk, button) in [(b'J', Y), (b'K', UP), (b'L', DOWN), (b'O', UP), (b'P', DOWN)] {
+    for (vk, button) in [(b'J', Y), (b'K', UP), (b'L', DOWN), (b'O', UP), (b'P', DOWN), (b'I', Y), (b'U', X)] {
         assert_eq!(at_once(&map, &[vk], screen).in_menu(&map), button);
     }
 }
@@ -343,4 +343,35 @@ fn a_key_that_is_overridden_is_not_offered() {
     assert_eq!(map.key_of("car", "pad:LS_UP"), None, "Num8 moves the arm there");
     assert_eq!(map.key_of("bicycle", "layer:radio"), None, "Q brakes there");
     assert_eq!(map.keys_of("foot", "LOOK_BEHIND"), [b'C', 4]);
+}
+
+/// Read the launcher's saved context shortcuts and verify their complete timed sequences.
+#[test]
+fn launcher_context_shortcuts() {
+    let (Some(path), Some(original)) = (std::env::var_os("HOTKEY_TABLE"), std::env::var_os("HOTKEY_INI")) else { return };
+    let path = std::path::Path::new(&path);
+    let initial = Map::read(&std::fs::read_to_string(original).unwrap());
+    for line in std::fs::read_to_string(path.with_extension("layers")).unwrap().lines() {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        let [index, label, old, sequence] = fields[..] else { panic!("{line}") };
+        let (section, _) = sequence.trim_start_matches('#').split_once(':').unwrap();
+        let moved = Map::read(&std::fs::read_to_string(path.with_extension(format!("layer{index}.ini"))).unwrap());
+        let before = initial.sections[section].line(key(old).unwrap()).unwrap();
+        assert!(!before.is_empty(), "{label}");
+        assert_eq!(moved.sections[section].line(b'J'), Some(before), "{label}");
+        for word in before {
+            match word.what {
+                What::Action(id, scale) => {
+                    let keys = moved.keys_doing(section, id, scale);
+                    assert!(keys.contains(&b'J'), "{label}: {}", moved.name(id));
+                }
+                What::Key(alias) if alias != F15 => {
+                    for id in moved.native(alias) {
+                        assert!(moved.keys_doing(section, id, 1.0).contains(&b'J'), "{label}: {}", moved.name(id));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }

@@ -4,6 +4,7 @@
 //! ([`super::device::described`]). An object's address is used again when it is gone, so the description decides: another one at the same address
 //! is another pipeline.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,14 @@ use super::light;
 use super::objects;
 use super::pipelines::{KEPT, Made, Missing, Pipelines};
 use super::slow::{self, On};
+
+/// With less memory free than this nothing is made that is only likely to be drawn with ([`Programs::guess`]).
+const ROOMY: u64 = 2 << 30;
+const ROOMY_COMMIT: u64 = 4 << 30;
+
+fn has_headroom(free: Option<super::prepare::Headroom>) -> bool {
+    free.is_some_and(|f| f.ram >= ROOMY && f.commit >= ROOMY_COMMIT)
+}
 
 /// After so many turns what was drawn with in them is written down ([`Drawn::lately`]).
 const LATELY: u32 = 120;
@@ -100,6 +109,8 @@ pub(crate) struct Programs {
     wait: Duration,
     /// The list of what is drawn with, for the next start.
     drawn: Option<Drawn>,
+    /// Hears what play draws with that nobody drew with before ([`Self::follow`]).
+    news: OnceLock<Sender<Pipeline>>,
     pub(crate) counts: Counts,
     failed: Mutex<Vec<String>>,
 }
@@ -115,6 +126,8 @@ pub(crate) struct Counts {
     waited_us: AtomicU64,
     /// Threads whose draw waits now.
     standing: AtomicU64,
+    /// Pipelines nobody drew with yet that were made in play because they are likely next ([`super::kin`]).
+    guesses: AtomicU64,
 }
 
 impl Program {
@@ -146,7 +159,7 @@ impl Program {
 
 impl Programs {
     pub(crate) fn new(pipelines: Pipelines, describe: Describe, wait: Duration) -> Programs {
-        Programs { pipelines, describe, by_object: RwLock::default(), seconds: Map::default(), wait, drawn: None, counts: Counts::default(), failed: Mutex::default() }
+        Programs { pipelines, describe, by_object: RwLock::default(), seconds: Map::default(), wait, drawn: None, news: OnceLock::new(), counts: Counts::default(), failed: Mutex::default() }
     }
 
     /// Writes down from now on what is drawn with.
@@ -248,9 +261,41 @@ impl Programs {
     }
 
     fn note(&self, of: &Pipeline, quad: bool, words: &[u8]) {
-        if let Some(d) = &self.drawn {
-            d.note(of, quad, words);
+        if let Some(d) = &self.drawn
+            && d.note(of, quad, words)
+            && !quad
+            && super::frames::world_drawn()
+            && let Some(news) = self.news.get()
+        {
+            let _ = news.send(of.clone());
         }
+    }
+
+    /// Has made what is likely now, whenever play draws with something nobody drew with before ([`super::kin`]). For a thread of its own; `kin` takes its
+    /// time.
+    pub(super) fn follow(&self, kin: impl FnOnce() -> super::kin::Listed) {
+        let (tell, hears) = channel();
+        let mut kin = kin();
+        if self.news.set(tell).is_err() {
+            return;
+        }
+        for of in hears {
+            for likely in kin.met(&of) {
+                if self.counts.guesses.load(Relaxed) < super::kin::MOST && self.guess(&likely) {
+                    self.counts.guesses.fetch_add(1, Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Takes a pipeline from disk that is only likely to be drawn with. (Compiling one takes a hundred times as long: that waits until somebody draws with
+    /// it.) Whether it did: not without memory to spare.
+    fn guess(&self, of: &Pipeline) -> bool {
+        let kept = has_headroom(super::prepare::Headroom::now()) && self.pipelines.missing(of, false).is_ok_and(|m| matches!(m, Missing::Nothing));
+        if kept {
+            drop(self.pipelines.prepare_next(of, false));
+        }
+        kept
     }
 
     /// What an API object of the engine's draws with. `None`: nobody knows it.
@@ -394,7 +439,7 @@ impl Programs {
         format!(
             "pipelines: {} objects of the engine's ({} not understood), {} made in {:.0} ms of threads (longest {:.0} ms), {} of them from disk in {:.0} ms, {} gone again ({} \
              may stay), {} waiting, {} failed; \
-             {} draws left out until theirs is there, {} for good; waited {} ms; {} root signatures; {}; {} drawn with so far, in all runs; {} begun ahead and then waited for; {}",
+             {} draws left out until theirs is there, {} for good; waited {} ms; {} root signatures; {}; {} drawn with so far, in all runs; {} begun ahead and then waited for; {} guessed in play; {}",
             n(&c.objects),
             n(&c.unknown),
             s.made,
@@ -413,6 +458,7 @@ impl Programs {
             self.pipelines.kept(),
             self.drawn.as_ref().map_or(0, Drawn::len),
             s.raised,
+            n(&c.guesses),
             super::meshtrim::line(),
         )
     }

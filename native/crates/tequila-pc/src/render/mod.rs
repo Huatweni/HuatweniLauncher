@@ -83,6 +83,7 @@ pub(crate) mod handles {
 pub(crate) mod hdr;
 mod hooks;
 pub(crate) mod kept;
+mod kin;
 pub(crate) mod labels;
 pub(crate) mod laid;
 pub(crate) mod light;

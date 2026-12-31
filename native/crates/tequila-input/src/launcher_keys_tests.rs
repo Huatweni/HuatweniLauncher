@@ -385,3 +385,16 @@ fn wheel_and_pickup_follow_their_own_keys_at_the_boot() {
         assert_eq!(prompt("OPEN_WHEEL_MENU"), Some(key));
     }
 }
+
+#[test]
+fn the_wheel_key_holds_only_lb_even_when_the_holster_shares_it() {
+    let active = Active::of(&[
+        ("OPEN_WHEEL_MENU", S_LB, 0), ("VEH_TOGGLE_HOLSTER", S_LB, 0),
+        ("TOGGLE_HOLSTER", S_LB, 0), ("PREV_CAMERA", S_LB, 0),
+    ]);
+    for place in [Place::Foot, Place::Car, Place::Passenger, Place::Motorbike, Place::Boat] {
+        let (done, names, _) = press(&[9], place, &active, &[]);
+        assert_eq!(done.buttons, LEFT_SHOULDER, "{place:?}");
+        assert!(names.is_empty(), "{place:?}: {names:?}");
+    }
+}

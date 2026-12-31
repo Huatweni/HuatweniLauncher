@@ -3398,7 +3398,7 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
         PAD_CURSOR_HIDDEN.store(false, Relaxed);
     }
     if message == wm::WM_KEYDOWN
-        && wparam == 0x75 /* VK_F6 */
+        && crate::launcher_hotkey(0x75).is_some_and(|vk| wparam == usize::from(vk))
         && (lparam & (1 << 30)) == 0
         && !crate::held_out()
         && should_handle_f6(enabled(), crate::external_input_mod(), crate::gameinput_shim::external_gameinput_hooked())
@@ -3489,7 +3489,7 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
                         tracing::info!(active = next, "mouse and keyboard: force on-foot mode toggled (F5)");
                         crate::tell(if next { "Keyboard driving off: keys act as on foot" } else { "Keyboard driving on" });
                     }
-                    0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() => {
+                    _ if crate::launcher_hotkey(0x77).is_some_and(|vk| wparam == usize::from(vk)) && crate::vehicle::auto_center_hook_active() => {
                         let next = crate::vehicle::cycle_auto_center();
                         let _ = set_vehicle_auto_center_mode(next);
                         crate::tell(&format!("Vehicle camera auto-center: {}", next.as_str()));

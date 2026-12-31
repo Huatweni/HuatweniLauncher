@@ -83,6 +83,9 @@ mod at {
 
 /// How wide the title makes a change at most, and how wide it is here, metres.
 const OWN: f32 = 5.0;
+/// Move the last close-up change of a royal palm from 18 to 36 m.
+/// Keep the entire blend outside the old close-up distance.
+const DRIVING: (f32, f32) = (2.0, 10.0);
 const WIDE: f32 = 25.0;
 /// Which part of the last mesh's end the one before it may reach.
 const ROOM: f32 = 0.96;
@@ -513,10 +516,13 @@ pub(super) fn live() {
 
 /// Puts it in place in the image at `base`, if it is the build it is known in.
 /// Call before the title runs. Answers whether it is in.
-pub(super) fn install(hash: &str, base: usize) -> bool {
+pub(super) fn install(hash: &str, base: usize, detail: bool) -> bool {
     let var = |name: &str| std::env::var(name).ok();
-    let ask = parse(var("LARP_PLANT_MODELS").as_deref(), super::plants::MODELS);
-    let fade = parse_fade(var("LARP_PLANT_MODELS_FADE").as_deref());
+    let (ask, fade) = if detail {
+        DRIVING
+    } else {
+        (parse(var("LARP_PLANT_MODELS").as_deref(), super::plants::MODELS), parse_fade(var("LARP_PLANT_MODELS_FADE").as_deref()))
+    };
     let trace = var("LARP_PLANT_TRACE").is_some_and(|v| v.trim() == "1");
     // With the farther reach the meshes would change farther away too, but not
     // for every pass alike.
@@ -615,6 +621,15 @@ mod tests {
         assert_eq!(loaded(2, 100, 3, 0, true), (0, -1));
         assert_eq!(loaded(2, 100, 3, 2, true), (2, -1));
         assert_eq!(loaded(1, 100, 2, 7, false), (2, -1));
+    }
+
+    #[test]
+    fn driving_finishes_the_close_up_before_the_old_change_begins() {
+        let (scale, fade) = DRIVING;
+        let e = stretched(&PALM, 3, scale);
+        assert_eq!(e, [36.0, 60.0, 90.0, PALM[3]]);
+        assert_eq!(choose(&e, 3, 25.0, fade), (0, -1));
+        assert_eq!(choose(&e, 3, 18.0, fade), (0, -1));
     }
 
     const PALM: [f32; 4] = [18.0, 30.0, 45.0, 9998.0];
