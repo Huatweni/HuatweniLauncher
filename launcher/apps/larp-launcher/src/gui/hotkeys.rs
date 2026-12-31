@@ -95,6 +95,8 @@ const CURATED: &[(u8, &str, &[&str])] = &[
     (1, "Aircraft power down", &["VEH_FLY_THROTTLE_DOWN", "VEH_PLANE_THROTTLE_DOWN"]),
     (1, "Aircraft rudder left", &["VEH_FLY_YAW_LEFT", "VEH_PLANE_YAW_LEFT"]),
     (1, "Aircraft rudder right", &["VEH_FLY_YAW_RIGHT", "VEH_PLANE_YAW_RIGHT"]),
+    (1, "Vehicle dialogue", &["INTERACT_LOCKON_VEH"]),
+    (1, "Weapon wheel", &["OPEN_WHEEL_MENU", "ID_34B"]),
     (2, "Map", &["MAP"]),
     (2, "Phone", &["PHONE"]),
     (2, "Radar / minimap", &["SELECT_RADAR_MODE", "MAINTAIN_RADAR_MODE", "REVEAL_HUD"]),
@@ -107,6 +109,8 @@ const CURATED: &[(u8, &str, &[&str])] = &[
     (2, "Next tab", &["GAME_MENU_TAB_RIGHT", "FRONTEND_RB", "GAME_MENU_TAB_RIGHT_ALT"]),
     (2, "Prev. page", &["FRONTEND_LT", "GAME_MENU_TAB_LEFT_SECONDARY"]),
     (2, "Next page", &["FRONTEND_RT", "GAME_MENU_TAB_RIGHT_SECONDARY"]),
+    (2, "Map card action", &["POI_CARD_CONTEXTUAL"]),
+    (2, "Map card swap", &["POI_CARD_SWAP"]),
     (2, "Extra option", &["MAP_POI", "MAP_MENU_EXTRA_OPTION", "GAME_MENU_EXTRA_OPTION", "FRONTEND_Y", "FRONTEND_RUP"]),
     (2, "Task log", &["PLAYER_TASKLOG"]),
     (2, "Answer phone", &["PHONE_RESPOND"]),
@@ -260,8 +264,12 @@ pub(crate) fn native(text: &str) -> Vec<(String, Vec<String>)> {
 /// The real key an action's first token is on.
 /// A value of truekeys' `[mouse]` section.
 pub(crate) fn mouse_value(text: &str, key: &str) -> Option<String> {
+    section_value(text, "mouse", key)
+}
+
+fn section_value(text: &str, name: &str, key: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
-    let (start, end) = section(&lines, "mouse")?;
+    let (start, end) = section(&lines, name)?;
     lines[start..end].iter().find_map(|l| {
         let body = l.split('#').next()?.trim();
         let (k, v) = body.split_once('=')?;
@@ -271,10 +279,14 @@ pub(crate) fn mouse_value(text: &str, key: &str) -> Option<String> {
 
 /// `text` with `key = value` in its `[mouse]` section (the line replaced, or added at the end).
 pub(crate) fn set_mouse_value(text: &str, key: &str, value: &str) -> Result<String> {
+    set_section_value(text, "mouse", key, value)
+}
+
+fn set_section_value(text: &str, name: &str, key: &str, value: &str) -> Result<String> {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let (start, end) = section(&refs, "mouse").context("truekeys.ini has no [mouse] section")?;
+    let (start, end) = section(&refs, name).with_context(|| format!("truekeys.ini has no [{name}] section"))?;
     let at = (start..end).find(|&i| {
         lines[i].split('#').next().and_then(|b| b.split_once('=')).is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
     });
@@ -450,6 +462,41 @@ fn flight_axis(word: &str) -> bool {
 }
 
 pub(crate) fn rebind(text: &str, tokens: &[String], key: &str) -> Result<String> {
+    if let Some(option) = tokens.first().and_then(|s| s.strip_prefix("option:")) {
+        ensure!(key == "off" || key.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (2..=12).contains(&n) && n != 4),
+            "Use a free function key, or click the current key again to turn it off");
+        if key != "off" {
+            ensure!(!native(text).iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) && layered(text, key).is_empty(),
+                "{key} has a game action");
+            for (name, _, default) in SHORTCUTS {
+                if name != option && section_value(text, "options", name).as_deref().unwrap_or(default).eq_ignore_ascii_case(key) {
+                    anyhow::bail!("{key} already has a shortcut");
+                }
+            }
+        }
+        return set_section_value(text, "options", option, key);
+    }
+    if let Some((name, sequence)) = tokens.first().and_then(|s| s.strip_prefix('#')).and_then(|s| s.split_once(':')) {
+        let lines: Vec<_> = text.lines().collect();
+        let (a, b) = section(&lines, name).context("Missing shortcut section")?;
+        let words: Vec<_> = sequence.split_whitespace().map(str::to_owned).collect();
+        let mut source = None;
+        for i in a..b {
+            if let Some((k, row, _)) = binding(lines[i]) {
+                ensure!(!k.eq_ignore_ascii_case(key), "{key} is already used in {name}");
+                if row == words {
+                    ensure!(source.is_none(), "This shortcut has several keys in {name}");
+                    source = Some(i);
+                }
+            }
+        }
+        ensure!(!helper(key), "Choose a physical key");
+        let i = source.context("Shortcut has changed")?;
+        let mut out: Vec<_> = text.split_inclusive('\n').map(str::to_owned).collect();
+        let (_, right) = out[i].split_once('=').context("Missing shortcut")?;
+        out[i] = format!("{key} ={right}");
+        return Ok(out.concat());
+    }
     if tokens.len() == 1 && flight_axis(&tokens[0]) {
         let mut result = text.to_owned();
         for name in ["heli", "plane"] {
@@ -470,7 +517,7 @@ pub(crate) fn rebind(text: &str, tokens: &[String], key: &str) -> Result<String>
         "FRONTEND_X" => &["Mouse3"],
         "FRONTEND_UP" => &["WheelUp"],
         "FRONTEND_DOWN" => &["WheelDown"],
-        "AIM" => &[],
+        "AIM" | "OPEN_WHEEL_MENU" => &[],
         _ => return Ok(moved),
     };
     if action == "AIM" && !moved.lines().any(|line| binding(line).is_some_and(|(k, ..)| k == "aim_key")) {
@@ -491,8 +538,9 @@ pub(crate) fn rebind(text: &str, tokens: &[String], key: &str) -> Result<String>
             let alias = matches!(section.as_str(), "menu" | "map")
                 && aliases.iter().any(|a| a.eq_ignore_ascii_case(&name))
                 && words == [format!("key:{old}")];
-            if option || alias {
-                let value = if option { key.to_owned() } else { format!("key:{key}") };
+            let holster = section == "foot" && action == "OPEN_WHEEL_MENU" && words == [format!("tap:key:{old}")];
+            if option || alias || holster {
+                let value = if option { key.to_owned() } else if holster { format!("tap:key:{key}") } else { format!("key:{key}") };
                 out.push_str(&format_line(&name, &[value], &comment));
                 out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
                 continue;
@@ -618,11 +666,98 @@ pub(crate) fn actions(binds: &[(String, Vec<String>)], group: usize) -> Vec<Act>
         .collect()
 }
 
+const SHORTCUTS: [(&str, &str, &str); 4] = [
+    ("neural_key", "Neural rendering", "F3"),
+    ("cursor_key", "Release mouse", "F6"),
+    ("first_person_key", "First person", "F7"),
+    ("center_key", "Camera auto-center", "F8"),
+];
+
+// A timed sequence must move as one binding, with its timing and section intact.
+// These tokens exist only in the editor. The helper keys stay in [native].
+fn contextual(text: &str, binds: &mut Vec<(String, Vec<String>)>, acts: &mut Vec<Act>) {
+    for (name, label, default) in SHORTCUTS {
+        let token = format!("option:{name}");
+        let key = section_value(text, "options", name).unwrap_or_else(|| default.to_owned());
+        binds.push((key, vec![token.clone()]));
+        acts.push(Act { label: label.to_owned(), tokens: vec![token] });
+    }
+    let mut section = String::new();
+    for line in text.lines() {
+        if let Some(name) = section_of(line) {
+            section = name;
+            continue;
+        }
+        let Some((key, words, _)) = binding(line) else { continue };
+        let Some(first) = words.first() else { continue };
+        let action = match (section.as_str(), first.as_str()) {
+            ("foot", "@LS_UP") => "Walk forward",
+            ("foot", "@LS_DOWN") => "Walk backward",
+            ("foot", "@LS_LEFT") => "Walk left",
+            ("foot", "@LS_RIGHT") => "Walk right",
+            ("foot", "weapon:prev") => "Previous weapon slot",
+            ("foot", "weapon:next") => "Next weapon slot",
+            ("foot", "weapon:1") => "Weapon slot 1",
+            ("foot", "weapon:2") => "Weapon slot 2",
+            ("foot", "weapon:3") => "Weapon slot 3",
+            ("foot", "weapon:4") => "Weapon slot 4",
+            ("foot", "weapon:5") => "Weapon slot 5",
+            ("foot", "weapon:6") => "Weapon slot 6",
+            ("foot", "weapon:7") => "Weapon slot 7",
+            ("foot", "weapon:8") => "Weapon slot 8",
+            ("foot", "weapon:9") => "Weapon slot 9",
+            ("foot", "INTERACT_LOCKON_POS") => "Positive reply",
+            ("foot", "INTERACT_LOCKON_NEG") => "Negative reply",
+            ("talk", "tap:INTERACT_LOCKON_POS") => "Vehicle positive reply",
+            ("talk", "tap:INTERACT_LOCKON_NEG") => "Vehicle negative reply",
+            ("vehicle", "@STEER_LEFT") => "Steer left",
+            ("vehicle", "@STEER_RIGHT") => "Steer right",
+            ("vehicle", _) if words.iter().any(|w| w.starts_with("VEH_CAR_ACCELERATE")) => "Vehicle accelerator",
+            ("vehicle", "VEH_SELECT_PREV_WEAPON") => "Vehicle previous weapon",
+            ("vehicle", "VEH_SELECT_NEXT_WEAPON") => "Vehicle next weapon",
+            ("bicycle", "VEH_PUSHBIKE_PEDAL") => "Bicycle pedal",
+            ("car", "VEH_ARTICULATED_ARM_MOVE_UD*-1") => "Vehicle arm up",
+            ("car", "VEH_ARTICULATED_ARM_MOVE_UD") => "Vehicle arm down",
+            ("boat", "LOCKPICK_LEFT_LR*-1") => "Boat steer left",
+            ("boat", "LOCKPICK_LEFT_LR") => "Boat steer right",
+            ("pool_ball", "MINIGAME_POOL_REPOSITION_CUE_BALL_UD*-1") => "Pool ball up",
+            ("pool_ball", "MINIGAME_POOL_REPOSITION_CUE_BALL_UD") => "Pool ball down",
+            ("pool_ball", "MINIGAME_POOL_REPOSITION_CUE_BALL_LR*-1") => "Pool ball left",
+            ("pool_ball", "MINIGAME_POOL_REPOSITION_CUE_BALL_LR") => "Pool ball right",
+            ("foot", _) if words.iter().any(|w| w.ends_with("key:F21")) => "Pick up / interact",
+            ("foot", "key:F22") => "Interact",
+            ("aim", "key:F16") => "Switch shoulder",
+            ("aim", "key:F17") => "Scope zoom in",
+            ("aim", "key:F18") => "Scope zoom out",
+            ("aim", "key:F19") => "Aim down sight",
+            ("common", "key:F14") => "Focus",
+            ("menu", "key:F13") => "Previous menu tab",
+            ("wheel", "tap:HUD_QUICK_SELECT_PREV_ITEM") => "Wheel previous item",
+            ("wheel", "tap:HUD_QUICK_SELECT_NEXT_ITEM") => "Wheel next item",
+            ("wheel", "tap:HUD_QUICK_SELECT_QUICK_USE_RDOWN") => "Wheel equip / modify",
+            ("wheel", "tap:HUD_QUICK_SELECT_QUICK_USE_PRIMARY") => "Wheel primary use",
+            ("wheel", "tap:HUD_QUICK_SELECT_QUICK_USE_SECONDARY") => "Wheel secondary use",
+            ("wheel", "tap:HUD_QUICK_SELECT_NEXT_WHEEL") => "Wheel next page",
+            ("vehicle", "toggle:key:F15") => "Vehicle radio",
+            ("radio", "HUD_QUICK_SELECT_AUDIO_SELECTION_PREV") => "Radio previous station",
+            ("radio", "HUD_QUICK_SELECT_AUDIO_SELECTION_NEXT") => "Radio next station",
+            ("radio", "tap:HUD_QUICK_SELECT_QUICK_USE_RDOWN") => "Radio on / off",
+            ("radio", "tap:HUD_QUICK_SELECT_QUICK_USE_PRIMARY") => "Radio episodes",
+            ("radio", "layer:radio_tabs") => "Radio tabs",
+            _ => continue,
+        };
+        let token = format!("#{}:{}", section, words.join(" "));
+        if acts.iter().any(|a| a.tokens.first() == Some(&token)) { continue }
+        binds.push((key, vec![token.clone()]));
+        acts.push(Act { label: action.into(), tokens: vec![token] });
+    }
+}
+
 // A plane can share keys with a car. Moving its throttle must never move the brake.
 fn same_context(a: &Act, b: &Act) -> bool {
     let flight = |act: &Act| act.label.starts_with("Aircraft ");
     let menu = |act: &Act| act.tokens.iter().any(|t| t.starts_with("GAME_MENU_")
-        || t.starts_with("MAP_MENU_") || (t.starts_with("FRONTEND_") && t != "FRONTEND_PAUSE"));
+        || t.starts_with("POI_CARD_") || t.starts_with("MAP_MENU_") || (t.starts_with("FRONTEND_") && t != "FRONTEND_PAUSE"));
     flight(a) == flight(b) && menu(a) == menu(b)
 }
 
@@ -887,8 +1022,13 @@ impl AppState {
         Ok(())
     }
     fn hk_actions(&self) -> (Vec<(String, Vec<String>)>, Vec<Act>) {
-        let binds = self.hk.text.as_deref().map(native).unwrap_or_default();
-        let acts = actions(&binds, self.hk.group);
+        let text = self.hk.text.as_deref().unwrap_or_default();
+        let mut binds = native(text);
+        let mut acts = actions(&binds, self.hk.group);
+        if self.hk.group == 3 {
+            contextual(text, &mut binds, &mut acts);
+            acts.sort_by(|a, b| a.label.cmp(&b.label));
+        }
         (binds, acts)
     }
     pub(crate) fn hk_activate(&mut self, id: u32) -> Result<()> {
@@ -978,6 +1118,15 @@ impl AppState {
                 }
                 let act = &acts[i];
                 let old = key_of(&binds, &act.tokens);
+                if act.tokens[0].starts_with("option:") {
+                    let text = self.hk.text.as_deref().context("truekeys.ini not loaded")?;
+                    let key = if old.as_deref() == Some(cap.name) { "off" } else { cap.name };
+                    self.hk_write(rebind(text, &act.tokens, key)?)?;
+                    self.hk.note = Some(format!("{} is now {key}", act.label));
+                    self.hk.selected = None;
+                    self.hk.info = None;
+                    return Ok(());
+                }
                 if old.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(cap.name)) {
                     self.hk.selected = None;
                     return Ok(());
@@ -1004,7 +1153,7 @@ impl AppState {
                 }
                 text = rebind(&text, &act.tokens, cap.name)?;
                 // A section alias hides the entire physical key from native menu actions.
-                if act.tokens.iter().any(|t| t.starts_with("GAME_MENU_") || t.starts_with("MAP_MENU_") || t.starts_with("FRONTEND_") && t != "FRONTEND_PAUSE") {
+                if act.tokens.iter().any(|t| t.starts_with("GAME_MENU_") || t.starts_with("POI_CARD_") || t.starts_with("MAP_MENU_") || t.starts_with("FRONTEND_") && t != "FRONTEND_PAUSE") {
                     let mut section = String::new();
                     for line in text.lines() {
                         if let Some(name) = section_of(line) {
@@ -1019,9 +1168,16 @@ impl AppState {
                     }
                 }
                 self.hk_write(text)?;
+                let shared: Vec<_> = acts.iter()
+                    .filter(|a| a.label != act.label && !swapped.contains(&a.label))
+                    .filter(|a| key_of(&binds, &a.tokens).is_some_and(|k| k.eq_ignore_ascii_case(cap.name)))
+                    .map(|a| a.label.as_str()).take(3).collect();
                 let mut msg = format!("{} → {}", act.label, cap.cap);
                 if !swapped.is_empty() {
                     msg += &format!(" · {} → {}", swapped.join(", "), old.unwrap_or_default());
+                }
+                if !shared.is_empty() {
+                    msg += &format!("   Also on this key: {}", shared.join(", "));
                 }
                 self.hk.note = Some(format!("Saved: {msg}"));
                 self.hk.selected = None;
@@ -1155,7 +1311,10 @@ impl AppState {
         // The line under the keyboard: what is selected, or what a clicked key does.
         let info_r = Rect::new(x + 48., y + 466., 1184., 36.);
         kit::plate(p, info_r, 11., 5.);
-        let info = if let Some(i) = selected {
+        let info = if let Some(i) = selected.filter(|&i| acts[i].tokens[0].starts_with("option:")) {
+            let key = sel_key.as_deref().unwrap_or("off");
+            format!("{} ({key})   Choose a free function key. Click the current key again to turn it off.", acts[i].label)
+        } else if let Some(i) = selected {
             let a = &acts[i];
             format!(
                 "{} is on {} — press or click a key to move it there (Esc or Clear to cancel).",
@@ -1166,7 +1325,9 @@ impl AppState {
             let names: Vec<String> = binds
                 .iter()
                 .filter(|(b, _)| b.eq_ignore_ascii_case(&k))
-                .flat_map(|(_, w)| w.iter().map(|t| curated_name(t).unwrap_or_else(|| pretty(t))))
+                .flat_map(|(_, w)| w.iter())
+                .map(|t| acts.iter().find(|a| a.tokens.first() == Some(t)).map(|a| a.label.clone())
+                    .or_else(|| curated_name(t)).unwrap_or_else(|| pretty(t)))
                 .fold(vec![], |mut v, n| {
                     if !v.contains(&n) {
                         v.push(n)
@@ -1316,6 +1477,69 @@ mod tests {
         assert!(binds.iter().all(|(k, _)| k != "F21"));
         assert_eq!(key_of(&binds, &toks(&["PICKUP"])), None);
         assert_eq!(key_of(&binds, &toks(&["ENTER"])).as_deref(), Some("F"));
+    }
+
+    #[test]
+    fn tap_to_holster_tracks_the_wheel_key() {
+        let text = "[native]\nTab = OPEN_WHEEL_MENU\n[foot]\nX = tap:key:Tab\nZ = tap:key:G\n";
+        let moved = rebind(text, &toks(&["OPEN_WHEEL_MENU"]), "I").unwrap();
+        assert!(moved.contains("X = tap:key:I"));
+        assert!(moved.contains("Z = tap:key:G"));
+    }
+
+    #[test]
+    fn shortcut_keys_can_be_disabled_and_cannot_take_a_game_key() {
+        let text = "[options]\n[native]\nF2 = JUMP\n";
+        let action = toks(&["option:cursor_key"]);
+        assert!(rebind(text, &action, "F2").is_err());
+        assert!(rebind(text, &action, "F7").is_err());
+        let off = rebind(text, &action, "off").unwrap();
+        assert_eq!(section_value(&off, "options", "cursor_key").as_deref(), Some("off"));
+        let moved = rebind(&off, &action, "F11").unwrap();
+        assert_eq!(moved, "[options]\ncursor_key = F11\n[native]\nF2 = JUMP\n");
+    }
+
+    #[test]
+    fn contextual_bindings_round_trip_in_the_installed_file() {
+        let Some(file) = std::env::var_os("HOTKEY_INI") else { return };
+        let text = std::fs::read_to_string(file).unwrap();
+        let mut binds = native(&text);
+        let mut acts = Vec::new();
+        contextual(&text, &mut binds, &mut acts);
+        let mut table = String::new();
+        for (index, act) in acts.iter().enumerate() {
+            let token = &act.tokens[0];
+            if token.starts_with("option:") { continue }
+            let old = key_of(&binds, &act.tokens).unwrap();
+            let moved = rebind(&text, &act.tokens, "J").unwrap();
+            let mut after = native(&moved);
+            contextual(&moved, &mut after, &mut Vec::new());
+            assert_eq!(key_of(&after, &act.tokens).as_deref(), Some("J"));
+            assert_eq!(rebind(&moved, &act.tokens, &old).unwrap(), text);
+            let settled = larp_launcher::truekeys::settle(&moved).unwrap_or(moved);
+            let mut settled_keys = native(&settled);
+            contextual(&settled, &mut settled_keys, &mut Vec::new());
+            assert_eq!(key_of(&settled_keys, &act.tokens).as_deref(), Some("J"), "{}", act.label);
+            if let Some(path) = std::env::var_os("HOTKEY_TABLE") {
+                std::fs::write(Path::new(&path).with_extension(format!("layer{index}.ini")), &settled).unwrap();
+            }
+            table.push_str(&format!("{index}\t{}\t{}\t{}\n", act.label, old, token));
+        }
+        if let Some(path) = std::env::var_os("HOTKEY_TABLE") {
+            std::fs::write(Path::new(&path).with_extension("layers"), table).unwrap();
+        }
+    }
+
+    #[test]
+    fn timed_shortcuts_move_together_without_copying_helper_actions() {
+        let text = "[native]\r\nF21 = PICKUP\r\n[foot]\r\nE = short(0-80):key:F21 hold:key:F22 # keep\r\nK = key:F23\r\n";
+        let mut binds = native(text);
+        let mut acts = Vec::new();
+        contextual(text, &mut binds, &mut acts);
+        let tokens = &acts.iter().find(|a| a.label == "Pick up / interact").unwrap().tokens;
+        assert_eq!(key_of(&binds, tokens).as_deref(), Some("E"));
+        assert!(rebind(text, tokens, "K").is_err());
+        assert_eq!(rebind(text, tokens, "U").unwrap(), text.replace("E =", "U ="));
     }
 
     #[test]

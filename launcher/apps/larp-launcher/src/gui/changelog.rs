@@ -7,6 +7,20 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.8",
+        "31 Dec 2026",
+        &[
+            "Fast driving no longer makes the game stop for short moments while textures load, and they arrive in time again.",
+            "Trees keep their detailed leaves when something passes in front of them, and close trees get their full shape earlier.",
+            "Hold Tab in a car or on foot for the weapon wheel and point with the mouse.",
+            "You can walk in every direction while you are on the phone.",
+            "More actions have their own key in the launcher: the buttons of the map's cards, walking, steering, pool and weapon slots.",
+            "Materials that are likely to come next are loaded ahead of time.",
+            "Two rare crashes with vehicles and one after clearing the wanted level are fixed.",
+            "Selected improvements come from Tequila 1.0.1.",
+        ],
+    ),
+    (
         "3.2.7",
         "30 Dec 2026",
         &[
