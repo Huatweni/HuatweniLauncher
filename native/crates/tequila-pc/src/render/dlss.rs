@@ -371,6 +371,7 @@ fn leave(feature: Option<Feature>) {
 /// Run even if the next picture is FSR or plain. Never wait for NGX creation here.
 /// The context lock excludes new recordings with a feature once leave takes it.
 pub(super) fn sweep(through: impl Fn(Instant) -> bool) {
+    super::calm::frame();
     let Some(ngx) = NGX.get() else { return };
     sweep_features(ngx, through);
 }
@@ -1273,6 +1274,10 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         vectors_jittered: asked.flags & VECTORS_JITTERED != 0,
     };
     let area = if vectors_at_output { output } else { render };
+    let glow_moves = |list: &ID3D12GraphicsCommandList7| {
+        let format = super::passes::plain(DXGI_FORMAT(vectors.format as i32));
+        super::steady_glow::moved(&renderer.device, list, (&vectors.resource, format), numbers.vectors_scale, [render, area]);
+    };
     // Ray Reconstruction as it goes on from picture to picture, beside the engine's next frame ([`overlap`]).
     let goes_on = asked.other.is_none() && asked.last == Some(true) && asked.steady >= STEADY && !reset && !raw::begins();
     let beside = found.as_ref().filter(|_| goes_on && r.may_end_beside()).zip(asked.rays.as_ref()).zip(NGX.get());
@@ -1295,6 +1300,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                 made = Some(rays_guides(&renderer, &batch, found, (&color, &masks, planes, asked.flags & DEPTH_INVERTED != 0), render, jitter).map(|guides| (clean, guides)));
                 inputs = super::generate::copied(list, &depth, &vectors, said);
                 neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
+                glow_moves(list);
                 // (Pictures between the frames are made of a copy of the depth too: one does for both.)
                 depth_copy = inputs.as_ref().map(|i| &i.copies).or(neural.as_ref().map(|i| &i.copies)).filter(|_| known.is_for_rays(depth.id) && !super::sides::before("depth")).map(|c| c.depth.clone());
                 let needed = twins.iter().filter(|(tex, _)| tex.id != depth.id || depth_copy.is_none());
@@ -1411,6 +1417,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             }
             done = Some(made);
             neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
+            glow_moves(list);
             return;
         }
         let Some(ngx) = NGX.get() else {
@@ -1425,9 +1432,9 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         turn_pair(list, [Some(&out.resource), between.as_ref()], Is::Home, Is::Written);
         let clean = if plainly { [None, None] } else { dlss_inputs::clean(&renderer.device, &batch, [(&color, render), (&vectors, area)]) };
         // What both of its kinds are told; the answer of the library.
-        let make = |f: &Feature, fresh: bool, mask: Option<&ID3D12Resource>| {
+        let make = |f: &Feature, fresh: bool, mask: Option<&ID3D12Resource>, calm: Option<&ID3D12Resource>| {
             let told = Told {
-                color: clean[0].as_ref().unwrap_or(&color.resource),
+                color: calm.or(clean[0].as_ref()).unwrap_or(&color.resource),
                 depth: &depth.resource,
                 vectors: clean[1].as_ref().unwrap_or(&vectors.resource),
                 exposure: exposure.as_ref().map(|t| &t.resource),
@@ -1447,7 +1454,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                         asked.rays = Some(feature(ngx, list.as_raw(), request, true)?);
                     }
                     let f = asked.rays.as_ref().ok_or("it is not made")?;
-                    tell_guides(f, found, &guides, || make(f, asked.last != Some(true) || raw::begins(), guides.mask))
+                    tell_guides(f, found, &guides, || make(f, asked.last != Some(true) || raw::begins(), guides.mask, None))
                 })();
                 match made {
                     Ok(()) => {
@@ -1501,7 +1508,22 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                 None => None,
             };
             let mask = made.as_ref().or(masks[0].as_ref().map(|m| &m.resource));
-            let done = make(asked.feature.as_ref().ok_or("it is not made")?, asked.last != Some(false), mask);
+            // (Points that flash go first, if that is wanted: the library gets a picture of ours then. Vectors of the output's size are not for it.)
+            let calm = if vectors_at_output {
+                None
+            } else {
+                super::calm::record(&renderer.device, list, &super::calm::Picture {
+                    colour: (clean[0].as_ref().unwrap_or(&color.resource), super::passes::plain(DXGI_FORMAT(color.format as i32))),
+                    depth: &depth.resource,
+                    vectors: clean[1].as_ref().unwrap_or(&vectors.resource),
+                    render,
+                    scale: numbers.vectors_scale,
+                    inverted: asked.flags & DEPTH_INVERTED != 0,
+                    reset: reset || asked.last != Some(false),
+                    exposure: numbers.before_exposure,
+                })
+            };
+            let done = make(asked.feature.as_ref().ok_or("it is not made")?, asked.last != Some(false), mask, calm.as_ref());
             asked.last = done.is_ok().then_some(false);
             if done.is_ok() && !vectors_at_output {
                 let as_it_is = |t: &super::textures::Tex| super::passes::plain(DXGI_FORMAT(t.format as i32));
@@ -1518,6 +1540,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         }
         done = Some(made);
         neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
+        glow_moves(list);
     };
     // SAFETY: the caller's.
     unsafe { r.aside(&used, record) };

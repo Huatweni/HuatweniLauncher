@@ -149,6 +149,15 @@ unsafe fn gameplay_lens(base: usize) -> Option<f32> {
     unsafe { selected.lens(base, view_state()) }
 }
 
+/// The lens of the last published frame, in degrees from bottom to top (a float; 0: none yet).
+static LENS: AtomicU32 = AtomicU32::new(0);
+
+/// The lens of the last frame the title published, in degrees from bottom to top, as the title asked for it.
+pub(super) fn lens() -> Option<f32> {
+    let lens = f32::from_bits(LENS.load(Ordering::Relaxed));
+    (1.0..=130.0).contains(&lens).then_some(lens)
+}
+
 fn apply(lens: &mut f32, native: f32, horizontal: f32) {
     // A different value is a later override or a reused, already adjusted
     // frame. Never derive a new angle from our previous output.
@@ -160,6 +169,8 @@ fn apply(lens: &mut f32, native: f32, horizontal: f32) {
 }
 
 unsafe extern "C" fn before_publish(regs: *mut Regs) {
+    // SAFETY: checked publisher call: RCX is the caller's stack frame, read only here.
+    LENS.store(unsafe { (((*regs).rcx as usize + FOV) as *const u32).read() }, Ordering::Relaxed);
     let horizontal = f32::from_bits(ASKED.load(Ordering::Acquire));
     if horizontal == 0.0 || !super::first_person::on() {
         return;

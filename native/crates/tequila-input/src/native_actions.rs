@@ -563,7 +563,7 @@ impl Active {
     #[cfg(test)]
     pub(crate) fn of(actions: &[(&str, u16, u16)]) -> Self {
         let mut all = Self::default();
-        actions.iter().for_each(|&(name, single, chord)| all.add(joaat(&format!("INPUT_{name}")), On { single, chord }));
+        actions.iter().for_each(|&(name, single, chord)| all.add(crate::truekeys_map::action_id(name), On { single, chord }));
         all
     }
 }

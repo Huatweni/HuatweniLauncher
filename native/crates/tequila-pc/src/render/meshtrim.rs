@@ -18,6 +18,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::fast::Map;
 
+/// (It changes finished programs as this does.)
+#[path = "untraced_rays_opt.rs"]
+pub(super) mod untraced_rays_opt;
+
 /// Pairs that hold fewer groups at a time than this take part. `LARP_MESH_TRIM`: those below [`ENOUGH`] unset or with `1`, none with `0`, every
 /// pair that gets more of them with `all`. NVIDIA only: [`groups`] was measured there.
 fn below() -> u32 {

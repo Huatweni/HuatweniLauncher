@@ -2127,3 +2127,37 @@ fn the_sums_of_the_exposure_wait_for_their_empty_histogram() {
     let said = Wait::of(Wait::SUMS.sync, Wait::SUMS.access);
     assert_eq!(said, Some(Wait::SUMS), "Direct3D takes it as it is");
 }
+
+/// Who makes ground, skin and cloth waits for the step before, and nobody else. A context keeps the names of the last program of the other kind.
+#[test]
+fn only_who_makes_textures_in_steps_waits_for_them() {
+    let of = |compute, pixel| [compute, None, pixel];
+    assert!(waits_for_blocks(of(None, Some(0x7684_dd77_8f02_c82f)), false) && !waits_for_blocks(of(None, Some(0x52)), false));
+    assert!(waits_for_blocks(of(Some(0x542c_f11d_9113_c8ad), None), true) && !waits_for_blocks(of(Some(0x54), None), true));
+    assert!([0x6c41_60ea_b4a5_73bb, 0xdc33_a831_d92a_ddd1].into_iter().all(|skin| waits_for_blocks(of(Some(skin), None), true)));
+    assert!(!waits_for_blocks(of(Some(0x542c_f11d_9113_c8ad), Some(0x52)), false) && !waits_for_blocks(of(None, None), true));
+}
+
+/// A copy out of a texture shaders write waits for them, also where the engine has no barrier in between; one out of any other does not.
+#[test]
+fn a_copy_waits_for_the_shaders_that_wrote_its_source() {
+    let Some(mut d) = Desk::new("copy_waits", &[], &[]) else { return };
+    let (to, to_api, to_desc) = d.texture(28, 0, 1, false, 0x9_0000_0000);
+    let (written, written_api, written_desc) = d.texture(28, UNORDERED, 1, false, 0);
+    let (plain, plain_api, plain_desc) = d.texture(28, 0, 1, false, 0x9_0010_0000);
+    d.r.textures.of(to_api, &to_desc).unwrap();
+    d.r.textures.of(written_api, &written_desc).unwrap();
+    d.r.textures.of(plain_api, &plain_desc).unwrap();
+    for (from, waits) in [(written, 1), (plain, 0), (written, 1)] {
+        let (to, from) = (d.end(0, to, [0; 2], [0; 6], 0), d.end(0, from, [0; 2], [0; 6], 0));
+        // Once so all three are known, then flush any pending state returns before measuring.
+        d.copy(to, from);
+        let list = d.rec.list().expect("open copy list");
+        d.rec.tracker.emit(&list);
+        let before = d.rec.tracker.counts.emitted;
+        d.copy(to, from);
+        assert_eq!(d.rec.tracker.counts.emitted - before, waits);
+    }
+    d.rec.end();
+    d.quiet();
+}

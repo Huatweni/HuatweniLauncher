@@ -345,7 +345,7 @@ pub(super) fn mask(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, lig
 }
 
 /// Whether a program can read the texture of this format that it writes.
-fn reads_in_place(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
+pub(super) fn reads_in_place(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
     let mut can = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
     // SAFETY: a question with room for its answer.
     let said = unsafe { device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut can).cast(), size_of_val(&can) as u32) };

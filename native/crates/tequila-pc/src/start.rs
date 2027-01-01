@@ -222,6 +222,7 @@ fn set_up() -> Result<Option<usize>, String> {
     // (Mods may leave no long stretch of low addresses free.)
     render::space::reserve_low_addresses_early();
     // (Others' changes go into the program as it is, before ours.)
+    render::crash::settle();
     mods::load_mods(own.info.size_of_image, own.info.entry_rva);
     mods::truekeys::begin(&at.game, own.info.size_of_image);
     let image = larp_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
@@ -341,6 +342,7 @@ mod tests {
         let source = include_str!("start.rs");
         let at = |call: &str| source.find(call).unwrap();
         assert!(at("render::space::reserve_low_addresses_early();") < at("mods::load_mods("));
+        assert!(at("render::crash::settle();") < at("mods::load_mods("));
     }
 
     #[test]

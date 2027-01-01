@@ -38,6 +38,7 @@ mod hair;
 mod hotspots;
 mod image;
 mod instance_room;
+pub(crate) mod job_room;
 mod jobpool;
 mod joinwake;
 mod lock_retry;
@@ -75,6 +76,11 @@ mod small;
 mod spins;
 mod split;
 mod stale_job;
+mod steady_areas;
+mod steady_reflections;
+mod street_lamps;
+#[cfg(test)]
+mod real;
 mod sun_shadows;
 mod tables;
 mod texture_room;
@@ -91,8 +97,15 @@ mod vehfree;
 mod vehicle_lod;
 mod vehlock;
 pub mod view_angle;
+pub(crate) mod view_log;
 mod view_guard;
 mod water_step;
+mod wheelguard;
+mod wide_clear;
+mod entity_components;
+mod interior_bounds;
+mod release_lists;
+mod vehicleguard;
 // (Of its two parts we use the one for slow frames; the draws' search stays with `view_guard`.)
 #[allow(dead_code)]
 mod title_perf_eh;
@@ -212,6 +225,7 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
         bvh_pool::install(crate::title::BUILD, base, crate::render::card_memory());
         ray_scene::install(crate::title::BUILD, base);
         far_objects::install(crate::title::BUILD, base);
+        steady_reflections::install(crate::title::BUILD, base);
         phone_exposure::install(crate::title::BUILD, base)?;
         ranges::install(base, hooks)?;
         tables::install(base, hooks)?;
@@ -230,6 +244,7 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
         first_person::install(base, hooks)?;
         view_angle::install(base)?;
         crowds::install(base, hooks)?;
+        steady_areas::install(crate::title::BUILD, base);
         color_filter::install(crate::title::BUILD, base);
         rain_range::install(base, hooks)?;
         weathers::install(base)?;
@@ -242,6 +257,10 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     hair::install(base, image::BYTES);
     // SAFETY: the title image is mapped and its threads have not started yet.
     unsafe { tree_fade::install(crate::title::BUILD, base) };
+    // (The globe lamps of the streets light the road from afar as well, on unless `LARP_STREET_LAMPS=0`.)
+    let clock = larp_game::hooks::hooks(crate::title::BUILD).and_then(|h| h.weather).map_or(0, |w| base + w.globals.clock);
+    // SAFETY: by contract.
+    unsafe { street_lamps::install(base, clock) };
     // (Without `HUATWENI_EXTRAS=1` distances and the sun's shadows are Tequila 0.7.1's.)
     if extra(&["LARP_CSM_"]) {
         sun_shadows::install(crate::title::BUILD, base);
@@ -275,9 +294,15 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
         uploads::install(base)?;
         shared_shader::install(base)?;
         object_room::install(base)?;
+        job_room::install(base)?;
         crashguard::install(crate::title::BUILD, base);
         repairguard::install(crate::title::BUILD, base);
+        // (Tequila 1.1.0, LarpSandwich Native, PengVIn, Suspect and Rum: lists without an end that is looked at, parts that are gone.)
+        vehicleguard::install(crate::title::BUILD, base);
+        release_lists::install(base);
     }
+    interior_bounds::install(base);
+    entity_components::install(base);
     // (And those larp 1.4.0 found: events and table locks that run out, texture records that run out, a job whose object is gone, the first
     // level of a texture asked for whole; and the shadow of a thing just made, which counts as standing still.)
     // SAFETY: by contract.
@@ -317,6 +342,9 @@ pub unsafe fn install(base: usize, info: &larp_pe::ImageInfo) -> Result<(), Stri
     // (Foam and ripples of small waters, on unless `LARP_WATER_DISTURBER_ORDER=0`. It compares the lock `spins` replaces in `finish`.)
     // SAFETY: by contract.
     unsafe { water_order::install(crate::title::BUILD, base) };
+    // SAFETY: the same.
+    unsafe { wheelguard::install(crate::title::BUILD, base) };
+    wide_clear::install(base);
     // (On unless `LARP_WEATHER_FIX=0`, `LARP_RAIN_FIX=0`.)
     weather::install(base);
     rain::install(base, image::BYTES, weather::installed());

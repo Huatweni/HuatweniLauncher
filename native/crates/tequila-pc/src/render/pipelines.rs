@@ -72,6 +72,7 @@ static QUAD_MASK_BINDINGS: LazyLock<Bindings> = LazyLock::new(|| Bindings {
     samplers: Vec::new(),
     halves: Vec::new(),
     slot_entries: Vec::new(),
+    constant_entries: Vec::new(),
 });
 
 /// How a pipeline draws a list of rectangles (three corners each, the fourth follows from them).

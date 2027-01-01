@@ -7,8 +7,12 @@ own release script gives tequila.exe: the native library, the program maker, the
 (apps/larp/often.pipelines: hashes and states) and, with -D3D12Core, Microsoft's runtime.
 .PARAMETER Profile
 A .profdata of a converter run (make-pack --some 12, built with -Cprofile-generate): the first start converts faster.
+.PARAMETER GameProfile
+A .profdata of play, from a build of the same source with -Instrument: the library records a frame in less time.
+.PARAMETER Instrument
+A build for training alone: the library counts what it does, and writes that to LLVM_PROFILE_FILE as the game ends.
 #>
-param([Parameter(Mandatory)][string]$TargetDir, [string]$BuildId = 'huatweni-dev', [string]$D3D12Core, [string]$Profile, [ValidateSet('fat','thin')][string]$Lto = 'fat', [int]$Jobs = 0)
+param([Parameter(Mandatory)][string]$TargetDir, [string]$BuildId = 'huatweni-dev', [string]$D3D12Core, [string]$Profile, [string]$GameProfile, [switch]$Instrument, [ValidateSet('fat','thin')][string]$Lto = 'fat', [int]$Jobs = 0)
 $ErrorActionPreference = 'Stop'
 $TargetDir = [IO.Path]::GetFullPath($TargetDir)
 $repo = (Resolve-Path "$PSScriptRoot/..").Path
@@ -33,7 +37,8 @@ function Build([string]$at, [string]$target, [string[]]$with, [string[]]$what) {
     } finally { $ErrorActionPreference = 'Stop'; Pop-Location }
 }
 # (Library and tool one after the other: at once they write over each other's files.)
-Build "$repo\native" "$TargetDir\native" @() @('-p', 'tequila-game', '--lib')
+$library = @(if ($Instrument) { '-Cprofile-generate' } elseif ($GameProfile) { "-Cprofile-use=$((Resolve-Path -LiteralPath $GameProfile).Path)" })
+Build "$repo\native" "$TargetDir\native" $library @('-p', 'tequila-game', '--lib')
 Build "$repo\native" "$TargetDir\native" @() @('-p', 'tequila-game', '--bin', 'tequila-native')
 $env:TEQUILA_NATIVE_DIR = "$TargetDir\native\$triple\release"
 $env:TEQUILA_NATIVE_LIST = "$repo\apps\larp\often.pipelines"

@@ -41,9 +41,32 @@ pub(crate) fn watched() -> bool {
     kept()[0]
 }
 
+/// Settled for the whole run before the first mod is loaded: one of them (a car swapper) writes `1` for its own report, and all that is looked at then
+/// took the recording of the structures for rays from 3 ms to 20 in every frame.
+pub(crate) fn settle() {
+    kept();
+}
+
 fn kept() -> [bool; 3] {
     static KEPT: OnceLock<[bool; 3]> = OnceLock::new();
-    *KEPT.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").map_or([false; 3], |what| [true, what != "faults", what != "faults" && what != "hw"]))
+    *KEPT.get_or_init(|| keeps(std::env::var("LARP_D3D12_DRED").ok().as_deref()))
+}
+
+fn keeps(asked: Option<&str>) -> [bool; 3] {
+    match asked.map(|what| what.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("" | "0" | "off" | "false" | "no") => [false; 3],
+        Some("faults") => [true, false, false],
+        Some("hw") => [true, true, false],
+        Some(_) => [true; 3],
+    }
+}
+
+#[test]
+fn what_is_kept_is_what_was_asked_for() {
+    for off in [None, Some(""), Some("0"), Some(" Off ")] {
+        assert_eq!(keeps(off), [false; 3], "{off:?}");
+    }
+    assert_eq!([Some("faults"), Some("hw"), Some("1")].map(keeps), [[true, false, false], [true, true, false], [true; 3]]);
 }
 
 /// What follows in the list is this.

@@ -132,6 +132,13 @@ pub(super) fn trim_short(was: bool, used: u64, room: u64, fg: bool, adaptive: bo
 
 /// Until when it counts as short whatever Windows says, for memory was refused ([`again`]).
 static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
+/// The same for those who must not wait for the lock.
+static IS_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the card refused memory a short time ago: then it is full, whatever Windows says is left.
+pub(super) fn refused() -> bool {
+    IS_REFUSED.load(Relaxed)
+}
 
 /// Only frame-end polling shares a sample. Allocations and diagnostics still ask DXGI directly.
 #[derive(Default)]
@@ -178,7 +185,12 @@ pub(super) fn look() {
     let now = Instant::now();
     let memory = LOOK_CACHE.poll(now, cache, || memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)).map(limited);
     governor::frame(now, memory);
-    let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|until| Instant::now() < until);
+    let refused = {
+        let until = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+        let refused = until.is_some_and(|until| Instant::now() < until);
+        IS_REFUSED.store(refused, Relaxed);
+        refused
+    };
     let short = refused || memory.is_some_and(|[used, room]| room.saturating_sub(used) < SHORT);
     static RAISE: OnceLock<bool> = OnceLock::new();
     let fg = *RAISE.get_or_init(|| super::dlss_inputs::says("LARP_PC_FG_VRAM_RESERVE"))
@@ -208,7 +220,11 @@ pub(super) fn again<T>(mut make: impl FnMut() -> windows::core::Result<T>, give:
     if !on() {
         return first;
     }
-    *REFUSED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + KEPT);
+    {
+        let mut until = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+        *until = Some(Instant::now() + KEPT);
+        IS_REFUSED.store(true, Relaxed);
+    }
     IS_SHORT.store(true, Relaxed);
     give();
     let second = make().inspect_err(|_| invalidate_look_cache());
@@ -225,7 +241,7 @@ pub(super) fn short() -> bool {
 }
 
 /// What is kept for so long with nothing in it is not wanted any more.
-const KEPT: Duration = Duration::from_secs(5);
+pub(super) const KEPT: Duration = Duration::from_secs(5);
 
 /// Whether memory nothing has been in since then goes back to the card. (By the clock and not by frames alone: those are longest when there is not
 /// enough memory.)

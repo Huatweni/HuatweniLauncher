@@ -38,7 +38,7 @@ use super::overlap::{self, By, Touch};
 use super::pipelines::{Made, Rectangles};
 use super::parts::{self, PART, Parts};
 use super::plan::{Plan, Run, Source, StagePlan, WordsAt};
-use super::programs::{Program, Programs};
+use super::programs::{Program, Programs, SUN_BY_HALVES, SUN_WHOLE};
 use super::rays::Rays;
 use super::raw;
 use super::raw_shadows::{self, Does};
@@ -66,6 +66,25 @@ const NONE: u32 = u32::MAX;
 const WRITTEN: u32 = 3;
 /// The pixel program of the distant windows' lights (`PS_DistantWindowEmissivesDeferred`), whose draws the card counts.
 const WINDOWS: u64 = 0xa09d_cf11_2c93_45a7;
+/// Paints a tile of the ground, and the programs that pack such tiles, skins and cloth on skin into blocks. One step writes what the next one reads, all in
+/// the same few pictures, and the engine says no wait between them: now and then a tile, a tattoo or a shirt had blocks of another. (Darner, by way of
+/// Tequila 1.1.0, GPL-3.0-or-later.)
+const PAINTS_A_TILE: u64 = 0x7684_dd77_8f02_c82f;
+const MAKES_BLOCKS: [u64; 8] = [
+    0x829c_b781_768e_05c0,
+    0x542c_f11d_9113_c8ad,
+    0x4e29_6b18_85c3_7b29,
+    0x9598_8cc1_e16f_1d89,
+    0xa2fb_d6dd_5d79_1513,
+    0xba2e_a928_faff_d2b0,
+    0x6c41_60ea_b4a5_73bb,
+    0xdc33_a831_d92a_ddd1,
+];
+
+/// Whether a draw or a dispatch waits for all before it, though the engine does not say so.
+fn waits_for_blocks([compute, _, pixel]: [Option<u64>; 3], dispatch: bool) -> bool {
+    if dispatch { compute.is_some_and(|hash| MAKES_BLOCKS.contains(&hash)) } else { pixel == Some(PAINTS_A_TILE) }
+}
 /// Bytes that are written down of what a program that is looked at reads.
 const LOOKED: u64 = 4096;
 /// Entries of a table whose layout does not say how many it has.
@@ -1076,6 +1095,8 @@ pub(crate) struct Recorder {
     /// The engine's block of the context's queue.
     block: usize,
     compute_queue: bool,
+    /// Dispatches whose numbers were cut together ([`parts::Row`]).
+    row: parts::Row,
     static_cbv: bool,
     dedup: bool,
     opt2: bool,
@@ -1285,6 +1306,7 @@ impl Recorder {
             ctx,
             block: ctx + if compute_queue { engine::COMPUTE_BLOCK } else { engine::GRAPHICS_BLOCK },
             compute_queue,
+            row: Default::default(),
             static_cbv: super::rootsig::static_cbv(),
             dedup: super::dlss_inputs::says("LARP_PC_RECORDER_STATE_DEDUP"),
             opt2: opt2(),
@@ -2051,6 +2073,9 @@ impl Recorder {
             if matches!(work, Work::Indirect { .. }) && self.hashes()[2] == Some(WINDOWS) {
                 self.wait(Wait::WINDOWS);
             }
+            if waits_for_blocks(self.hashes(), false) {
+                self.tracker.memory();
+            }
             let Some(cmd) = commands(&self.open, list) else { return };
             self.tracker.emit_said(cmd);
             let counted = if listing::on() {
@@ -2244,6 +2269,14 @@ impl Recorder {
                     None => self.first_word = None,
                 }
             }
+            // (Not with the title's own programs asked for: then it is had for nobody, or both are the title's.)
+            if self.hashes()[0] == Some(SUN_BY_HALVES)
+                && let Some(whole) = r.programs.second(SUN_WHOLE, pack::USUAL)
+            {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| tracing::info!("PC renderer: the sun's shadows in rooms are for every pixel ({SUN_WHOLE:016x} in the place of {SUN_BY_HALVES:016x})"));
+                made = whole;
+            }
             let held = if self.opt2 { None } else { self.list() };
             let list = held.as_ref();
             if trail::on()
@@ -2261,13 +2294,21 @@ impl Recorder {
             let groups = if sprite && indirect.is_none() { parts::sprite_groups(groups) } else { groups };
             let mut parts = parts::of(&made.plan, hash, indirect.is_none().then_some(groups[0]));
             let (mut cut, mut pairs) = (None, 0);
-            if (sprite || parts > 1 || made.paired)
-                && let Some(address) = indirect
-            {
-                // (What wrote the numbers is over before they are read here: a wait for the numbers is one for shaders too, [`Wait::of`].)
-                let Some(cmd) = commands(&self.open, list) else { return };
-                self.tracker.emit_said(cmd);
-                cut = self.cut(list, address, made.paired);
+            let cuts = indirect.filter(|_| sprite || parts > 1 || made.paired);
+            // What the engine runs at once stays so: the numbers of the whole row were cut in front of its first dispatch.
+            let rows = cuts.is_some() && !sprite && parts::at_once() && !self.compute_queue && !prove::on();
+            let goes_on = rows && self.tracker.is_quiet() && self.row.goes_on((self.number, self.tracker.counts.emitted));
+            if goes_on && let Some(address) = cuts {
+                cut = self.row.next(address, made.paired);
+            }
+            if let Some(address) = cuts {
+                if cut.is_none() {
+                    // (What wrote the numbers is over before they are read here: a wait for the numbers is one for shaders too, [`Wait::of`].)
+                    let Some(cmd) = commands(&self.open, list) else { return };
+                    self.tracker.emit_said(cmd);
+                    let all = if rows && !goes_on { self.row.begins(hash.unwrap_or(0), address, made.paired) } else { vec![(address, made.paired)] };
+                    cut = self.cut(list, &all, rows && !goes_on);
+                }
                 if cut.is_none() {
                     if sprite {
                         r.counts.left_out.fetch_add(1, Relaxed);
@@ -2288,8 +2329,14 @@ impl Recorder {
             if sums_exposure(self.hashes()[0]) {
                 self.wait(Wait::SUMS);
             }
+            if waits_for_blocks(self.hashes(), true) {
+                self.tracker.memory();
+            }
             let Some(cmd) = commands(&self.open, list) else { return };
             self.tracker.emit_said(cmd);
+            if rows {
+                self.row.stays((self.number, self.tracker.counts.emitted));
+            }
             let role = self.role();
             if role == Some(Role::Misses) && self.misses_nothing(pipe) {
                 // (A clear of ours, which the engine's waits do not speak of.)
@@ -2366,7 +2413,7 @@ impl Recorder {
                 // It can decode a buffer record even without creating a UAV view.
                 if role == Role::Measures && r.buffers.has_shadows()
                     && let Some(record) = self.record_at(pipe, 1, 3)
-                    && let Some((address, bytes)) = r.views.bytes_shown(record)
+                    && let Some((address, bytes)) = r.views.own_bytes_shown(record)
                 {
                     r.buffers.invalidate(address, bytes);
                 }
@@ -2378,6 +2425,7 @@ impl Recorder {
                 self.follow_raw(pipe, indirect);
             }
             self.smooth(pipe);
+            self.steady_glow(pipe);
         }
     }
 
@@ -2442,19 +2490,43 @@ impl Recorder {
         }
     }
 
-    /// Cuts the numbers of groups at a title address into parts: where those lie. The arguments of the engine's dispatch come after it.
-    unsafe fn cut<'a>(&mut self, list: impl Into<Commands<'a>>, address: u64, pairs: bool) -> Option<u64> {
+    /// Cuts the numbers of groups at title addresses into parts: where those of the first one lie. The arguments of the engine's dispatch come after it.
+    /// `row`: the others are those of the dispatches that will follow, and [`Self::row`] is told of all.
+    unsafe fn cut<'a>(&mut self, list: impl Into<Commands<'a>>, all: &[(u64, bool)], row: bool) -> Option<u64> {
         let list = list.into();
         let r = self.shared();
-        let address = r.space.title_address(address);
-        self.reach("arguments of the card's", address, 12);
-        let (buffer, at) = r.space.place(address)?;
-        // SAFETY: a live buffer; the caller's list.
-        let cut = unsafe { r.parts.cut(commands(&self.open, list)?, buffer.GetGPUVirtualAddress() + at, pairs) };
+        let mut from = Vec::with_capacity(all.len());
+        for (i, &(address, pairs)) in all.iter().enumerate() {
+            let at = r.space.title_address(address);
+            if i == 0 {
+                self.reach("arguments of the card's", at, 12);
+            } else if !r.space.backed(at, 12) {
+                continue;
+            }
+            // SAFETY: a live buffer; the caller's list.
+            match r.space.place(at).map(|(buffer, at)| unsafe { buffer.GetGPUVirtualAddress() } + at) {
+                Some(place) => from.push((place, pairs, address)),
+                None if i == 0 => return None,
+                None => {}
+            }
+        }
+        let given: Vec<_> = from.iter().map(|f| (f.0, f.1)).collect();
+        let (mut n, mut first) = (0, None);
+        let told = &mut self.row;
+        // SAFETY: the caller's list and the same live argument buffers.
+        unsafe {
+            r.parts.cut_all(commands(&self.open, list)?, &given, |at| {
+                first.get_or_insert(at);
+                if row {
+                    told.was_cut((from[n].2, from[n].1), at);
+                }
+                n += 1;
+            });
+        }
         self.tracker.cut_arguments();
         self.state = 0;
         self.sets[1].anew(0);
-        Some(cut)
+        first
     }
 
     unsafe fn indirect<'a>(&mut self, list: impl Into<Commands<'a>>, kind: usize, address: u64) -> bool {

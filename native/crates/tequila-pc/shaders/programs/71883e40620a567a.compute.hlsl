@@ -16,6 +16,10 @@
 #ifndef LARP_PC_7188_REPROJECTION
 #define LARP_PC_7188_REPROJECTION 1
 #endif
+// Few rays: how far a mean of few samples is trusted (see FEW_RAYS below). 0: the title's rule.
+#ifndef LARP_PC_7188_FEW_RAYS
+#define LARP_PC_7188_FEW_RAYS 1
+#endif
 
 cbuffer UserData : register(b0) { uint4 ud[3]; };
 cbuffer Resolve : register(b128, space1) { float4 cfg[49]; };
@@ -170,11 +174,19 @@ void stageSample(uint i, int2 origin, uint stepSize, float gain, float tone)
     blue[index] = c.z;
 }
 
-void moments(int center, uint2 pixel, float narrow, out float3 mean, out float3 sigma, out bool populated)
+// The history stays as far as it lies within the spread of this frame's samples around the mean. One sample alone has no spread, and two or three
+// have a small one by luck: the history went, and the pixel showed what this frame's ray happened to meet, the next frame another. That is the
+// crawling of reflections without Ray Reconstruction. A mean of few is itself in doubt, by the root of their number, which is here the sum of the
+// weights over the heaviest. No spread counts for less than FEW_RAYS of the mean's brightness over that root. A lamp that goes on or off still
+// takes the history with it. After Suspect 3.3.0 (DKSuspect, GPL-3.0-or-later), written anew for this program.
+static const float FEW_RAYS = 0.25f;
+
+void moments(int center, uint2 pixel, float narrow, out float3 mean, out float3 sigma, out bool populated, out float doubt)
 {
     float2 pos = f16tof32(f32tof16(float2(pixel)));
     float3 sum = 0, squares = 0;
     uint weight = 0;
+    float heaviest = 0;
     // Match the column-major accumulation and round only the running
     // weight to half. Each contribution uses the full fp32 reciprocal.
     [loop]
@@ -197,6 +209,7 @@ void moments(int center, uint2 pixel, float narrow, out float3 mean, out float3 
                 float2 d = f16tof32(uint2(xy, xy >> 16)) - pos;
                 float w = 1.0f / mad(mad(d.x, d.x, d.y * d.y), 5.0f, 1.0f);
                 w *= lerp(1.0f, sqrt(w), narrow);
+                heaviest = max(heaviest, w);
                 sum = mad(w, c, sum);
                 squares = mad(c * c, w, squares);
                 weight = f32tof16(w + f16tof32(weight));
@@ -208,6 +221,7 @@ void moments(int center, uint2 pixel, float narrow, out float3 mean, out float3 
     float inv = 1.0f / total;
     mean = scale3(sum, inv);
     sigma = sqrt(abs(mad(inv, squares, -(mean * mean))));
+    doubt = populated ? FEW_RAYS * mean.x * sqrt(saturate(heaviest * inv)) : 0.0f;
 }
 
 bool selectedSample(uint2 pixel)
@@ -394,11 +408,12 @@ ResolveResult resolvePixel(uint2 pixel, float2 uv, int2 low, int center,
 {
     float3 mean, sigma;
     bool populated;
+    float doubt;
     // Huatweni: only where every pixel has a ray of its own. Glossy paint takes its nearest samples there; rough surfaces keep
     // the wide average. More frames make up for the two spatial passes that no longer run (engine/ultra.rs).
     bool full = screen.x == sampleSize.x;
     float glossy = full ? saturate((0.3f - surface.w) * 5.0f) : 0.0f;
-    moments(center, pixel, glossy, mean, sigma, populated);
+    moments(center, pixel, glossy, mean, sigma, populated, doubt);
     float3 current = selectedSample(pixel) ? stagedColor(center) : 0.0f;
     bool present = hasColor(current);
     if (!present && populated)
@@ -471,6 +486,9 @@ ResolveResult resolvePixel(uint2 pixel, float2 uv, int2 low, int center,
             float old = select(signedDepth < 0, 0.0f, float(meta & 127u) * 0.00787401572f);
             float variability = mad(0.9f, old - result.variability, result.variability);
 
+#if LARP_PC_7188_FEW_RAYS
+            sigma = max(sigma, doubt);
+#endif
             float inner = mad(trust, 1.0f, 1.0f);
             float width = mad(trust, 2.0f, 2.0f) - inner;
             float excess = mad(-inner, sigma.x, abs(history.x - mean.x));

@@ -46,9 +46,18 @@ const SIDES: [u32; 20] = [
     joaat("INPUT_GAME_MENU_UP"), joaat("INPUT_GAME_MENU_DOWN"), joaat("INPUT_GAME_MENU_UP_ALT"), joaat("INPUT_GAME_MENU_DOWN_ALT"),
 ];
 
+// These controls are sampled as physical button edges or analog values. A
+// parallel keyboard source can remain at zero while the pad is pressed.
+const NATIVE_BUTTONS: &[u32] = &[
+    joaat("INPUT_GAME_MENU_ACCEPT"), joaat("INPUT_MAP_MENU_ACCEPT"), joaat("INPUT_FRONTEND_ACCEPT"),
+    joaat("INPUT_SCRIPT_RDOWN"), joaat("INPUT_SCRIPT_LT"), joaat("INPUT_SCRIPT_RT"),
+    joaat("INPUT_POI_CARD_CONTEXTUAL"), joaat("INPUT_POI_CARD_SWAP"), joaat("INPUT_MAP_POI"),
+    joaat("INPUT_MINIGAME_LEFT_ACTION"), joaat("INPUT_MINIGAME_RIGHT_ACTION"),
+];
+
 /// Asks for a source of its own for every action of the file that can have one.
 fn want(map: &Map) {
-    native_actions::want(map.kinds.iter().filter(|(action, kind)| kind.axis.is_none() && !SIDES.contains(action)).map(|(action, _)| *action));
+    native_actions::want(map.kinds.iter().filter(|(action, kind)| kind.axis.is_none() && !SIDES.contains(action) && !NATIVE_BUTTONS.contains(action)).map(|(action, _)| *action));
 }
 
 fn take(text: &str) -> bool {
@@ -266,6 +275,8 @@ pub(crate) struct Done {
 #[derive(Default)]
 struct Hand {
     meter: crate::pressure::Meter,
+    sets: Sets,
+    digital_pair: bool,
     phone: (u64, bool),
     camera_down: crate::keys::Keys,
     camera_exit: Option<(u8, u64)>,
@@ -286,6 +297,36 @@ const NEXT_WEAPON: u8 = 10;
 pub(crate) fn tell_all() -> bool {
     static ALL: OnceLock<bool> = OnceLock::new();
     *ALL.get_or_init(|| std::env::var("LARP_KEYS_LOG").as_deref() == Ok("1"))
+}
+
+static SETS_NOTE: AtomicBool = AtomicBool::new(false);
+
+/// Taken by the panel thread: a set in the gym was let go of too early.
+pub fn sets_note() -> Option<&'static str> {
+    SETS_NOTE.swap(false, Relaxed).then_some("Hold both mouse buttons until the move is done")
+}
+
+/// Both mouse buttons in a workout. Let go of early they end the move, and nothing on the screen says so.
+#[derive(Default)]
+struct Sets {
+    since: Option<u64>,
+    told: bool,
+}
+
+impl Sets {
+    /// Whether the player let go too early, told once.
+    fn short(&mut self, now: u64, workout: bool, both: bool) -> bool {
+        if !workout {
+            self.since = None;
+            return false;
+        }
+        if both {
+            self.since.get_or_insert(now);
+            return false;
+        }
+        let early = self.since.take().is_some_and(|since| now.saturating_sub(since) < 1_500);
+        early && !std::mem::replace(&mut self.told, true)
+    }
 }
 
 static HAND: Mutex<Option<Hand>> = Mutex::new(None);
@@ -485,6 +526,14 @@ impl Hand {
                 done.pressure[1] = Some(self.meter.level[1]);
                 continue;
             }
+            // Workouts count full clicks. Do not inherit a drill's partial
+            // pressure, or let another binding on the same trigger overwrite it.
+            if self.digital_pair && matches!(map.name(action), "SCRIPT_LT" | "SCRIPT_RT" | "CONTEXT_LT" | "CONTEXT_RT") {
+                if active.get(action).is_some() && map.name(action).starts_with("SCRIPT_") {
+                    done.pressure[usize::from(map.name(action) == "SCRIPT_RT")] = Some(1.);
+                }
+                continue;
+            }
             if map.pressure_actions.contains(&action) && active.get(action).is_some_and(|on| on.single & ((1 << 9) | (1 << 12)) != 0) {
                 // Script and context triggers can stay active in a car. Their pressure
                 // would overwrite the driver's gas or brake after W/S were sampled.
@@ -500,6 +549,18 @@ impl Hand {
             }
             if done_elsewhere(map.name(action), place) {
                 continue;
+            }
+            if NATIVE_BUTTONS.contains(&action) && let Some(on) = active.get(action) {
+                let bits = sources(on.single).next().unwrap_or(on.chord);
+                let buttons = buttons_of(bits);
+                if buttons != 0 {
+                    if matches!(vk, 1 | 2) && (place.drives() || place.flies()) && buttons & (LT | RT) != 0 {
+                        continue;
+                    }
+                    self.tell(map, vk, action, place, || format!("physical {buttons:#x}"));
+                    done.buttons |= buttons;
+                    continue;
+                }
             }
             // The patched actions have a source of their own, which no button of the pad is. (Two are the pad's two sticks at once.)
             // The triggers of a drill or a workout are pulled by mnk, slowly.
@@ -549,6 +610,15 @@ const STATIONS: [u32; 2] = [joaat("INPUT_HUD_QUICK_SELECT_AUDIO_SELECTION_PREV")
 const BESIDE: [u32; 2] = [joaat("INPUT_HUD_QUICK_SELECT_AUDIO_VOLUME_DECREASE"), joaat("INPUT_HUD_QUICK_SELECT_AUDIO_TRACK_SKIP")];
 const FOCUS: u32 = joaat("INPUT_SPECIAL_ABILITY");
 const BOOST: u32 = joaat("INPUT_VEH_CAR_BOOST");
+
+// The map draws a partner symbol without a key. Give one hint when
+// the player opens its list, using the same lookup as the action icons.
+static INVITE_KEY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn map_invite_note() -> Option<String> {
+    let key = INVITE_KEY.swap(0, Relaxed);
+    (key != 0).then(|| format!("Hold {} to invite a partner on eligible missions", crate::mnk::vk_name(key)))
+}
 
 /// The left stick for the keys that a menu has on it.
 fn menu_stick(map: &Map, wants: &Wants) -> [f32; 2] {
@@ -618,12 +688,16 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
     let now = BEGAN.get_or_init(Instant::now).elapsed().as_millis() as u64;
     let mut hand = lock(&HAND);
     let hand = hand.get_or_insert_with(Hand::default);
-    let fists = around.place == Place::Foot && crate::vehicle::unarmed();
+    let fists = around.place == Place::Foot && native_actions::trigger_context() == TriggerContext::Idle && crate::vehicle::unarmed();
     let on_map = !around.world && crate::mouselook::ui_mode() == crate::menumouse::UiMode::Map;
     let active = native_actions::active();
     let trigger = native_actions::trigger_context();
     if around.world && map.pressure_note {
         crate::pressure::announce(map.pressure_key);
+    }
+    hand.digital_pair = trigger == TriggerContext::Digital && around.place == Place::Foot && !around.wheel;
+    if hand.sets.short(now, hand.digital_pair, held(1) && held(2)) {
+        SETS_NOTE.store(true, Relaxed);
     }
     let meter = &mut hand.meter;
     let delta = if meter.open { crate::mouselook::take_stick_delta() } else { [0; 2] };
@@ -654,7 +728,15 @@ pub(crate) fn poll(held: impl Fn(u8) -> bool, around: Around) -> Option<Done> {
         native_actions::feed(Some(Slots::NONE));
         crate::prompts::directions(None);
         show(Some(map.menu_keys(crate::mnk::PAD_SOURCES)));
-        return Some(Done { buttons: wants.in_menu(&map), left_stick: menu_stick(&map, &wants), ..Done::default() });
+        let buttons = wants.in_menu(&map);
+        static HINTED: AtomicBool = AtomicBool::new(false);
+        if on_map && buttons & crate::pad::RIGHT != 0 && !HINTED.load(Relaxed)
+            && let Some(key) = map.shown_in_menu(&wants.front, joaat("INPUT_POI_CARD_CONTEXTUAL"))
+        {
+            INVITE_KEY.store(key, Relaxed);
+            HINTED.store(true, Relaxed);
+        }
+        return Some(Done { buttons, left_stick: menu_stick(&map, &wants), ..Done::default() });
     }
     hand.camera_keys(&mut wants, around.place, around.cinematic, now);
     let (mut done, names, fed) = hand.world(&map, &wants, around.place, &active, crate::controls_ready(), &native_actions::bound_slots());
@@ -849,4 +931,17 @@ fn camera_exit_respects_the_director_and_key_file() {
             }
         }
     }
+}
+
+#[test]
+fn a_set_let_go_of_early_is_told_once() {
+    let mut sets = Sets::default();
+    assert!(!sets.short(0, false, true));
+    assert!(!sets.short(50, false, false));
+    assert!(!sets.short(100, true, true));
+    assert!(!sets.short(2_600, true, false), "a whole move");
+    assert!(!sets.short(3_000, true, true));
+    assert!(sets.short(3_300, true, false));
+    assert!(!sets.short(4_000, true, true));
+    assert!(!sets.short(4_100, true, false), "told once");
 }

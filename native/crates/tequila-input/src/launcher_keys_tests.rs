@@ -335,7 +335,9 @@ fn the_ways_in_the_games_menus_are_the_pads_own_buttons() {
     for side in SIDES {
         assert_eq!(native_actions::slot_for_hash(side), None);
     }
-    assert!(native_actions::slot_for_hash(id("GAME_MENU_ACCEPT")).is_some());
+    for &action in NATIVE_BUTTONS {
+        assert_eq!(native_actions::slot_for_hash(action), None, "{}", map.name(action));
+    }
     // (On that button the player also talks, with another key.)
     let phone = Active::of(&[("GAME_MENU_LEFT", 1 << 3, 0), ("GAME_MENU_RIGHT", S_RIGHT, 0), ("CONTEXT", S_RIGHT, 0)]);
     assert_eq!(press(&[0x27], Place::Foot, &phone, &[]).0.buttons & (LEFT | RIGHT), RIGHT);
@@ -396,5 +398,141 @@ fn the_wheel_key_holds_only_lb_even_when_the_holster_shares_it() {
         let (done, names, _) = press(&[9], place, &active, &[]);
         assert_eq!(done.buttons, LEFT_SHOULDER, "{place:?}");
         assert!(names.is_empty(), "{place:?}: {names:?}");
+    }
+}
+
+#[test]
+fn invitation_uses_the_shown_key_through_hold_and_release() {
+    for map in [Map::read(FILE), Map::read("[native]\nK=POI_CARD_CONTEXTUAL")] {
+        let at = Now { menu: true, map: true, ..Now::default() };
+        let asked = Asked { menu: true, front: vec!["map"], ..Asked::default() };
+        let key = key_in(&map, &asked, id("POI_CARD_CONTEXTUAL")).unwrap();
+        let mut player = Player::default();
+        for (now, down) in [(0, false), (10, true), (1310, true), (1320, false)] {
+            let wants = player.step(&map, now, |vk| down && vk == key, at);
+            assert_eq!(wants.in_menu(&map), if down { Y } else { 0 });
+        }
+    }
+}
+
+#[test]
+fn workout_prompts_deliver_full_independent_clicks_after_a_light_hold() {
+    for map in [Map::read(FILE), Map::read("[native]\nK=SCRIPT_LT\nJ=SCRIPT_RT")] {
+        let active = Active::of(&[("SCRIPT_LT", S_LT, 0), ("SCRIPT_RT", S_RT, 0)]);
+        let mut hand = Hand { digital_pair: true, ..Hand::default() };
+        hand.meter.level = [0., 0.1];
+        let keys = ["SCRIPT_LT", "SCRIPT_RT"].map(|name| key_in(&map, &Asked::default(), id(name)).unwrap());
+        for (time, bits) in [0, 1, 3, 2, 0, 3, 0].into_iter().enumerate() {
+            let wants = hand.player.step(&map, time as u64, |vk| (0..2).any(|i| bits & (1 << i) != 0 && keys[i] == vk), Now::default());
+            let (done, _, _) = hand.world(&map, &wants, Place::Foot, &active, true, &Slots::NONE);
+            assert_eq!(done.pressure, [1, 2].map(|mask| (bits & mask != 0).then_some(1.)));
+        }
+    }
+}
+
+#[test]
+fn mission_accept_survives_another_action_sharing_the_same_button() {
+    let map = Map::read(FILE);
+    for name in ["SCRIPT_RDOWN", "GAME_MENU_ACCEPT"] {
+        let active = Active::of(&[(name, S_A, 0), ("INTERACT_POS", S_A, 0)]);
+        let key = key_in(&map, &Asked::default(), id(name)).unwrap();
+        assert_eq!(key, 0x20);
+        assert_eq!(press(&[key], Place::Foot, &active, &[]).0.buttons, A);
+    }
+}
+
+// Exercise the real key parser and timing rules, including aliases. Each
+// advertised action must be produced by a tap or hold in that same state.
+#[test]
+fn every_shown_key_reaches_its_action_in_the_same_context() {
+    let map = Map::read(FILE);
+    let mut failures = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cases = vec![];
+    for place in [Place::Foot, Place::Car, Place::Passenger, Place::Boat, Place::Bicycle, Place::Motorbike, Place::Plane, Place::Heli] {
+        cases.push((Now { place, ..Now::default() }, None));
+    }
+    for activity in ["pool_ball", "pool_cue", "pool_aim", "minigame"] {
+        cases.push((Now::default(), Some(activity)));
+    }
+    for at in [Now { menu: true, ..Now::default() }, Now { menu: true, map: true, ..Now::default() },
+        Now { wheel: true, ..Now::default() }, Now { fists: true, ..Now::default() }] {
+        cases.push((at, None));
+    }
+    for (at, activity) in cases {
+        let mut player = Player::default();
+        player.activity = activity;
+        let front = player.step(&map, 0, |_| false, at).front;
+        let asked = Asked { place: at.place, menu: at.menu, front };
+        let mut results = HashMap::new();
+        for &action in map.kinds.keys() {
+            let Some(vk) = key_in(&map, &asked, action) else { continue };
+            seen.insert(action);
+            let result = results.entry(vk).or_insert_with(|| {
+                let mut actions = std::collections::HashSet::new();
+                for duration in [60, 1100] {
+                    let mut player = Player::default();
+                    player.activity = activity;
+                    for time in (0..=duration + 600).step_by(10) {
+                        let wants = player.step(&map, time, |k| k == vk && time < duration, at);
+                        for &(id, value, _) in &wants.actions {
+                            if value != 0. && (!at.menu || wants.in_menu(&map) != 0) {
+                                actions.insert(id);
+                            }
+                        }
+                    }
+                }
+                actions
+            });
+            if !result.contains(&action) {
+                failures.push(format!("{at:?} {activity:?} {} vk={vk}", map.name(action)));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert!(seen.len() > 350, "only {} actions covered", seen.len());
+}
+
+#[test]
+fn choice_keys_reach_the_pad_or_their_own_source_for_every_seat_and_ui() {
+    // All the A-button confirmation routes in the player's file. Exercise
+    // an unrelated action sharing A, with and without a keyboard slot.
+    let map = Map::read(FILE);
+    want(&map);
+    for name in ["SCRIPT_RDOWN", "CONTEXT_A", "CONTEXT_ACTION_ALT", "MINIGAME_ACTION",
+        "FRONTEND_RDOWN", "FRONTEND_ACCEPT", "GAME_MENU_ACCEPT", "MAP_MENU_ACCEPT",
+        "SKIP_CUTSCENE", "VEH_TRAVERSAL", "FEED_MESSAGE_ACCEPT", "PHONE_NOTIFICATION_ACCEPT",
+        "ID_2A6", "ID_2A9", "ID_2AA", "ID_2B0", "ID_2B3"] {
+        let action = crate::truekeys_map::action_id(name);
+        let active = Active::of(&[(name, S_A, 0), ("INTERACT_POS", S_A, 0)]);
+        let slot = native_actions::slot_for_hash(action);
+        for place in [Place::Foot, Place::Car, Place::Passenger, Place::Motorbike, Place::Bicycle, Place::Boat, Place::Plane, Place::Heli] {
+            for slots in [Slots::NONE, of(slot.as_slice())] {
+                let mut hand = Hand::default();
+                let key = key_in(&map, &asked(place, &[]), action).unwrap();
+                assert_eq!(key, 0x20, "{name} {place:?}");
+                for (time, down) in [(0, false), (10, true), (50, true), (1350, true), (1360, false)] {
+                    let wants = hand.player.step(&map, time, |vk| down && vk == key, Now { place, ..Now::default() });
+                    let (done, names, fed) = hand.world(&map, &wants, place, &active, true, &slots);
+                    let pad = done.over(PadState::REST);
+                    let reached = pad.buttons & A != 0 || names.contains(&action) || slot.is_some_and(|s| fed.has(s));
+                    assert_eq!(reached, down, "{name} {place:?} {time}");
+                }
+            }
+        }
+        for on_map in [false, true] {
+            let at = Now { menu: true, map: on_map, ..Now::default() };
+            let mut player = Player::default();
+            let front = player.step(&map, 0, |_| false, at).front;
+            let asked = Asked { menu: true, front, ..Asked::default() };
+            let Some(key) = key_in(&map, &asked, action) else {
+                assert_eq!(map.kinds[&action].menu, 0, "{name}");
+                continue;
+            };
+            for (time, down) in [(10, true), (1350, true), (1360, false)] {
+                let wants = player.step(&map, time, |vk| down && vk == key, at);
+                assert_eq!(wants.in_menu(&map) & A != 0, down, "{name} {time}");
+            }
+        }
     }
 }

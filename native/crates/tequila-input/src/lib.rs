@@ -73,7 +73,7 @@ pub use haptics::{DUALSENSE_MOD, defer_to_mod as defer_haptics_to_mod, set_gain_
 pub use playstation::{TriggerRow, set_lightbar, set_trigger_strength};
 pub use xbox_led::set_other_light;
 /// Which key does what when the launcher's `truekeys.ini` rules: for a panel, and for the pictures of the keys.
-pub use launcher_keys::{launcher_hotkey, truekeys_active, truekeys_key, truekeys_keys};
+pub use launcher_keys::{launcher_hotkey, map_invite_note, sets_note, truekeys_active, truekeys_key, truekeys_keys};
 pub use vehicle::{AutoCenterMode, auto_center_hook_active};
 
 /// External input mods whose cursor lock / look-hook ownership we cooperate with.

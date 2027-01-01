@@ -139,6 +139,7 @@ struct Options {
     batch: bool,
     queue: bool,
     heap_search: bool,
+    pack_live: bool,
     casts: bool,
     allocation_size: bool,
     trim: bool,
@@ -161,6 +162,7 @@ impl Options {
             skip_empty: on("LARP_PC_FILES_CARD_SKIP_EMPTY"),
             batch: on("LARP_PC_FILES_CARD_BATCH"),
             queue: on("LARP_PC_FILES_CARD_QUEUE"),
+            pack_live: on("LARP_PC_PACK_LIVE"),
             heap_search: on("LARP_PC_FILES_CARD_HEAP_SEARCH"),
             casts: on("LARP_PC_FILES_CARD_CASTS"),
             allocation_size: on("LARP_PC_FILES_CARD_ALLOCATION_SIZE"),
@@ -242,6 +244,50 @@ fn check_at(room: u64, used: u64, fg: bool, enabled: bool) -> i64 {
 fn fragmented(all: u64, free: u64, heap: u64, short: bool, compact: bool) -> bool {
     let threshold = if compact { (heap + heap / 4).max(all / 32) } else { (2 * heap).max(all / if short { 16 } else { 8 }) };
     free >= threshold
+}
+
+/// Vodka Continued 1.1.5 (#933): two heaps being emptied must not count the same
+/// stretch twice. Trial only the lengths, never hold references or reserve real
+/// memory. Uploads still have first choice and each move rechecks its actual fit.
+#[derive(Default)]
+struct Holes(BTreeMap<u64, usize>);
+
+impl Holes {
+    fn add(&mut self, length: u64) {
+        if length != 0 {
+            *self.0.entry(length).or_default() += 1;
+        }
+    }
+
+    fn take(&mut self, bytes: u64) -> bool {
+        let Some((&length, n)) = self.0.range_mut(bytes..).next() else { return false };
+        *n -= 1;
+        if *n == 0 {
+            self.0.remove(&length);
+        }
+        self.add(length - bytes);
+        true
+    }
+
+    /// Each allocation ends at the next allocation, a hole or the end of the heap.
+    fn pack(&mut self, end: u64, offsets: impl DoubleEndedIterator<Item = u64>, holes: &Stretches) -> bool {
+        let mut next = end;
+        let mut free = holes.free.keys().rev().peekable();
+        for at in offsets.rev() {
+            while let Some(&&hole) = free.peek() {
+                if hole <= at {
+                    break;
+                }
+                next = hole;
+                free.next();
+            }
+            if !self.take(next - at) {
+                return false;
+            }
+            next = at;
+        }
+        true
+    }
 }
 
 fn heap_retention(pressure: Pressure, headroom: u64, enabled: bool) -> Duration {
@@ -639,6 +685,8 @@ pub(super) struct Counts {
     moved_bytes: AtomicU64,
     emptied: AtomicU64,
     stubborn: AtomicU64,
+    no_fit: AtomicU64,
+    created_heaps: AtomicU64,
     bursts: AtomicU64,
 }
 
@@ -781,6 +829,7 @@ impl Card {
                     if let Some(h) = h
                         && h.beside == beside
                         && h.closing.is_none()
+                        && !(only_free && self.options.pack_live && h.used == 0)
                         && let Some(at) = h.stretches.take(bytes)
                     {
                         h.empty = None;
@@ -834,6 +883,7 @@ impl Card {
             }
         };
         let heap = heap.ok_or("no heap for textures")?;
+        self.counts.created_heaps.fetch_add(1, Relaxed);
         let mut stretches = Stretches::of(size);
         let at = stretches.take(bytes).ok_or("a heap too short")?;
         let of = BTreeMap::from([(at, of.clone())]);
@@ -895,7 +945,8 @@ impl Card {
                     self.counts.stubborn.fetch_add(1, Relaxed);
                 }
                 closing += usize::from(h.closing.is_some());
-                if !h.beside {
+                // Moving into an entirely empty heap just trades one empty heap for another.
+                if !h.beside && (!self.options.pack_live || h.used != 0) {
                     all += h.bytes;
                     if !compact || h.closing.is_none() {
                         free += h.bytes - h.used;
@@ -918,7 +969,25 @@ impl Card {
             }
             // (Some is lost where the others have it in short stretches.)
             let fits = |h: &Heap| h.used <= h.bytes / 4 * 3 && h.used + h.used / 4 <= free - (h.bytes - h.used);
-            if let Some(h) = heaps.iter_mut().flatten().filter(|h| !h.beside && rested(h) && fits(h)).min_by_key(|h| h.used) {
+            let source = heaps.iter().enumerate().filter_map(|(i, h)| h.as_ref().map(|h| (i, h)))
+                .filter(|(_, h)| !h.beside && rested(h) && fits(h)).min_by_key(|(_, h)| h.used);
+            if let Some((i, h)) = source {
+                if self.options.pack_live {
+                    let mut holes = Holes::default();
+                    for dest in heaps.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, h)| h.as_ref()) {
+                        if !dest.beside && dest.used != 0 && dest.closing.is_none() {
+                            dest.stretches.free.values().for_each(|&n| holes.add(n));
+                        }
+                    }
+                    let closing = heaps.iter().flatten().filter(|d| !d.beside && d.closing.is_some());
+                    if !closing.chain([h]).all(|d| holes.pack(d.bytes, d.of.keys().copied(), &d.stretches)) {
+                        self.counts.no_fit.fetch_add(1, Relaxed);
+                        // Let a different heap have a turn. This one stays open to uploads.
+                        heaps[i].as_mut().unwrap().rests = Some(Instant::now());
+                        continue;
+                    }
+                }
+                let h = heaps[i].as_mut().unwrap();
                 h.closing = Some(Instant::now());
                 let kind = if compact { Move::OnlyFree } else { Move::Fragment };
                 moves.extend(h.of.values().map(|t| (t.clone(), kind)));
@@ -1509,7 +1578,7 @@ impl Card {
         format!(
             "{} textures there with {} MiB in {heaps} heaps and {small} small ones ({} MiB, {} free); {} made in {:.0} ms ({} failed); {} lists copied {} MiB in {} parts and {} \
              from older textures; {room} buffers for rows, {} waits for room; {} read back; {} moved with {} MiB, {} heaps emptied so, {} not; {} MiB of heaps beside the card; \
-             VRAM {:?}, {} burst checks, {} empty lists avoided, {} extra jobs batched, {} allocation queries reused, {} lists ahead of finer levels, let go {} times",
+             VRAM {:?}, {} burst checks, {} empty lists avoided, {} extra jobs batched, {} allocation queries reused, {} lists ahead of finer levels, let go {} times; heaps created {}, compactions skipped for fit {}",
             n(&c.alive),
             n(&c.alive_bytes) >> 20,
             all >> 20,
@@ -1535,6 +1604,8 @@ impl Card {
             n(&self.sizes.hits),
             n(&c.ahead),
             n(&c.relieved),
+            n(&c.created_heaps),
+            n(&c.no_fit),
         )
     }
 }
@@ -2008,7 +2079,9 @@ impl Worker {
         for (t, kind) in some {
             let Some(old) = t.there() else { continue };
             let p = old.place;
-            let only_free = kind == Move::OnlyFree;
+            // Another upload may have claimed a hole since choose(). Never grow a
+            // fresh heap to compact old ones. Budget-driven turns still change pools.
+            let only_free = kind == Move::OnlyFree || (card.options.pack_live && kind == Move::Fragment);
             // A previous miss may have reopened the source. An old view may also refer to a texture that has moved on.
             if (only_free || (kind == Move::Fragment && super::dlss_inputs::vram_trim()))
                 && !lock(&card.heaps).all[p.kind][p.heap].as_ref().is_some_and(|h| h.closing.is_some()) {
@@ -2303,6 +2376,25 @@ mod tests {
     }
 
     #[test]
+    fn packing_counts_each_allocation_and_excludes_free_stretches() {
+        let holes = Stretches { free: BTreeMap::from([(0, 3), (9, 8), (19, 1)]), longest: 8 };
+        let mut room = Holes::default();
+        room.add(4);
+        room.add(4);
+        assert!(room.pack(20, [3, 5, 17].into_iter(), &holes));
+        assert!(room.0.is_empty());
+        // A second source cannot claim the stretches just promised to the first.
+        assert!(!room.pack(20, [3, 5, 17].into_iter(), &holes));
+        for _ in 0..4 {
+            room.add(3);
+        }
+        assert!(!room.pack(20, [3, 5, 17].into_iter(), &holes));
+        room.add(12);
+        assert!(room.pack(12, [0, 4, 8].into_iter(), &Stretches::default()));
+        assert!(!room.take(4));
+    }
+
+    #[test]
     fn pressure_compacts_earlier_without_chasing_small_holes() {
         for heap in HEAP {
             let all = 64 * heap;
@@ -2365,13 +2457,32 @@ mod tests {
         // Four disjoint 4 MiB holes are ample in aggregate, but none holds an 8 MiB texture.
         places.into_iter().step_by(2).for_each(|p| card.give(p));
         card.choose(true, false);
-        assert_eq!(lock(&card.moves).len(), 1);
+        assert_eq!(lock(&card.moves).len(), usize::from(!card.options.pack_live));
+        assert_eq!(card.counts.no_fit.load(Relaxed), u64::from(card.options.pack_live));
         Worker::default().moves(&card);
         assert!(Arc::ptr_eq(&old, &tex.there().unwrap()));
         assert_eq!(card.counts.failed.load(Relaxed), 0);
         let (_, place) = card.take(1, old.place.bytes, &Weak::new(), false).unwrap().unwrap();
         assert_eq!(place.heap, old.place.heap);
         assert_eq!(card.memory().0, 2 * HEAP[1]);
+    }
+
+    #[test]
+    fn ordinary_compaction_never_adds_a_heap_to_replace_one_it_empties() {
+        let Some(gpu) = Gpu::get() else { return };
+        let card = Card::new(&gpu.device).unwrap();
+        let places = [(); 24].map(|_| card.take(1, HEAP[1] / 8, &Weak::new(), false).unwrap().unwrap().1);
+        let key = described(3, 2048, 1024, 1, 1, 28);
+        let tex = Tex::new(&card, &key, &tiles::layout(&key).unwrap(), 0);
+        let old = tex.there().unwrap();
+        // 72 MiB free, yet the 8 MiB texture cannot go anywhere except a fifth heap.
+        places.into_iter().step_by(2).for_each(|p| card.give(p));
+        assert_eq!(card.memory(), (128 << 20, 72 << 20));
+        card.choose(false, false);
+        Worker::default().moves(&card);
+        assert!(Arc::ptr_eq(&old, &tex.there().unwrap()));
+        assert_eq!(card.memory().0, if card.options.pack_live { 4 } else { 5 } * HEAP[1]);
+        assert_eq!(card.counts.failed.load(Relaxed), 0);
     }
 
     #[test]
@@ -2477,7 +2588,7 @@ mod tests {
         assert_eq!((s.longest, s.take(1)), (0, None));
     }
 
-    /// The first levels of twenty 4096² textures in BC7: what the engine may ask for in one frame with its cap at 20.
+    /// The first levels of twenty 4096Ãƒâ€šÃ‚Â² textures in BC7: what the engine may ask for in one frame with its cap at 20.
     #[test]
     fn twenty_first_levels_leave_within_each_frames_bytes() {
         let (now, mut pace, mut sent) = (Instant::now(), Pace::default(), Vec::new());

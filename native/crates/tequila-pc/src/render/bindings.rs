@@ -118,6 +118,8 @@ pub struct Bindings {
     pub halves: Vec<(u8, u32)>,
     /// Entries (slot, entry) whose word it takes as a place in the view heap and nothing else. Sorted, each once.
     pub slot_entries: Vec<(u8, u32)>,
+    /// Entries (slot, entry) it reads a block of constants through by the table's list. Sorted, each once.
+    pub constant_entries: Vec<(u8, u32)>,
 }
 
 impl Bindings {
@@ -254,7 +256,32 @@ impl Bindings {
         let slot_entries = entries(slot_views.map(|[slot, entry]| {
             if entry == EVERY_ENTRY { Err("a table read at places the program works out, as numbers of views".to_owned()) } else { Ok((byte(slot, "a table")?, entry)) }
         }))?;
-        Ok(Self { stage, words, static_samplers, root_cbvs, root_srvs, root_uavs, system, cbvs, raw_srvs, structures, srvs, bundle, uavs, samplers, halves, slot_entries })
+        // (In words of the table, too. One read at a place the program works out is no entry here: it stands for all.)
+        let constant_entries = entries(constant_reads.map(|[slot, word, ..]| Ok((byte(slot, "a table")?, if word == EVERY_ENTRY { EVERY_ENTRY } else { word / 8 }))))?;
+        Ok(Self { stage, words, static_samplers, root_cbvs, root_srvs, root_uavs, system, cbvs, raw_srvs, structures, srvs, bundle, uavs, samplers, halves, slot_entries, constant_entries })
+    }
+
+    /// The entries of the title's tables it reads, by the table's slot, in whatever way.
+    fn read_entries(&self) -> std::collections::HashSet<(u8, u32)> {
+        let views = self.srvs.iter().chain(&self.uavs).map(|(_, v)| (v.slot, v.entry));
+        let plain = self.cbvs.iter().map(|c| (c.slot, c.entry)).chain(self.raw_srvs.iter().map(|r| (r.slot, r.entry)));
+        let samplers = self.samplers.iter().flat_map(|s| (0..u32::from(s.count)).map(|n| (s.slot, s.first + n)));
+        views.chain(plain).chain(samplers).chain(self.structures.iter().map(|s| (s.slot, s.entry))).chain(self.slot_entries.iter().chain(&self.constant_entries).copied()).collect()
+    }
+
+    /// Whether the title has set all that this reads for whoever runs `other` with it: its own constants, its root views and the entries of its tables.
+    /// (The other words of a program are of our making, for each its own. After Suspect 3.3.0, GPL-3.0-or-later.)
+    pub(super) fn finds_all_with(&self, other: &Self) -> bool {
+        let (own, there) = (self.read_entries(), other.read_entries());
+        let named = |b: &Self, table: u8| b.words.iter().any(|(_, s)| matches!(s, Source::Table { slot, .. } if *slot == table));
+        let words = self.words.iter().all(|(_, source)| match source {
+            Source::Constant { .. } => other.words.iter().any(|(_, s)| s == source),
+            Source::Table { slot, .. } => named(other, *slot) || there.iter().any(|e| e.0 == *slot),
+            Source::Address { slot, entry, .. } => there.contains(&(*slot, *entry)),
+            _ => true,
+        });
+        let roots = [(&self.root_cbvs, &other.root_cbvs), (&self.root_srvs, &other.root_srvs), (&self.root_uavs, &other.root_uavs)];
+        words && own.is_subset(&there) && roots.iter().all(|(own, there)| own.iter().all(|r| there.contains(r)))
     }
 }
 

@@ -57,6 +57,33 @@ pub(super) fn without_depth(of: &Pipeline) -> Option<Pipeline> {
     Some(Pipeline { graphics: Some(g), ..of.clone() })
 }
 
+/// The sun's shadows over the picture for one pixel in two, a checkerboard, each given to the pixel beside it too. The engine runs it in rooms. Their soft
+/// edges are a few samples a pixel, turned by a noise; in pairs they come through DLSS as a weave and a grain that moves with the camera.
+/// (That the next runs well in its place, and why: Kosko4578 (yotikz), by way of Suspect 3.3.0, GPL-3.0-or-later.)
+pub(super) const SUN_BY_HALVES: u64 = 0xbe6c_e5d8_49d5_1127;
+/// The same for every pixel, over the same lists of tiles. The engine runs it in the streets.
+pub(super) const SUN_WHOLE: u64 = 0x191e_caed_66ee_a3b1;
+
+/// [`SUN_WHOLE`] among the programs that are had besides, if it may run in the place of [`SUN_BY_HALVES`]: the pack has both, and the whole one reads
+/// nothing that the engine does not set for the other. `LARP_SUN_ROOMS=0`: as the engine has it.
+pub(super) fn whole_sun(pack: &super::pack::Pack) -> Vec<(u64, u8)> {
+    if std::env::var("LARP_SUN_ROOMS").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
+        return Vec::new();
+    }
+    match sun_may_be_whole(pack) {
+        Ok(()) => vec![(SUN_WHOLE, super::pack::USUAL)],
+        Err(why) => {
+            tracing::info!("PC renderer: the sun's shadows in rooms stay as the engine has them, for one pixel in two: {why}");
+            Vec::new()
+        }
+    }
+}
+
+fn sun_may_be_whole(pack: &super::pack::Pack) -> Result<(), String> {
+    let [halves, whole] = [SUN_BY_HALVES, SUN_WHOLE].map(|hash| pack.program(hash, super::desc::Stage::Compute));
+    if whole?.bindings.finds_all_with(&halves?.bindings) { Ok(()) } else { Err("the program for every pixel reads more than the engine's own".into()) }
+}
+
 /// The words the engine described an object with.
 pub(crate) type Describe = Box<dyn Fn(usize) -> Option<Arc<[u8]>> + Send + Sync>;
 
@@ -523,4 +550,17 @@ fn recent_programs_promote_hits_and_revalidate_recycled_addresses() {
     let (_, rechecked) = programs.on_list(replaced, false, Arc::as_ptr(made) as usize).unwrap();
     assert_eq!(rechecked.is_some(), super::hooks::opt2());
     assert_eq!(gpu.complaints(), Vec::<String>::new());
+}
+
+/// The program for every pixel reads nothing the engine does not set for the one by halves. (Needs a pack: `TEQUILA_TEST_PACK`.)
+#[cfg(test)]
+#[test]
+#[ignore = "requires a Native render.pack"]
+fn the_sun_in_rooms_may_be_whole() {
+    let pack = super::pack::Pack::open(&super::pack::tests::real()).unwrap();
+    for hash in [SUN_BY_HALVES, SUN_WHOLE] {
+        let b = pack.program(hash, super::desc::Stage::Compute).unwrap().bindings;
+        println!("{hash:016x}: {b:?}");
+    }
+    sun_may_be_whole(&pack).unwrap();
 }

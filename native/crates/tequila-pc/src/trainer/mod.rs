@@ -1467,6 +1467,30 @@ pub(crate) fn interface_hidden() -> bool {
     INTERFACE_HIDDEN.load(Ordering::Relaxed)
 }
 
+/// The player, the gameplay camera and the clock for the view's log; `None` in menus and while loading.
+fn view_sample() -> Option<crate::engine::view_log::Sample> {
+    if truthy(call(N::IsScreenFadedOut, &[])) {
+        return None;
+    }
+    let ped = call(N::PlayerPedId, &[]).map(|r| [r[0], r[1]]).filter(|p| *p != [0, 0])?;
+    let at = |r: Option<[u64; 4]>| r.map(|r| to_v3(&r)).filter(|v| *v != [0.0; 3] && v.iter().all(|c| c.is_finite()));
+    let mut feet = at(ent(N::GetEntityCoords, ped, &[0]))?;
+    feet[2] -= crate::scene::PLAYER_MIDDLE;
+    let camera = at(call(N::GetGameplayCamCoord, &[]))?;
+    // Pitch, roll and heading, in radians.
+    let turn = call(N::GetGameplayCamRot, &[2]).map(|r| to_v3(&r).map(f32::to_degrees))?;
+    let hours = u32::try_from(call(N::GetClockHours, &[])?[0] as i32).ok().filter(|h| *h < 24)?;
+    let minutes = u32::try_from(call(N::GetClockMinutes, &[])?[0] as i32).ok().filter(|m| *m < 60)?;
+    Some(crate::engine::view_log::Sample {
+        feet,
+        camera,
+        pitch: turn[0],
+        heading: turn[2],
+        clock: (hours, minutes),
+        weather: call(N::WeatherNow, &[]).map_or(0, |r| r[0] as u32),
+    })
+}
+
 /// After each script update (`crate::scripthook`): the switches and the
 /// actions asked for.
 pub(crate) fn tick() {
@@ -1477,6 +1501,7 @@ pub(crate) fn tick() {
     // Keys bound to game actions: input, not a trainer option (Don't tempt me keeps them).
     held_controls_tick();
     take_weapon_tick();
+    crate::engine::view_log::tick(view_sample);
     // Another worker thread runs the update now: its turn (asked actions wait for the next).
     let mut guard = match THREAD.try_lock() {
         Ok(g) => g,
@@ -2286,9 +2311,11 @@ enum N {
     HasPedGotWeapon,
     SetCurrentPedWeapon,
     GetDefaultUnarmedWeaponHash,
+    GetClockHours,
+    GetClockMinutes,
 }
 
-const COUNT: usize = 167;
+const COUNT: usize = 169;
 
 /// Each [`N`]'s RVA in 1.0.2.1 and the hash its guard names, in [`N`]'s order.
 const TABLE: [Native; COUNT] = [
@@ -2459,6 +2486,8 @@ const TABLE: [Native; COUNT] = [
     Native { rva: 0x4a881d0, hash: 0x770bd74372134fd0 }, // HasPedGotWeapon
     Native { rva: 0x4a8eca0, hash: 0xab6883f352096d4d }, // SetCurrentPedWeapon
     Native { rva: 0x4a82c80, hash: 0x12d191def700ef66 }, // GetDefaultUnarmedWeaponHash
+    Native { rva: 0x3cd0e10, hash: 0x3d4e6e6637d30df7 }, // GetClockHours
+    Native { rva: 0x3cd0e60, hash: 0x47dc2440b1e9ddce }, // GetClockMinutes
 ];
 
 
@@ -2738,7 +2767,7 @@ mod tests {
     #[test]
     fn script_functions_are_distinct_and_match_the_impulse_ones() {
         assert_eq!(TABLE.len(), COUNT);
-        assert_eq!(N::GetDefaultUnarmedWeaponHash as usize, COUNT - 1);
+        assert_eq!(N::GetClockMinutes as usize, COUNT - 1);
         for (i, a) in TABLE.iter().enumerate() {
             for b in &TABLE[i + 1..] {
                 assert_ne!(a.rva, b.rva);

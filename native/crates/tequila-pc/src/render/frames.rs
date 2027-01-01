@@ -9,6 +9,25 @@ use windows::Win32::System::Threading::{WaitOnAddress, WakeByAddressAll};
 
 use super::slow::Slow;
 
+/// Sample only alongside the regular FPS line, never in the long-frame path.
+fn process_line() -> String {
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut of = PROCESS_MEMORY_COUNTERS_EX::default();
+    let mut handles = 0;
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: this process' pseudo-handle and writable local counters of the advertised size.
+    unsafe {
+        let process = GetCurrentProcess();
+        if !K32GetProcessMemoryInfo(process, (&raw mut of).cast::<PROCESS_MEMORY_COUNTERS>(), size).as_bool()
+            || GetProcessHandleCount(process, &mut handles).is_err()
+        {
+            return String::new();
+        }
+    }
+    format!("; process private={} MiB working={} MiB handles={handles} faults={}", of.PrivateUsage >> 20, of.WorkingSetSize >> 20, of.PageFaultCount)
+}
+
 /// Films, menus and the pictures while the game loads have a few hundred draws; the world has thousands.
 const WORLD: u64 = 1000;
 /// How often the log hears of the rate.
@@ -98,7 +117,7 @@ mod caps {
         (!in_front()).then_some(asked)
     }
 
-    fn in_front() -> bool {
+    pub(super) fn in_front() -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
         let mut of = 0;
         // SAFETY: plain questions.
@@ -164,8 +183,13 @@ pub(crate) fn loading(phase: &str) {
         texture_wait_ms = ms(On::Textures), heap_ms = ms(On::Heaps), awake_sent, awake_busy, "loading: {phase}");
 }
 
+/// Whether this program's window is the one in front.
+pub(crate) fn in_front() -> bool {
+    caps::in_front()
+}
+
 /// How many the window has shown.
-pub(super) fn so_far() -> u64 {
+pub(crate) fn so_far() -> u64 {
     SHOWN.all.load(Relaxed)
 }
 
@@ -330,7 +354,7 @@ pub(super) fn shown() {
     if let Some(past) = past {
         let memory = super::card::memory();
         let all = with_generated().map_or(String::new(), |n| format!("; {n} fps with generated ones"));
-        tracing::info!("{past}{all}{}", memory.map_or(String::new(), |memory| format!("; {}", super::card::memory_line(memory))));
+        tracing::info!("{past}{all}{}{}", memory.map_or(String::new(), |memory| format!("; {}", super::card::memory_line(memory))), process_line());
         if let Some(steps) = STEPS.lock().unwrap_or_else(PoisonError::into_inner).said().filter(|_| !all.is_empty()) {
             tracing::info!("with the generated ones {steps}");
         }

@@ -600,8 +600,12 @@ impl Ours {
             () if tequila_input::paused() => GamePauseState::NativePauseMenu,
             () => GamePauseState::Playing,
         };
-        if matches!(pause, GamePauseState::Playing) && let Some(message) = tequila_input::pressure_note() {
+        if let Some(message) = tequila_input::map_invite_note() {
+            self.say(&message, true, Duration::from_secs(5), now);
+        } else if matches!(pause, GamePauseState::Playing) && let Some(message) = tequila_input::pressure_note() {
             self.say(&message, true, Duration::from_secs(4), now);
+        } else if matches!(pause, GamePauseState::Playing) && let Some(message) = tequila_input::sets_note() {
+            self.say(message, true, Duration::from_secs(5), now);
         }
         self.shell.set_pause_state(pause, t);
         self.turned(was_open, now);

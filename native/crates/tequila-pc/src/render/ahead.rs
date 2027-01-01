@@ -407,6 +407,24 @@ mod tests {
     use crate::render::pipelines::{KEPT, Pipelines, STAYS};
     use std::time::{Duration, Instant};
 
+    /// Print identifiers only, to compare long waits against the startup list without
+    /// opening the live pipeline store for writing or starting a graphics device.
+    #[test]
+    #[ignore = "reads TEQUILA_TEST_LIST and drawn.bin from TEQUILA_TEST_KEPT"]
+    fn check_driving_pipeline_coverage() {
+        let path = std::path::PathBuf::from(std::env::var_os("TEQUILA_TEST_KEPT").unwrap());
+        let drawn = met_in(&std::fs::read(path.join(FILE)).unwrap());
+        let descriptions = created::pipelines(&created::real()).expect("TEQUILA_TEST_LIST");
+        let own = created::pipelines(&path.join("created.bin")).unwrap_or_default();
+        let startup = often(OFTEN, descriptions.iter().chain(&own), &[]);
+        let ready: Set<_> = startup.iter().map(|(p, q)| name_of(p, *q)).collect();
+        for (p, quad) in drawn {
+            let id = name_of(&p, quad);
+            let shader = p.mesh.or(p.vertex).or(p.compute).unwrap_or_default();
+            println!("drive {shader:016x} {:016x} {id:032x} {}", p.pixel.unwrap_or_default(), ready.contains(&id));
+        }
+    }
+
     /// A compute pipeline's description, as the engine's are written down; and one of a vertex and a pixel program.
     fn compute(hash: u64) -> Vec<u8> {
         let mut words = vec![1, 5];
