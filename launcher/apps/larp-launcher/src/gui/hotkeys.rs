@@ -109,7 +109,7 @@ const CURATED: &[(u8, &str, &[&str])] = &[
     (2, "Next tab", &["GAME_MENU_TAB_RIGHT", "FRONTEND_RB", "GAME_MENU_TAB_RIGHT_ALT"]),
     (2, "Prev. page", &["FRONTEND_LT", "GAME_MENU_TAB_LEFT_SECONDARY"]),
     (2, "Next page", &["FRONTEND_RT", "GAME_MENU_TAB_RIGHT_SECONDARY"]),
-    (2, "Map card action", &["POI_CARD_CONTEXTUAL"]),
+    (2, "Invite partner (hold)", &["POI_CARD_CONTEXTUAL"]),
     (2, "Map card swap", &["POI_CARD_SWAP"]),
     (2, "Extra option", &["MAP_POI", "MAP_MENU_EXTRA_OPTION", "GAME_MENU_EXTRA_OPTION", "FRONTEND_Y", "FRONTEND_RUP"]),
     (2, "Task log", &["PLAYER_TASKLOG"]),

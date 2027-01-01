@@ -7,6 +7,20 @@ pub(crate) const CHANGELOG: u32 = 1070;
 /// (version, date, changes), newest first. The first entry is this build's version.
 pub(crate) const CHANGES: &[(&str, &str, &[&str])] = &[
     (
+        "3.2.9",
+        "1 Jan 2027",
+        &[
+            "More frames a second: about 10 percent more on an RTX 3080, and about 12 percent more with its memory limited like an 8 GB card.",
+            "The glow around street lamps is much calmer at night.",
+            "Fewer flashes in the dark: ground tiles, small lights, glass, reflections and far trees are calmer.",
+            "Street lamps light the road from far away.",
+            "Invite your partner to a mission from the map: hold the key shown on the card.",
+            "Space works when you choose a car, and sets in the gym work with both mouse buttons held.",
+            "Cleaning up memory fails far less in long sessions, and there are five more guards against rare crashes.",
+            "Selected improvements come from Tequila 1.1.0 and Suspect 3.3.0.",
+        ],
+    ),
+    (
         "3.2.8",
         "31 Dec 2026",
         &[

@@ -29,6 +29,10 @@ Version 2.2.1 adds the switches for the dark edges while aiming, the lens flare 
 
 The light of far street lamps in the standard engines is PandaChanMan's fix (#1221), which VODKA, Darner and our Beer RR engine carry too.
 
+## Tequila, tequila-faster, Suspect and Darner in version 3.2.9
+
+Version 3.2.9 adapts from [Tequila](https://github.com/recompdev/tequila) 1.1.0 by its contributors (GPL-3.0-or-later): many lighter shading programs, lamp shadows and gathered light that run beside other work, buffers that stay on cards of 8 GB, street lamps that light the road from afar, places that stay loaded, longer dot patterns, reflections without rays that were not traced, frames without decals that skip their picture, ground tiles that wait for each other, and four guards against crashes. Parts of these come, as Tequila names them, from **tequila-faster** by duck912, **EngineHook**, **LarpSandwich Native**, **Rum**, **PengVIn**, **crsN**, **manupa14**, **YourDevil54** and [Darner](https://git.gtahub.st/TrustNo1/Darner) (all GPL-3.0-or-later). The calmer reflections and the sun's shadows in rooms come from [Suspect](https://github.com/DKSus17/Suspect) 3.3.0 (GPL-3.0-or-later).
+
 ## Tequila in version 3.2.8
 
 Version 3.2.8 adapts from [Tequila](https://github.com/Ememas07/tequila) 1.0.1 (rc1 and rc2) by its contributors (GPL-3.0-or-later): the time limit for texture uploads that are held back, the calmer rules of the graphics memory watch, the shaders that are loaded ahead beside new ones, the guards for vehicles, road junctions and slow frames, the light around goods on shelves, and the water steps that go by the clock. Parts of these come, as Tequila names them, from **LarpSandwich Native**, **EngineHook** and [Darner](https://git.gtahub.st/TrustNo1/Darner) (all GPL-3.0-or-later).
@@ -69,7 +73,7 @@ Version 2.1.9 adapts from v2.PINA.42 and v2.PINA.43: table copies told apart by 
 
 ### The native PC renderer
 
-The native PC renderer **is Tequila's**, and since version 3.1.0 it is our only one. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.8.0](https://github.com/recompdev/tequila/releases/tag/v0.8.0); the complete source is on our branch [native-3.2.8](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.8), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
+The native PC renderer **is Tequila's**, and since version 3.1.0 it is our only one. We thank [Tequila](https://github.com/recompdev/tequila) by **recompdev**, **Xmarc** and its contributors (GPL-3.0-or-later) for building it and sharing it openly. Our download is a changed build of [Tequila 0.8.0](https://github.com/recompdev/tequila/releases/tag/v0.8.0); the complete source is on our branch [native-3.2.9](https://github.com/Huatweni/HuatweniLauncher/tree/native-3.2.9), with Tequila's licence and its full list of credits (`ATTRIBUTION.md`).
 
 It grew from these projects, all GPL-3.0-or-later, as Tequila names them:
 
